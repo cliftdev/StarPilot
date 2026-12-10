@@ -151,13 +151,40 @@ def main():
   assert keeps_stock_acc(cp) and not cancel_stock_acc(cp, True, False)
   assert not keeps_stock_acc(cp15) and cancel_stock_acc(cp15, True, False)
   print("stock ACC kept while openpilot is disengaged, HD only: OK")
+  # always-on lateral (AOL): panda param 2, the dash LKA switch, and a DM lockout withdrawing steering (HD only)
+  from opendbc.car import Bus
+  from opendbc.can.dbc import DBC as DBCFile
+  from opendbc.car.chrysler.values import DBC
+  from opendbc.car.chrysler.aol_contract import lkas_button_supported, qualified
+  from openpilot.starpilot.aol.vehicle import dm_withdraws_lateral, policy_for
+  from openpilot.starpilot.car.chrysler.aol import native_profile_supported
+  from openpilot.starpilot.car.chrysler.button_defaults import RAM_HD_LKAS_DEFAULT
+
+  def aol_marked(p):
+    p = p.as_reader().as_builder()
+    p.safetyConfigs[0].safetyParam |= policy_for(p).safety_param_addition
+    p.alternativeExperience |= policy_for(p).alternative_experience_addition
+    return p
+  aol, aol15 = aol_marked(cp), aol_marked(cp15)
+  assert qualified(aol, marked_only=True), "HD must qualify for AOL"
+  assert (aol.safetyConfigs[0].safetyParam, aol.alternativeExperience) == (2, 32)
+  assert native_profile_supported(9, 2) and policy_for(aol).lkas_button_supported and lkas_button_supported(aol)
+  assert not lkas_button_supported(aol15) and RAM_HD_LKAS_DEFAULT == 3
+  assert dm_withdraws_lateral(aol) and not dm_withdraws_lateral(aol15)
+  switch = DBCFile(DBC[CAR.RAM_HD_5TH_GEN][Bus.pt]).addr_to_msg[650]
+  assert switch.name == "Center_Stack_2" and switch.sigs["LKAS_Button"].start_bit == 57
+  for path, text in (("opendbc_repo/opendbc/safety/modes/chrysler_aol.h", "CHRYSLER_RAM_HD_CENTER_STACK_2"),
+                     ("openpilot/starpilot/car/chrysler/aol_policy.h", "(param == 2U)")):
+    assert text in open(os.path.join(ROOT, path)).read(), path
+  print("AOL on the HD (param 2), dash LKA switch (Pause steering), DM lockout withdraws steering: OK")
   # on the comma: the processes carrying the HD patches must import cleanly before the update is kept
   if os.path.isfile("/AGNOS"):
     import importlib
     for module in ("openpilot.selfdrive.controls.controlsd", "openpilot.selfdrive.selfdrived.selfdrived",
-                   "openpilot.starpilot.speed_limits.runtime", "openpilot.selfdrive.car.card"):
+                   "openpilot.starpilot.speed_limits.runtime", "openpilot.selfdrive.car.card",
+                   "openpilot.starpilot.aol.dm"):
       importlib.import_module(module)
-    print("controlsd, selfdrived, card and the speed-limit runtime import on the device: OK")
+    print("controlsd, selfdrived, card, the speed-limit runtime and AOL DM import on the device: OK")
   print("ALL OK")
 
 
