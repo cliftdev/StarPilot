@@ -31,6 +31,10 @@
 #define CHRYSLER_RAM_HD_DAS_6            0x275U
 #define CHRYSLER_RAM_HD_LKAS_COMMAND     0x276U
 #define CHRYSLER_RAM_HD_CRUISE_BUTTONS   0x23AU
+// RAM HD optional AOL sources (outside the RX checks)
+#define CHRYSLER_RAM_HD_TRANSMISSION_STATUS  0x170U  // Gear_State, COUNTER, CHECKSUM; same layout as Ram DT 0x93
+#define CHRYSLER_RAM_HD_EPS_3                0x221U  // DASM_FAULT, COUNTER, CHECKSUM; same layout as Ram DT 0xA4
+#define CHRYSLER_RAM_HD_CENTER_STACK_2       0x28AU  // dash LKA switch (bit 57); 1 Hz + on change, no COUNTER/CHECKSUM
 
 typedef enum {
   CHRYSLER_RAM_DT,

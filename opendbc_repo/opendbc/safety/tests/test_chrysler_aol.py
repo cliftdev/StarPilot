@@ -4,7 +4,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.chrysler.interface import CarInterface
-from opendbc.car.chrysler.values import CAR, DBC
+from opendbc.car.chrysler.values import CAR, DBC, RAM_CARS
 from opendbc.car.chrysler.aol_contract import CHRYSLER_AOL_CARS
 from opendbc.car.chrysler.chryslercan import create_lkas_command
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -13,7 +13,7 @@ from opendbc.safety.tests.libsafety import libsafety_py
 class TestChryslerAolSafety(unittest.TestCase):
   def select(self, candidate=CAR.CHRYSLER_PACIFICA_2018, *, experience=32):
     self.candidate = candidate
-    self.ram = candidate == CAR.RAM_1500_5TH_GEN
+    self.ram = candidate in RAM_CARS
     self.cp = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], False, False, False)
     if experience == 32 and candidate == CAR.CHRYSLER_PACIFICA_2019_HYBRID:
       self.cp.safetyConfigs[0].safetyParam |= 8
@@ -34,7 +34,8 @@ class TestChryslerAolSafety(unittest.TestCase):
   def packet(self, frame):
     return libsafety_py.make_CANPacket(frame[0], frame[2], frame[1])
 
-  def feed(self, tick, *, active=False, main=True, brake=False, gear=None, temporary=False, permanent=False, cancel=False, omit=(), repeat_gear=False):
+  def feed(self, tick, *, active=False, main=True, brake=False, gear=None, temporary=False, permanent=False, cancel=False, omit=(), repeat_gear=False,
+           lkas=False):
     self.now = tick * 10_000_000
     self.native.set_timer(tick * 10_000)
     if gear is None:
@@ -47,8 +48,10 @@ class TestChryslerAolSafety(unittest.TestCase):
       'GEAR': {'PRNDL': gear},
       'Transmission_Status': {'Gear_State': gear},
       'SPEED_1': {'SPEED_LEFT': 20.0, 'SPEED_RIGHT': 20.0},
-      'ESP_8': {'Vehicle_Speed': 14.75 * 3.6},
+      # Ram 1500 arms LKAS in its 14.5-15 m/s window; the HD steers above its 16 m/s minimum
+      'ESP_8': {'Vehicle_Speed': (20.0 if self.candidate == CAR.RAM_HD_5TH_GEN else 14.75) * 3.6},
       'CRUISE_BUTTONS': {'ACC_Cancel': int(cancel)},
+      'Center_Stack_2': {'LKAS_Button': int(lkas)},
     }
     frames = []
     for parser in self.ci.can_parsers.values():
@@ -94,7 +97,7 @@ class TestChryslerAolSafety(unittest.TestCase):
         self.assertEqual(self.native.aol_get_request_mask(), 0)
 
   def test_reverse_temporary_fault_and_fresh_drive_never_restore_long(self):
-    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN):
+    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN, CAR.RAM_HD_5TH_GEN):
       self.arm(candidate)
       self.feed(23, gear=1 if self.ram else 2)
       self.native.aol_set_host_request(1)
@@ -128,7 +131,7 @@ class TestChryslerAolSafety(unittest.TestCase):
 
 
   def test_repeated_gear_missing_eps_wrong_bus_source_and_host_expiry_deny(self):
-    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN):
+    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN, CAR.RAM_HD_5TH_GEN):
       for reason in ('gear', 'repeat', 'eps', 'lease'):
         self.arm(candidate)
         gear_name = 'Transmission_Status' if self.ram else 'GEAR'
@@ -163,21 +166,22 @@ class TestChryslerAolSafety(unittest.TestCase):
       self.assertLessEqual(abs(self.ci.CC.apply_torque_last), self.ci.CC.params.STEER_MAX)
 
   def test_off_and_dashcam_profiles_do_not_negotiate(self):
-    for candidate, experience in ((CAR.CHRYSLER_PACIFICA_2018, 0), (CAR.RAM_1500_5TH_GEN, 0), (CAR.RAM_HD_5TH_GEN, 32), (CAR.JEEP_CHEROKEE_5TH_GEN, 32)):
+    for candidate, experience in ((CAR.CHRYSLER_PACIFICA_2018, 0), (CAR.RAM_1500_5TH_GEN, 0), (CAR.RAM_HD_5TH_GEN, 0), (CAR.JEEP_CHEROKEE_5TH_GEN, 32)):
       self.select(candidate, experience=experience)
       self.native.aol_set_host_request(3)
       self.assertEqual(self.native.aol_get_request_mask(), 0)
       self.assertEqual(self.native.aol_get_permission_mask(), 0)
 
   def test_ram_optional_crc_and_counter_denials(self):
-    self.arm(CAR.RAM_1500_5TH_GEN)
-    for name in ('Transmission_Status', 'EPS_3'):
-      address, data, bus = self.packer.make_can_msg(name, 0, {'Gear_State': 4} if name == 'Transmission_Status' else {})
-      invalid = bytearray(data)
-      invalid[-1] ^= 1
-      self.native.safety_rx_hook(self.packet((address, bytes(invalid), bus)))
-      self.assertEqual(self.native.aol_get_permission_mask(), 0)
-      self.feed(23)
+    for candidate in (CAR.RAM_1500_5TH_GEN, CAR.RAM_HD_5TH_GEN):
+      self.arm(candidate)
+      for name in ('Transmission_Status', 'EPS_3'):
+        address, data, bus = self.packer.make_can_msg(name, 0, {'Gear_State': 4} if name == 'Transmission_Status' else {})
+        invalid = bytearray(data)
+        invalid[-1] ^= 1
+        self.native.safety_rx_hook(self.packet((address, bytes(invalid), bus)))
+        self.assertEqual(self.native.aol_get_permission_mask(), 0, (candidate, name))
+        self.feed(23)
 
   def test_main_following_stock_words_and_hybrid_native_set_guard(self):
     for candidate in CHRYSLER_AOL_CARS:
@@ -252,3 +256,134 @@ class TestChryslerAolSafety(unittest.TestCase):
           self.feed(25, active=False, brake=True)
           self.assertEqual(self.native.aol_get_permission_mask(), 1)
           self.assertFalse(self.native.get_controls_allowed())
+
+  def test_ram_hd_uses_its_own_cruise_bus_gear_and_eps_sources(self):
+    self.select(CAR.RAM_HD_5TH_GEN)
+    for tick in range(1, 21):
+      self.feed(tick)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 1)  # MAIN-following, no SET guard
+    self.assertFalse(self.native.get_controls_allowed())
+    # The HD's ACC module is on bus 2; a bus-0 DAS_3 can neither revoke nor grant.
+    self.native.safety_rx_hook(self.packet(self.packer.make_can_msg('DAS_3', 0, {'ACC_AVAILABLE': 0})))
+    self.assertEqual(self.native.aol_get_permission_mask(), 1)
+    self.feed(21, main=False)
+    self.assertEqual(self.native.aol_get_permission_mask(), 0)
+    # Ram DT gear/EPS addresses carry nothing on the HD.
+    self.select(CAR.RAM_HD_5TH_GEN)
+    dt = CANPacker(DBC[CAR.RAM_1500_5TH_GEN][Bus.pt])
+    for tick in range(1, 21):
+      self.feed(tick, omit=((0, 'Transmission_Status'), (0, 'EPS_3')))
+      for name in ('Transmission_Status', 'EPS_3'):
+        fields = {'Gear_State': 4, 'COUNTER': tick % 16} if name == 'Transmission_Status' else {'COUNTER': tick % 16}
+        self.native.safety_rx_hook(self.packet(dt.make_can_msg(name, 0, fields)))
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 0)
+
+  def lkas_frame(self, pressed, *, bus=0, length=8):
+    address, data, _ = self.packer.make_can_msg('Center_Stack_2', bus, {'LKAS_Button': int(pressed)})
+    return self.packet((address, data[:length] if length <= len(data) else data + bytes(length - len(data)), bus))
+
+  def test_ram_hd_lkas_switch_edge_is_a_gesture_that_clears_the_cancel_inhibit(self):
+    self.arm(CAR.RAM_HD_5TH_GEN)
+    self.feed(23, cancel=True)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 0)
+    self.feed(24)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 0)  # healthy traffic alone keeps the inhibit
+    self.feed(25, lkas=True)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 1)
+    self.assertFalse(self.native.get_controls_allowed())
+    # A switch still held from before the cancel is not a new gesture; release then press is.
+    self.feed(26, cancel=True, lkas=True)
+    for tick in (27, 28):
+      self.feed(tick, lkas=True)
+      self.native.aol_set_host_request(1)
+      self.assertEqual(self.native.aol_get_permission_mask(), 0, tick)
+    self.feed(29)
+    self.feed(30, lkas=True)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 1)
+
+  def test_ram_hd_first_lkas_switch_frame_needs_a_release_before_a_press_counts(self):
+    # The switch frame is 1 Hz: after startup the first one can arrive already pressed, after a CANCEL.
+    switch = ((0, 'Center_Stack_2'),)
+    self.select(CAR.RAM_HD_5TH_GEN)
+    for tick in range(1, 21):
+      self.feed(tick, omit=switch)
+    self.feed(21, cancel=True, omit=switch)
+    self.feed(22, lkas=True)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 0)
+    self.feed(23)
+    self.feed(24, lkas=True)
+    self.native.aol_set_host_request(1)
+    self.assertEqual(self.native.aol_get_permission_mask(), 1)
+
+  def test_ram_hd_lkas_switch_rejects_wrong_bus_length_stale_and_unarmed_paths(self):
+    for fault in ('bus', 'short', 'long', 'stale', 'main_off', 'no_request'):
+      with self.subTest(fault=fault):
+        self.arm(CAR.RAM_HD_5TH_GEN)
+        self.feed(23, cancel=True)
+        self.feed(24)
+        if fault in ('bus', 'short', 'long'):
+          kwargs = {'bus': 2} if fault == 'bus' else {'length': 7 if fault == 'short' else 12}
+          self.native.safety_rx_hook(self.lkas_frame(False, **kwargs))
+          self.native.safety_rx_hook(self.lkas_frame(True, **kwargs))
+          self.native.aol_set_host_request(1)
+        elif fault == 'stale':
+          # A press older than the host request lease is not consumed by a later request.
+          self.feed(25, lkas=True)
+          for tick in range(26, 62):
+            self.feed(tick)
+          self.native.aol_set_host_request(1)
+        elif fault == 'main_off':
+          self.feed(25, lkas=True, main=False)
+          self.native.aol_set_host_request(1)
+          self.feed(26)
+          self.native.aol_set_host_request(1)
+        else:
+          self.feed(25, lkas=True)
+          self.native.aol_set_host_request(0)
+          self.assertEqual(self.native.aol_get_permission_mask(), 0)
+          for tick in range(26, 62):
+            self.feed(tick)
+          self.native.aol_set_host_request(1)
+        self.assertEqual(self.native.aol_get_permission_mask(), 0, fault)
+        self.assertFalse(self.native.get_controls_allowed())
+
+  def test_ram_1500_and_classic_ignore_the_lkas_switch_frame(self):
+    for candidate in (CAR.RAM_1500_5TH_GEN, CAR.CHRYSLER_PACIFICA_2018):
+      with self.subTest(candidate=candidate):
+        self.arm(candidate)
+        self.feed(23, cancel=True)
+        hd = CANPacker(DBC[CAR.RAM_HD_5TH_GEN][Bus.pt])
+        for pressed in (False, True):
+          address, data, bus = hd.make_can_msg('Center_Stack_2', 0, {'LKAS_Button': int(pressed)})
+          self.native.safety_rx_hook(self.packet((address, data, bus)))
+        self.native.aol_set_host_request(1)
+        self.assertEqual(self.native.aol_get_permission_mask(), 0)
+
+  def test_release_firmware_never_runs_hd_aol_on_its_pacifica_fallback(self):
+    # Release builds have no HD platform: param 2 selects the Pacifica layout there, which must stay ordinary.
+    default, default_path = libsafety_py.libsafety, libsafety_py.libpath
+    release = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(release=True))
+    try:
+      for param, expected in ((2, 0), (0, 1)):
+        with self.subTest(param=param):
+          self.select(CAR.CHRYSLER_PACIFICA_2018)
+          self.native = release
+          release.init_tests()
+          release.set_alternative_experience(32)
+          self.assertEqual(release.set_safety_hooks(9, param), 0)
+          release.set_aol_test_heartbeat(True)
+          for tick in range(1, 21):
+            self.feed(tick)
+          release.aol_set_host_request(1)
+          self.assertEqual(release.aol_get_permission_mask(), expected)
+    finally:
+      self.native = default
+    self.assertIs(libsafety_py.libsafety, default)
+    self.assertEqual(libsafety_py.libpath, default_path)

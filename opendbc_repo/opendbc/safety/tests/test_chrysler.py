@@ -111,6 +111,16 @@ class TestChryslerRamHDSafety(TestChryslerSafety):
     values = {"Vehicle_Speed": speed}
     return self.packer.make_can_msg_safety("ESP_8", 0, values)
 
+  def test_lkas_switch_frame_is_inert_without_aol(self):
+    # Without the AOL marker the dash LKA switch (Center_Stack_2) never grants, keeps or drops anything.
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for pressed in (0, 1, 0, 1, 1, 0):
+        self.assertTrue(self._rx(self.packer.make_can_msg_safety("Center_Stack_2", 0, {"LKAS_Button": pressed})))
+        self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
+      self.safety.aol_set_host_request(1)
+      self.assertEqual(self.safety.aol_get_permission_mask(), 0)
+
 
 if __name__ == "__main__":
   unittest.main()

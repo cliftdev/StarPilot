@@ -17,6 +17,8 @@ static uint32_t chrysler_aol_ts[3];
 static bool chrysler_aol_button_neutral;
 static bool chrysler_aol_button_held;
 static bool chrysler_aol_gesture_seen;
+static bool chrysler_aol_lkas_neutral;  // Ram HD dash LKA switch
+static bool chrysler_aol_lkas_held;
 static uint32_t chrysler_aol_gesture_ts;
 
 static void chrysler_aol_reset(void) {
@@ -31,6 +33,8 @@ static void chrysler_aol_reset(void) {
   chrysler_aol_button_held = false;
   chrysler_aol_gesture_seen = false;
   chrysler_aol_gesture_ts = 0U;
+  chrysler_aol_lkas_neutral = false;
+  chrysler_aol_lkas_held = false;
   for (unsigned int i = 0U; i < 3U; i++) {
     chrysler_aol_initialized[i] = false;
     chrysler_aol_seen[i] = false;
@@ -44,7 +48,7 @@ static bool chrysler_aol_current(void) {
   return chrysler_aol_seen[0] && chrysler_aol_main && chrysler_aol_drive &&
     !chrysler_aol_eps_temporary && !chrysler_aol_eps_permanent && aol_rx_healthy() &&
     (safety_get_ts_elapsed(now, chrysler_aol_ts[0]) <= 100000U) &&
-    ((chrysler_platform != CHRYSLER_RAM_DT) || (chrysler_aol_seen[1] &&
+    ((chrysler_platform == CHRYSLER_PACIFICA) || (chrysler_aol_seen[1] &&
       (safety_get_ts_elapsed(now, chrysler_aol_ts[1]) <= 100000U)));
 }
 
@@ -77,7 +81,7 @@ static uint8_t chrysler_aol_permission(void) {
 
 static void chrysler_aol_rx(const CANPacket_t *msg) {
   if (chrysler_aol_enabled) {
-    const unsigned int cruise_bus = (chrysler_platform == CHRYSLER_RAM_DT) ? 2U : 0U;
+    const unsigned int cruise_bus = (chrysler_platform == CHRYSLER_PACIFICA) ? 0U : 2U;
     if (msg_matches(msg, CHRYSLER_ADDR(DAS_3), cruise_bus, 8U)) {
       if (GET_BIT(msg, 21U) && !cruise_engaged_prev) { chrysler_aol_cancelled = false; }
       chrysler_aol_main = GET_BIT(msg, 20U) && ((msg->data[5] & 0xC0U) == 0U);
@@ -113,8 +117,9 @@ static bool chrysler_aol_advance(unsigned int source, uint8_t counter, uint32_t 
 static void chrysler_aol_optional_rx(const CANPacket_t *msg) {
   if (chrysler_aol_enabled) {
     const uint32_t now = microsecond_timer_get();
-    const bool ram = chrysler_platform == CHRYSLER_RAM_DT;
-    if (msg_matches(msg, ram ? 147U : 746U, 0U)) {
+    const bool ram = chrysler_platform != CHRYSLER_PACIFICA;
+    const bool hd = chrysler_platform == CHRYSLER_RAM_HD;
+    if (msg_matches(msg, hd ? CHRYSLER_RAM_HD_TRANSMISSION_STATUS : (ram ? 147U : 746U), 0U)) {
       // Classic GEAR_CHECKSUM is not CHECKSUM in the upstream DBC/parser.
       // Do not guess its algorithm; use the existing decoded gear only as a
       // restrictive gate, with the original advancing counter and bounded age.
@@ -129,7 +134,7 @@ static void chrysler_aol_optional_rx(const CANPacket_t *msg) {
         if (advanced || !drive) { chrysler_aol_drive = drive; }
       }
     }
-    if (ram && msg_matches(msg, 164U, 0U)) {
+    if (ram && msg_matches(msg, hd ? CHRYSLER_RAM_HD_EPS_3 : 164U, 0U)) {
       const bool valid = (GET_LEN(msg) == 8U) &&
         (chrysler_get_checksum(msg) == chrysler_compute_checksum(msg));
       if (!valid) { chrysler_aol_seen[1] = false; }
@@ -166,6 +171,21 @@ static void chrysler_aol_optional_rx(const CANPacket_t *msg) {
         chrysler_aol_button_held = press;
       }
     }
+    if (hd && msg_matches(msg, CHRYSLER_RAM_HD_CENTER_STACK_2, 0U, 8U)) {
+      // The message has no counter or checksum. A press is a gesture only on a
+      // rising edge after a released frame; it can clear the cancel inhibit or
+      // arm, never grant: the host request and every current() gate still apply.
+      const bool press = GET_BIT(msg, 57U);
+      if (!press) {
+        chrysler_aol_lkas_neutral = true;
+      } else if (!chrysler_aol_lkas_held && chrysler_aol_lkas_neutral) {
+        chrysler_aol_gesture_seen = true;
+        chrysler_aol_gesture_ts = now;
+        chrysler_aol_lkas_neutral = false;
+      } else {
+      }
+      chrysler_aol_lkas_held = press;
+    }
 
   }
 }
@@ -173,7 +193,11 @@ static void chrysler_aol_optional_rx(const CANPacket_t *msg) {
 static void chrysler_aol_configure(uint16_t param) {
   chrysler_aol_reset();
   chrysler_aol_set_guard = param == 8U;
-  chrysler_aol_enabled = (alternative_experience == 32) && ((param == 0U) || (param == 1U) || (param == 4U) || (param == 8U));
+  // Param 2 (Ram HD) exists only in debug firmware, where it selects the HD
+  // platform; a release build maps it to Pacifica, which must not run AOL.
+  chrysler_aol_enabled = (alternative_experience == 32) &&
+    ((param == 0U) || (param == 1U) || (param == 4U) || (param == 8U) ||
+     ((param == 2U) && (chrysler_platform == CHRYSLER_RAM_HD)));
   if (chrysler_aol_enabled) {
     static const AolSafetyPolicy policy = {
       .reset = chrysler_aol_reset,

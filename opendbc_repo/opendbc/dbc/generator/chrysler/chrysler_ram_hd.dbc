@@ -15,3 +15,8 @@ BO_ 630 LKAS_COMMAND: 8 XXX
  SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
  SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
 
+BO_ 650 Center_Stack_2: 8 XXX
+ SG_ LKAS_Button : 57|1@1+ (1,0) [0|0] "" XXX
+
+CM_ BO_ 650 "Dash center stack switches. Sent at 1 Hz and on every change; no counter or checksum.";
+CM_ SG_ 650 LKAS_Button "Dash LKA switch, 1 while pressed";

@@ -8,7 +8,8 @@ CHRYSLER_AOL_CLASSIC = frozenset((
   CAR.CHRYSLER_PACIFICA_2018, CAR.CHRYSLER_PACIFICA_2020, CAR.DODGE_DURANGO,
   CAR.JEEP_GRAND_CHEROKEE, CAR.JEEP_GRAND_CHEROKEE_2019,
 ))
-CHRYSLER_AOL_CARS = CHRYSLER_AOL_CLASSIC | {CAR.RAM_1500_5TH_GEN}
+CHRYSLER_AOL_RAM = frozenset((CAR.RAM_1500_5TH_GEN, CAR.RAM_HD_5TH_GEN))
+CHRYSLER_AOL_CARS = CHRYSLER_AOL_CLASSIC | CHRYSLER_AOL_RAM
 
 
 _BASE_FLAGS = ChryslerFlags.HIGHER_MIN_STEERING_SPEED | ChryslerFlags.HAS_BSM | ChryslerFlags.STEERING_SPEED_BYPASS
@@ -26,11 +27,12 @@ def qualified(cp, *, marked_only=False):
   jeep = cp.carFingerprint in (CAR.JEEP_GRAND_CHEROKEE, CAR.JEEP_GRAND_CHEROKEE_2019)
   flags = _JEEP_FLAGS if jeep else _BASE_FLAGS
   expected = (1 if cp.carFingerprint == CAR.RAM_1500_5TH_GEN else
+              2 if cp.carFingerprint == CAR.RAM_HD_5TH_GEN else
               8 if cp.carFingerprint == CAR.CHRYSLER_PACIFICA_2019_HYBRID and cp.alternativeExperience == 32 else 0)
   return bool(not int(cp.flags) & ~int(flags) and
               cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.chrysler and
               int(cp.safetyConfigs[0].safetyParam) in ((0, 4) if jeep else (expected,)) and
-              cp.lateralTuning.which() in (('torque',) if cp.carFingerprint == CAR.RAM_1500_5TH_GEN else ('pid', 'torque')))
+              cp.lateralTuning.which() in (('torque',) if cp.carFingerprint in CHRYSLER_AOL_RAM else ('pid', 'torque')))
 
 
 def temporary_restriction(cp, state):
@@ -42,6 +44,7 @@ def temporary_restriction(cp, state):
 
 
 def lkas_button_supported(cp):
-  # Dom's Chrysler whitelist did not enable LKAS AOL. Preserve that feature
-  # disposition until an intentional end-to-end activation requirement exists.
-  return False
+  # Dom's Chrysler whitelist did not enable LKAS AOL. Only the Ram HD's dash LKA
+  # switch (Center_Stack_2 0x28A bit 57) is wired end to end, including its
+  # panda gesture; every other Chrysler keeps that disposition.
+  return bool(cp is not None and cp.carFingerprint == CAR.RAM_HD_5TH_GEN and qualified(cp))
