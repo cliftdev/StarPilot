@@ -1,0 +1,60 @@
+from openpilot.starpilot.speed_limits import acceptance as acc
+from openpilot.starpilot.speed_limits.map_display_hold import HOLD_NS, MapDisplayHold
+
+S = 1_000_000_000
+UNKNOWN = acc.Observation(acc.ObservationKind.UNKNOWN)
+STALE = acc.Observation(acc.ObservationKind.STALE)
+ABSENT = acc.Observation(acc.ObservationKind.ABSENT)
+
+
+def valid(mps, ident="a"):
+  return acc.Observation(acc.ObservationKind.VALID,
+                         acc.Candidate('map', acc.ObservationIdentity(acc.IdentityKind.GEOGRAPHIC, value=ident * 64), mps))
+
+
+def test_holds_through_short_unknown_gaps():
+  h, v70 = MapDisplayHold(), valid(31.29)
+  assert h.step(v70, now_boot_ns=100 * S, display_only=True) == v70
+  assert h.step(UNKNOWN, now_boot_ns=105 * S, display_only=True) == v70
+  assert h.step(UNKNOWN, now_boot_ns=100 * S + HOLD_NS, display_only=True) == v70
+  assert h.step(UNKNOWN, now_boot_ns=100 * S + HOLD_NS + 1, display_only=True) == UNKNOWN
+  # expired: a later UNKNOWN does not bring the old limit back
+  assert h.step(UNKNOWN, now_boot_ns=101 * S + HOLD_NS, display_only=True) == UNKNOWN
+
+
+def test_new_valid_replaces_and_restarts_the_hold():
+  h, v70, v65 = MapDisplayHold(), valid(31.29), valid(29.06, "b")
+  h.step(v70, now_boot_ns=0, display_only=True)
+  assert h.step(v65, now_boot_ns=8 * S, display_only=True) == v65
+  assert h.step(UNKNOWN, now_boot_ns=17 * S, display_only=True) == v65
+
+
+def test_stale_and_absent_clear_at_once():
+  for clear in (STALE, ABSENT):
+    h, v70 = MapDisplayHold(), valid(31.29)
+    h.step(v70, now_boot_ns=0, display_only=True)
+    assert h.step(clear, now_boot_ns=1 * S, display_only=True) == clear
+    assert h.step(UNKNOWN, now_boot_ns=2 * S, display_only=True) == UNKNOWN
+
+
+def test_never_holds_in_control_mode():
+  h, v70 = MapDisplayHold(), valid(31.29)
+  h.step(v70, now_boot_ns=0, display_only=False)
+  assert h.step(UNKNOWN, now_boot_ns=1 * S, display_only=False) == UNKNOWN
+  # a hold from display mode does not leak into control mode
+  h.step(v70, now_boot_ns=2 * S, display_only=True)
+  assert h.step(UNKNOWN, now_boot_ns=3 * S, display_only=False) == UNKNOWN
+
+
+def test_clock_going_backwards_does_not_hold():
+  h, v70 = MapDisplayHold(), valid(31.29)
+  h.step(v70, now_boot_ns=10 * S, display_only=True)
+  assert h.step(UNKNOWN, now_boot_ns=9 * S, display_only=True) == UNKNOWN
+
+
+def test_runtime_wires_the_hold():
+  import os
+  src = open(os.path.join(os.path.dirname(__file__), "..", "runtime.py")).read()
+  assert "self.map_hold = MapDisplayHold()" in src
+  assert "display_only=not self.settings.enabled" in src
+  assert src.count("self.map_hold.reset()") == 2

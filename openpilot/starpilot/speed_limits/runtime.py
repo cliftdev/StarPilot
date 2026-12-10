@@ -18,6 +18,7 @@ from openpilot.starpilot.speed_limits import selection as sel
 from openpilot.starpilot.speed_limits import speed_domain as sd
 from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, Settings
 from openpilot.starpilot.speed_limits.map_observation import MapSource, copy_frame
+from openpilot.starpilot.speed_limits.map_display_hold import MapDisplayHold
 from openpilot.starpilot.speed_limits.advance import Advance
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns, vision_observation
 
@@ -147,6 +148,7 @@ class Runtime:
     self.history_limit = self.state.acceptance.accepted
     self.ledger = arb.new_ledger(session_id)
     self.map_source = MapSource()
+    self.map_hold = MapDisplayHold()
     self.advance = Advance()
     self._seen: dict[sel.Source, float] = {}
     self._offered: sel.Source | None = None
@@ -368,8 +370,11 @@ class Runtime:
         values[sel.Source.MAP] = self.map_source.step(frame, received=received,
           now_boot_ns=pair[1], transport_alive=bool(sm.alive.get('mapdOut', False)),
           drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
+        values[sel.Source.MAP] = self.map_hold.step(values[sel.Source.MAP], now_boot_ns=pair[1],
+                                                    display_only=not self.settings.enabled)
       else:
         self.map_source.reset()
+        self.map_hold.reset()
         values[sel.Source.MAP] = acc.Observation(acc.ObservationKind.STALE)
     # Vision still requires its independent source-specific qualification.
     return values
@@ -480,6 +485,7 @@ class Runtime:
     if not maps_selected:
       self.advance = Advance()
       self.map_source.reset()
+      self.map_hold.reset()
       self.current_presentation = None
       self.advance.retired_cap = encounter.applied_preview
       self.advance.retired_pending_speed_mps = encounter.speed_mps
