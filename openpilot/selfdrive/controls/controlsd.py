@@ -8,6 +8,7 @@ from numbers import Number
 from openpilot.cereal import log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
+from openpilot.starpilot.car.chrysler.stock_acc import cancel_stock_acc
 from openpilot.common.constants import CV
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
@@ -875,7 +876,7 @@ class Controls:
       CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()
 
     CC.cruiseControl.override = CC.enabled and not CC.longActive and self.CP.openpilotLongitudinalControl
-    CC.cruiseControl.cancel = CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise)
+    CC.cruiseControl.cancel = cancel_stock_acc(self.CP, CS.cruiseState.enabled, CC.enabled)
     CC.cruiseControl.resume = CC.enabled and CS.cruiseState.standstill and not self.sm['longitudinalPlan'].shouldStop
     if self.LoC.extension is not None:
       CC.cruiseControl.resume = self.LoC.extension.qualify_resume(

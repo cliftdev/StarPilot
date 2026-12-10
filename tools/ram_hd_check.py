@@ -146,6 +146,18 @@ def main():
   cp15 = CarInterface.get_non_essential_params(CAR.RAM_1500_5TH_GEN)
   assert abs(CarInterface(cp15).torque_from_lateral_accel()(1.5, tp) - 1.5 / 2.24) < 1e-12
   print("torque map (soft centre, firm turns) on the HD only: OK")
+  # stock ACC: openpilot never cancels the truck's ACC just because openpilot is disengaged (HD only)
+  from openpilot.starpilot.car.chrysler.stock_acc import cancel_stock_acc, keeps_stock_acc
+  assert keeps_stock_acc(cp) and not cancel_stock_acc(cp, True, False)
+  assert not keeps_stock_acc(cp15) and cancel_stock_acc(cp15, True, False)
+  print("stock ACC kept while openpilot is disengaged, HD only: OK")
+  # on the comma: the processes carrying the HD patches must import cleanly before the update is kept
+  if os.path.isfile("/AGNOS"):
+    import importlib
+    for module in ("openpilot.selfdrive.controls.controlsd", "openpilot.selfdrive.selfdrived.selfdrived",
+                   "openpilot.starpilot.speed_limits.runtime", "openpilot.selfdrive.car.card"):
+      importlib.import_module(module)
+    print("controlsd, selfdrived, card and the speed-limit runtime import on the device: OK")
   print("ALL OK")
 
 
