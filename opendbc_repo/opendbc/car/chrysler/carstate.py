@@ -29,7 +29,7 @@ class CarState(CarStateBase):
     self.distance_button = 0
     self.aol_pause_longitudinal = False
     self.aol_pause_longitudinal_stamp_ns = 0
-    self.aol_buttons = {ButtonType.mainCruise: 0, ButtonType.cancel: 0}
+    self.aol_buttons = {ButtonType.mainCruise: 0, ButtonType.cancel: 0, ButtonType.lkas: 0}
     self.brake_hold = False
     self.das_3 = {}
     self.das_3_timestamp = 0
@@ -131,6 +131,9 @@ class CarState(CarStateBase):
       buttons = cp.vl["CRUISE_BUTTONS"]
       values = {ButtonType.mainCruise: bool(buttons["Cruise_OnOff"] or buttons["ACC_OnOff"]),
                 ButtonType.cancel: bool(buttons["ACC_Cancel"])}
+      if self.CP.carFingerprint in RAM_HD:
+        # cliftdev/ram-hd: the dash LKA switch drives AOL (see aol_contract.lkas_button_supported)
+        values[ButtonType.lkas] = bool(cp.vl["Center_Stack_2"]["LKAS_Button"])
       for button, value in values.items():
         button_events += create_button_events(value, self.aol_buttons[button], {1: button})
         self.aol_buttons[button] = value
@@ -187,7 +190,10 @@ class CarState(CarStateBase):
 
   @staticmethod
   def get_can_parsers(CP):
+    # cliftdev/ram-hd: the HD's Center_Stack_2 (dash LKA switch) comes at 1 Hz plus on every change. A learned rate
+    # from an early burst of presses would time out at the idle rate, so it never counts toward canValid (NaN).
+    pt_messages = [("Center_Stack_2", float('nan'))] if CP.carFingerprint in RAM_HD else []
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 2),
     }

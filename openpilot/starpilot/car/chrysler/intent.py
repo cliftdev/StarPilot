@@ -3,7 +3,7 @@
 from opendbc.car import structs
 from opendbc.car.chrysler.values import CAR
 from opendbc.car.chrysler.aol_contract import lkas_button_supported
-from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
+from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, PAUSE_LATERAL, ButtonType
 
 
 class ChryslerCardIntent(AolCardIntent):
@@ -21,6 +21,10 @@ class ChryslerCardIntent(AolCardIntent):
     self._driver_eligible = False
     self._physical = None
     self.startup_calibration_pending = True
+    # Ram HD dash LKA switch on Pause steering behaves like sunnypilot MADS with MAIN allowed: it pauses
+    # steering that is on and otherwise resumes it (also after a wheel CANCEL); MAIN off clears a pause.
+    self._lkas_resumes = cp.carFingerprint == CAR.RAM_HD_5TH_GEN
+    self._standard_enabled = False
 
   def observe_physical_samples(self, physical, *, now_ns):
     self._physical = physical
@@ -40,12 +44,22 @@ class ChryslerCardIntent(AolCardIntent):
     else:
       super()._perform(action)
 
+  def _toggle_steering(self):
+    if not self.pause_lateral and (self.allowed_latch or self._standard_enabled):
+      super()._perform(PAUSE_LATERAL)
+      return
+    self.pause_lateral = False
+    if self.settings.enabled and self._driver_eligible and not self._fault_inhibit:
+      # Same re-arm as a MAIN cycle; the panda separately requires its own fresh LKA-switch gesture.
+      self._main_cycle_required = False
+
   def _arm_from_full_engagement(self, CS, *, source_ns):
     self._set_seen = True
     self._main_cycle_required = False
     super()._arm_from_full_engagement(CS, source_ns=source_ns)
 
   def update(self, CS, **kwargs):
+    self._standard_enabled = bool(kwargs.get('standard_enabled', False))
     self._driver_eligible = bool(
       CS.canValid
       and not CS.canTimeout
@@ -78,7 +92,10 @@ class ChryslerCardIntent(AolCardIntent):
         self._physical_neutral[key] = True
       elif not held and self._physical_neutral[key] and self._driver_eligible:
         action = self.settings.main_action if key == ButtonType.mainCruise else self.lkas_action
-        self._perform(action)
+        if key == ButtonType.lkas and action == PAUSE_LATERAL and self._lkas_resumes:
+          self._toggle_steering()
+        else:
+          self._perform(action)
       self._physical_held[key] = bool(event.pressed)
     if CS.canValid and not CS.canTimeout:
       for key in self._physical_neutral:
@@ -100,6 +117,8 @@ class ChryslerCardIntent(AolCardIntent):
       self._record_latch_clear('cruise_main_off')
       self.allowed_latch = False
       self._withdraw_full_engagement()
+      if self._lkas_resumes and CS.canValid and not CS.canTimeout:
+        self.pause_lateral = False
 
   def output(self, CS):
     allowed, lateral, longitudinal = super().output(CS)

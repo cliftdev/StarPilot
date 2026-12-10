@@ -19,7 +19,8 @@ def policy_for(cp):
 
 
 def native_profile_supported(model, param):
-  return model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 4, 8)
+  # 2 = Ram HD (debug firmware only; its panda enables AOL for 2 only on the HD platform)
+  return model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 2, 4, 8)
 
 
 def native_accepts_cp(cp, model, param):

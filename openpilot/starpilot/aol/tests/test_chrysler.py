@@ -345,3 +345,106 @@ class TestChryslerAol(unittest.TestCase):
         events.add(log.OnroadEvent.EventName.calibrationIncomplete)
       Peers.logMonoTime['onroadEvents'] = 1
       self.assertFalse(observe())
+
+  def test_ram_hd_lkas_switch_parser_events_and_optional_frame(self):
+    cp = cp_for(CAR.RAM_HD_5TH_GEN)
+    self.assertTrue(policy_for(cp).lkas_button_supported)
+    ci = CarInterface(cp)
+    ci.update([])
+    pt = ci.can_parsers[Bus.pt]
+    self.assertIn(650, pt.addresses)
+    packers = {bus: CANPacker(parser.dbc.name) for bus, parser in ci.can_parsers.items()}
+
+    def frames(*, switch=None):
+      out = [packers[bus].make_can_msg(parser.dbc.addr_to_msg[address].name, parser.bus, {})
+             for bus, parser in ci.can_parsers.items() for address in sorted(parser.addresses) if address != 650]
+      if switch is not None:
+        out.append(packers[Bus.pt].make_can_msg('Center_Stack_2', 0, {'LKAS_Button': switch}))
+      return out
+
+    # The switch frame is 1 Hz and on change: its absence never invalidates CAN.
+    for tick in range(150):
+      cs = ci.update([(1_000_000_000 + tick * 10_000_000, frames())])
+    self.assertTrue(cs.canValid)
+    self.assertFalse(any(e.type == 'lkas' for e in cs.buttonEvents))
+    seen = []
+    for tick, switch in ((150, 0), (151, 1), (152, 1), (153, 0)):
+      cs = ci.update([(1_000_000_000 + tick * 10_000_000, frames(switch=switch))])
+      self.assertTrue(cs.canValid)
+      seen += [(tick, e.pressed) for e in cs.buttonEvents if e.type == 'lkas']
+    self.assertEqual(seen, [(151, True), (153, False)])
+    for tick in range(154, 400):
+      cs = ci.update([(1_000_000_000 + tick * 10_000_000, frames())])
+    self.assertTrue(cs.canValid)
+    # AOL off: the switch stays an advertised setting, but the parser reports no switch events.
+    off = CarInterface(cp_for(CAR.RAM_HD_5TH_GEN, enabled=False))
+    off.update([])
+    self.assertTrue(policy_for(off.CP).lkas_button_supported)
+    for tick, switch in ((0, 0), (1, 1)):
+      cs = off.update([(1_000_000_000 + tick * 10_000_000, [packers[Bus.pt].make_can_msg('Center_Stack_2', 0, {'LKAS_Button': switch})])])
+      self.assertFalse(any(e.type == 'lkas' for e in cs.buttonEvents))
+
+  def test_ram_hd_lkas_pause_resumes_like_mads_with_main_allowed(self):
+    cp = cp_for(CAR.RAM_HD_5TH_GEN)
+    intent = create_intent(cp, replace(SETTINGS, lkas_action=3, main_action=0), policy_for(cp))
+    tick = [1_000_000_000]
+
+    def update(cs=None, *, lkas=None, cancel=False, **kwargs):
+      cs = state() if cs is None else cs
+      cs.buttonEvents = ([structs.CarState.ButtonEvent(type='lkas', pressed=lkas)] if lkas is not None else []) + \
+                        ([structs.CarState.ButtonEvent(type='cancel', pressed=True)] if cancel else [])
+      tick[0] += 10_000_000
+      intent.update(cs, now_ns=tick[0], fault_active=kwargs.get('fault_active', False))
+      return intent.allowed_latch and not intent.pause_lateral
+
+    def press():
+      update(lkas=True)
+      return update(lkas=False)
+
+    self.assertTrue(update())  # MAIN on arms
+    self.assertFalse(press())  # pause
+    self.assertTrue(intent.allowed_latch and intent.pause_lateral)
+    self.assertTrue(press())  # resume
+    # After a wheel CANCEL drops steering, the switch resumes it without a MAIN cycle.
+    update(cancel=True)
+    self.assertFalse(update())
+    self.assertTrue(press())
+    # MAIN off clears a pause; MAIN on arms again.
+    self.assertFalse(press())
+    main_off = state()
+    main_off.cruiseState.available = False
+    self.assertFalse(update(main_off))
+    self.assertFalse(intent.pause_lateral)
+    self.assertTrue(update())
+    # A switch held through startup is not a press.
+    held = create_intent(cp, replace(SETTINGS, lkas_action=3, main_action=0), policy_for(cp))
+    cs = state()
+    cs.cruiseState.available = False
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type='lkas', pressed=True)]
+    held.update(cs, now_ns=1_000_000_000, fault_active=False)
+    self.assertFalse(held.allowed_latch)
+    # Only the HD resumes; the Ram 1500 keeps the generic pause toggle.
+    ram = cp_for(CAR.RAM_1500_5TH_GEN)
+    self.assertFalse(create_intent(ram, replace(SETTINGS, lkas_action=3), policy_for(ram))._lkas_resumes)
+
+  def test_ram_hd_lkas_default_is_enrolled_once_and_never_replaces_a_choice(self):
+    from openpilot.common.params import Params
+    from openpilot.common.prefix import OpenpilotPrefix
+    from openpilot.starpilot.car.chrysler.button_defaults import RAM_HD_LKAS_DEFAULT, enroll_lkas_default
+    from openpilot.starpilot.controllers.wheel_actions import button_reported
+    self.assertEqual(RAM_HD_LKAS_DEFAULT, 3)
+    with OpenpilotPrefix():
+      params = Params()
+      for cp in (cp_for(CAR.RAM_1500_5TH_GEN), cp_for(CAR.CHRYSLER_PACIFICA_2018), cp_for(CAR.JEEP_GRAND_CHEROKEE)):
+        self.assertFalse(enroll_lkas_default(cp, params))
+        self.assertIsNone(params.get('LKASButtonControl'))
+        self.assertFalse(button_reported(cp, 'LKASButtonControl'))
+      hd = cp_for(CAR.RAM_HD_5TH_GEN)
+      self.assertTrue(button_reported(hd, 'LKASButtonControl'))
+      self.assertFalse(button_reported(hd, 'MainCruiseButtonControl'))
+      self.assertTrue(enroll_lkas_default(hd, params))
+      self.assertEqual(params.get('LKASButtonControl'), 3)
+      self.assertFalse(enroll_lkas_default(hd, params))
+      params.put('LKASButtonControl', 0, block=True)
+      self.assertFalse(enroll_lkas_default(hd, params))
+      self.assertEqual(params.get('LKASButtonControl'), 0)

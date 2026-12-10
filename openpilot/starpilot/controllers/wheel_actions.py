@@ -76,7 +76,11 @@ def button_reported(cp, key):
       return is_volt_flashed_profile(cp)
     if brand == 'volvo':
       return cp.carFingerprint == 'VOLVO_V60'
-    if brand in ('chrysler', 'mazda', 'nissan', 'volkswagen'):
+    if brand == 'chrysler':
+      # Only the Ram HD parser emits the dash LKA switch (Center_Stack_2).
+      from opendbc.car.chrysler.aol_contract import lkas_button_supported
+      return lkas_button_supported(cp)
+    if brand in ('mazda', 'nissan', 'volkswagen'):
       return False
     if brand == 'hyundai':
       from opendbc.car.hyundai.values import CAR, HyundaiFlags, is_blended
