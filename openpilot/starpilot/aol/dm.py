@@ -28,10 +28,11 @@ def armed_lateral_current(cp, cs, intent, native, *, source_ns, now_ns, axis_ses
 def lateral_event_context(self, CS, intent, native, now_ns, ordinary_lag):
   from openpilot.selfdrive.selfdrived.events import EventName
   from openpilot.cereal import log
+  from openpilot.starpilot.aol.vehicle import dm_withdraws_lateral
   dm = self.sm['driverMonitoringState']
   needs_exception = bool(dm.alertLevel == log.DriverMonitoringState.AlertLevel.three or
     dm.lockout or dm.alwaysOnLockout or EventName.tooDistracted in self.events.names)
-  retained_dm_lateral = bool(needs_exception and intent is not None and
+  retained_dm_lateral = bool(needs_exception and intent is not None and not dm_withdraws_lateral(self.CP) and
     getattr(self, 'aol_dm_retained_owner', None) == (intent.producerSessionId, self.aol_session_id) and
     self.sm.all_checks(['driverMonitoringState']) and
     armed_lateral_current(self.CP, CS, intent, native, source_ns=self.aol_car_state_log_ns,
@@ -44,16 +45,19 @@ def lateral_event_context(self, CS, intent, native, now_ns, ordinary_lag):
 
 def observe_owner(self, intent, previous_intent):
   from openpilot.cereal import log
+  from openpilot.starpilot.aol.vehicle import dm_withdraws_lateral
   AlertLevel = log.DriverMonitoringState.AlertLevel
   if (intent is None or not intent.allowedLatch or previous_intent is None or
-      intent.producerSessionId != previous_intent.producerSessionId):
+      intent.producerSessionId != previous_intent.producerSessionId or dm_withdraws_lateral(self.CP)):
     self.aol_dm_retained_owner = None
   elif self.aol_axis_decision.lateral_active and previous_intent.allowedLatch:
     self.aol_dm_retained_owner = (intent.producerSessionId, self.aol_session_id)
   if (self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
       self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout):
     self.aol_availability_long_inhibit = True
-    self.aol_dm_lateral_inhibit = False
+    # Vehicles with the stricter rule also hold steering off after DM clears until the latch has dropped
+    # (the card disarms it) and been re-armed by the driver; it clears below once the latch is seen down.
+    self.aol_dm_lateral_inhibit = dm_withdraws_lateral(self.CP)
   elif intent is not None and not intent.allowedLatch:
     self.aol_dm_lateral_inhibit = False
 

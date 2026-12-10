@@ -183,6 +183,15 @@ def native_bootstrap_supported(CP):
     return False
 
 
+def dm_withdraws_lateral(CP) -> bool:
+  """Vehicle-owned stricter DM rule: level three or a lockout withdraws even armed AOL steering."""
+  try:
+    owner = getattr(_PORTS.get(CP.brand), 'dm_withdraws_lateral', None)
+    return bool(owner is not None and owner(CP))
+  except (AttributeError, TypeError, ValueError, OverflowError, IndexError):
+    return False
+
+
 def intent_disarming_fault(CP, events, state, **context):
   if CP.brand == 'volkswagen':
     return volkswagen.intent_disarming_fault(CP, events, state, **context)

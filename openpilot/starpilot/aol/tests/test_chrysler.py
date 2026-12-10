@@ -427,6 +427,55 @@ class TestChryslerAol(unittest.TestCase):
     ram = cp_for(CAR.RAM_1500_5TH_GEN)
     self.assertFalse(create_intent(ram, replace(SETTINGS, lkas_action=3), policy_for(ram))._lkas_resumes)
 
+  def test_ram_hd_dm_disarm_needs_a_driver_rearm_after_dm_clears(self):
+    from openpilot.cereal import log
+    from openpilot.starpilot.aol.vehicle import intent_disarming_fault
+    escalations = ('tooDistracted', 'driverDistracted3', 'driverUnresponsive3')
+    for candidate in (CAR.RAM_HD_5TH_GEN, CAR.RAM_1500_5TH_GEN):
+      for name in escalations:
+        for rearm in ('lkas', 'main', 'set'):
+          with self.subTest(candidate=candidate, name=name, rearm=rearm):
+            cp = cp_for(candidate)
+            intent = create_intent(cp, replace(SETTINGS, lkas_action=3, main_action=0), policy_for(cp))
+            now = [1_000_000_000]
+
+            def update(cs=None, *, events=(), lkas=None, observed=True, intent=intent, cp=cp, now=now):
+              cs = state() if cs is None else cs
+              cs.buttonEvents = [structs.CarState.ButtonEvent(type='lkas', pressed=lkas)] if lkas is not None else []
+              now[0] += 10_000_000
+              # Card observes faults only on an onroadEvents update; other frames carry None.
+              fault = (intent_disarming_fault(cp, [log.OnroadEvent.new_message(name=e, noEntry=True) for e in events], cs)
+                       if observed else None)
+              intent.update(cs, now_ns=now[0], fault_active=fault)
+              return intent.allowed_latch
+
+            self.assertTrue(update())
+            if candidate != CAR.RAM_HD_5TH_GEN:
+              # Other Chryslers keep upstream AOL: the DM event alone does not disarm the card.
+              self.assertTrue(update(events=(name,)))
+              continue
+            self.assertFalse(update(events=(name,)))
+            # Presses while DM is escalated count for nothing, before or after DM clears.
+            self.assertFalse(update(lkas=False, observed=False))
+            self.assertFalse(update(lkas=True, observed=False))
+            self.assertFalse(update(lkas=False, observed=False))
+            # DM clears on the next published onroadEvents (1 Hz or on change).
+            for _ in range(5):
+              self.assertFalse(update())
+            if rearm == 'lkas':
+              self.assertTrue(update(lkas=True))
+            elif rearm == 'main':
+              off = state()
+              off.cruiseState.available = False
+              self.assertFalse(update(off))
+              self.assertTrue(update())
+            else:
+              cs = state()
+              for stamp, enabled in ((now[0] + 10_000_000, False), (now[0] + 20_000_000, True)):
+                intent.observe_full_engagement(cs, enabled=enabled, active=enabled, source_ns=stamp, observation_valid=True,
+                                               now_ns=stamp, fault_active=False)
+              self.assertTrue(intent.allowed_latch)
+
   def test_ram_hd_lkas_default_is_enrolled_once_and_never_replaces_a_choice(self):
     from openpilot.common.params import Params
     from openpilot.common.prefix import OpenpilotPrefix

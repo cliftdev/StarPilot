@@ -47,10 +47,21 @@ def native_bootstrap_supported(cp):
   return qualified(cp, marked_only=True)
 
 
+def dm_withdraws_lateral(cp):
+  """Ram HD: driver-monitoring level three or a lockout withdraws AOL steering instead of retaining it."""
+  return qualified(cp, marked_only=True) and cp.carFingerprint == CAR.RAM_HD_5TH_GEN
+
+
 def intent_disarming_fault(cp, events, state, **context):
   from openpilot.cereal import log
   from openpilot.starpilot.aol.intent import disarming_fault
   cold = context.pop('startup_calibration_pending', False)
+  if dm_withdraws_lateral(cp):
+    EventName = log.OnroadEvent.EventName
+    # Disarm the latch: steering returns only through a fresh LKA-switch press, MAIN cycle or ACC set after DM clears.
+    if any(event.name in (EventName.tooDistracted, EventName.driverDistracted3, EventName.driverUnresponsive3)
+           for event in events):
+      return True
   if qualified(cp, marked_only=True) and cold and not state.steerFaultPermanent:
     events = [event for event in events if not (
       event.name == log.OnroadEvent.EventName.calibrationIncomplete and not event.immediateDisable)]
