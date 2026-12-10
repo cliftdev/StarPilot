@@ -4,7 +4,8 @@ from opendbc.car.chrysler.carcontroller import CarController
 from opendbc.car.chrysler.carstate import CarState
 from opendbc.car.chrysler.radar_interface import RadarInterface
 from opendbc.car.chrysler.values import CAR, CUSW_CARS, RAM_HD, RAM_DT, RAM_CARS, ChryslerFlags, ChryslerSafetyFlags
-from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.car.chrysler import ram_hd_torque
+from opendbc.car.interfaces import CarInterfaceBase, LateralAccelFromTorqueCallbackType, TorqueFromLateralAccelCallbackType
 
 
 class CarInterface(CarInterfaceBase):
@@ -22,6 +23,17 @@ class CarInterface(CarInterfaceBase):
       ret.tireStiffnessFront = 65155.
       ret.tireStiffnessRear = 80926.
     return ret
+
+  # Ram 2500 HD: soft around centre, firmer in big turns (see ram_hd_torque.py)
+  def torque_from_lateral_accel(self) -> TorqueFromLateralAccelCallbackType:
+    if self.CP.carFingerprint == CAR.RAM_HD_5TH_GEN:
+      return ram_hd_torque.torque_from_lateral_accel
+    return super().torque_from_lateral_accel()
+
+  def lateral_accel_from_torque(self) -> LateralAccelFromTorqueCallbackType:
+    if self.CP.carFingerprint == CAR.RAM_HD_5TH_GEN:
+      return ram_hd_torque.lateral_accel_from_torque
+    return super().lateral_accel_from_torque()
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:

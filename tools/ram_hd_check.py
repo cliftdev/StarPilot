@@ -133,6 +133,19 @@ def main():
   src = open(os.path.join(ROOT, "opendbc_repo/opendbc/car/chrysler/carstate.py")).read()
   assert "self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)" in src
   print("steering-pressed debounce (60 ms) on the HD: OK")
+  # torque map: linear at the configured factor around centre, firmer (1/1.8) in big turns, HD only
+  from types import SimpleNamespace
+  from opendbc.car.chrysler import ram_hd_torque
+  ci = CarInterface(cp)
+  fwd, inv = ci.torque_from_lateral_accel(), ci.lateral_accel_from_torque()
+  tp = SimpleNamespace(latAccelFactor=2.24)
+  assert fwd is ram_hd_torque.torque_from_lateral_accel and inv is ram_hd_torque.lateral_accel_from_torque
+  assert abs(fwd(0.5, tp) - 0.5 / 2.24) < 1e-12 and 1.5 / 2.24 < fwd(1.5, tp) < 1.5 / 1.8
+  assert abs(inv(fwd(1.5, tp), tp) - 1.5) < 1e-9
+  assert abs(fwd(1.5, SimpleNamespace(latAccelFactor=1.58)) - 1.5 / 1.58) < 1e-12
+  cp15 = CarInterface.get_non_essential_params(CAR.RAM_1500_5TH_GEN)
+  assert abs(CarInterface(cp15).torque_from_lateral_accel()(1.5, tp) - 1.5 / 2.24) < 1e-12
+  print("torque map (soft centre, firm turns) on the HD only: OK")
   print("ALL OK")
 
 
