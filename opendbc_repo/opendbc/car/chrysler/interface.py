@@ -93,9 +93,11 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = 0.5
 
     elif candidate == CAR.RAM_HD_5TH_GEN:
-      # lagd starts from steerActuatorDelay + 0.2. Its own estimates on this truck had a median of 0.47 s (858 segments on
-      # sunnypilot) but never converged: the driver's hand is on the wheel too often. Start it there, not at 0.40.
-      ret.steerActuatorDelay = 0.27
+      # lagd starts from steerActuatorDelay + 0.2 and never converges on this truck, so this sets the delay the model and
+      # controller use: 0.62 s. sunnypilot's lagd did converge on 2026-11-02 (0.59-0.66 s, same model and torque factor)
+      # and those were the truck's calmest drives: 5-6 s sway x1.02 of manual driving vs x1.20-1.25 once lagd reset to
+      # 0.40 s. Desired-to-actual lag measured on the truck is about 0.85 s.
+      ret.steerActuatorDelay = 0.42
       # RAM HD tire stiffness from sunnypilot, see https://github.com/commaai/openpilot/issues/25389 (fit confirms factor 1.0)
       ret.tireStiffnessFactor = 1.0
       # fitted 17.8 from 400k steady samples on the Mega Cab (both engaged and manual; sunnypilot used 19)

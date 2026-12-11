@@ -59,8 +59,8 @@ def main():
   assert abs(t.latAccelFactor - 1.58) < 1e-6 and abs(t.friction - 0.265) < 1e-6, (t.latAccelFactor, t.friction)
   # values read from the truck's own CarParams on sunnypilot
   assert abs(cp.mass - 3541.0) < 0.5 and abs(cp.rotationalInertia - 13826.5) < 1.0 and cp.minSteerSpeed == 16.0
-  # lagd's measured median on this truck (0.47 s total delay) as its starting point
-  assert abs(cp.steerActuatorDelay - 0.27) < 1e-6, cp.steerActuatorDelay
+  # 0.62 s total delay (lagd starts at steerActuatorDelay + 0.2 and never converges here): sunnypilot's converged value
+  assert abs(cp.steerActuatorDelay - 0.42) < 1e-6, cp.steerActuatorDelay
 
   # A Ram 1500 must be unaffected by the HD-only changes
   cp15 = CarInterface.get_params(CAR.RAM_1500_5TH_GEN, fingerprint, [], alpha_long=False, is_release=False, docs=False)
@@ -110,6 +110,8 @@ def main():
   k = road_camera_height_scale(cp, "cheddar")
   assert abs(k - 1.88 / 1.33) < 1e-6, k
   assert road_camera_height_scale(cp, "some_other_model") == 1.0 and road_camera_height_scale(cp15, "cheddar") == 1.0
+  # WMI is shown the camera as it is, exactly as sunnypilot showed it on this truck
+  assert road_camera_height_scale(cp, "wmi1123") == 1.0
   intr = DEVICE_CAMERAS[("mici", "os04c10")].narrow_road.intrinsics
   rpy = np.array([0.0, 0.03, -0.01])
   assert np.allclose(get_warp_matrix(rpy, intr, False, 1.0), get_warp_matrix(rpy, intr, False))

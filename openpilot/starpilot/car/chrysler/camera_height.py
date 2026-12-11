@@ -13,8 +13,10 @@ Device replay of Cheddar on 0000018e with x1.39: lanes 2.61 -> 3.44 m, weave-ban
 import numpy as np
 
 LENS_HEIGHT_M = 1.88
-# height each model reports for itself on this truck without the correction
-MODEL_HEIGHT_M = {"cheddar": 1.33, "wmi1123": 1.63}
+# height each model reports for itself on this truck without the correction. WMI v11 (wmi1123, the WMI V12 sunnypilot ran
+# on this truck) is left unscaled: its lanes are wide enough for Lane Centering (3.10 m) and it is the one model with a
+# record on the truck as-is (sunnypilot, Aug-Nov 2026, the calmest drives).
+MODEL_HEIGHT_M = {"cheddar": 1.33}
 MAX_SCALE = 1.6
 
 
