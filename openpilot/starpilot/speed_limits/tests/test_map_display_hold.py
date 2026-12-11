@@ -29,12 +29,23 @@ def test_new_valid_replaces_and_restarts_the_hold():
   assert h.step(UNKNOWN, now_boot_ns=17 * S, display_only=True) == v65
 
 
-def test_stale_and_absent_clear_at_once():
-  for clear in (STALE, ABSENT):
-    h, v70 = MapDisplayHold(), valid(31.29)
-    h.step(v70, now_boot_ns=0, display_only=True)
-    assert h.step(clear, now_boot_ns=1 * S, display_only=True) == clear
-    assert h.step(UNKNOWN, now_boot_ns=2 * S, display_only=True) == UNKNOWN
+def test_absent_clears_at_once():
+  h, v70 = MapDisplayHold(), valid(31.29)
+  h.step(v70, now_boot_ns=0, display_only=True)
+  assert h.step(ABSENT, now_boot_ns=1 * S, display_only=True) == ABSENT
+  assert h.step(UNKNOWN, now_boot_ns=2 * S, display_only=True) == UNKNOWN
+
+
+def test_holds_through_short_stale_gaps():
+  # mapd late by > 250 ms for a frame or two, mixed with ambiguous-way UNKNOWNs (truck drives 12-11)
+  h, v70 = MapDisplayHold(), valid(31.29)
+  h.step(v70, now_boot_ns=0, display_only=True)
+  assert h.step(STALE, now_boot_ns=1 * S, display_only=True) == v70
+  assert h.step(UNKNOWN, now_boot_ns=2 * S, display_only=True) == v70
+  assert h.step(STALE, now_boot_ns=HOLD_NS, display_only=True) == v70
+  # a provider that stays gone clears after the hold
+  assert h.step(STALE, now_boot_ns=HOLD_NS + 1, display_only=True) == STALE
+  assert h.step(UNKNOWN, now_boot_ns=HOLD_NS + 2, display_only=True) == UNKNOWN
 
 
 def test_never_holds_in_control_mode():

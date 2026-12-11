@@ -6,8 +6,14 @@ through mapd and MapSource gave 70 mph on 64% of samples and UNKNOWN on the rest
 clears the sign, so it blinked. Holding the last valid map limit through UNKNOWN for at most HOLD_NS keeps the sign
 steady.
 
-Not applied when the speed-limit controller can act on the limit (control mode), and never across STALE (map provider
-gone or GPS lost) or ABSENT (a road with no posted limit): those clear the hold at once.
+The hold also covers STALE. On the truck's 12-11 drives mapd published 13-16 frames a second instead of 20 every few
+seconds, and any gap over 250 ms is STALE; clearing the hold on those reset it after about 4 s. Holding through STALE
+for the same 10 s raised the highway time with a sign from 81% to 94% and cut highway sign drops from 34 to 6 on the
+10:15 drive, with no more time showing a limit that turned out to be wrong. A provider that is really gone still
+clears the sign after HOLD_NS.
+
+Not applied when the speed-limit controller can act on the limit (control mode), and never across ABSENT (a road with
+no posted limit), which clears the hold at once.
 """
 from openpilot.starpilot.speed_limits import acceptance as acc
 
@@ -30,7 +36,7 @@ class MapDisplayHold:
     if observation.kind is acc.ObservationKind.VALID:
       self._held, self._held_ns = observation, now_boot_ns
       return observation
-    if (observation.kind is acc.ObservationKind.UNKNOWN and self._held is not None and
+    if (observation.kind in (acc.ObservationKind.UNKNOWN, acc.ObservationKind.STALE) and self._held is not None and
         0 <= now_boot_ns - self._held_ns <= self.hold_ns):
       return self._held
     self.reset()
