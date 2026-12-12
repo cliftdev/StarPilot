@@ -1,0 +1,33 @@
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+
+from opendbc.car.chrysler.values import CAR
+from openpilot.starpilot.car.chrysler.model_delay import RAM_HD_MODEL_EXTRA_DELAY_S, seconds
+
+
+def cp(fingerprint, **kw):
+  return SimpleNamespace(carFingerprint=fingerprint, notCar=kw.get("notCar", False), dashcamOnly=kw.get("dashcamOnly", False))
+
+
+def test_only_the_ram_hd_gets_extra_model_delay():
+  assert seconds(cp(CAR.RAM_HD_5TH_GEN)) == RAM_HD_MODEL_EXTRA_DELAY_S == .38
+  for other in (CAR.RAM_1500_5TH_GEN, CAR.JEEP_GRAND_CHEROKEE, "TOYOTA_RAV4_TSS2", "mock"):
+    assert seconds(cp(other)) == 0.
+
+
+def test_dashcam_or_not_car_gets_none():
+  assert seconds(cp(CAR.RAM_HD_5TH_GEN, dashcamOnly=True)) == 0.
+  assert seconds(cp(CAR.RAM_HD_5TH_GEN, notCar=True)) == 0.
+  assert seconds(object()) == 0.
+
+
+def test_modeld_adds_it_to_the_model_delay_and_controlsd_does_not():
+  root = Path(__file__).resolve().parents[4]
+  modeld = (root / "selfdrive/modeld/modeld.py").read_text()
+  controlsd = (root / "selfdrive/controls/controlsd.py").read_text()
+  ast.parse(modeld)
+  delay_line = next(line for line in modeld.splitlines() if line.strip().startswith('lat_delay = sm["lateralDelay"]'))
+  assert delay_line.rstrip().endswith("+ ram_hd_tau")
+  assert "ram_hd_model_delay(CP)" in modeld
+  assert "ram_hd" not in controlsd

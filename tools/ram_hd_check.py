@@ -132,6 +132,10 @@ def main():
   damper = HeadingDamper()
   assert damper.update(0.01, 30.0, 0.01, 0.0, 0.0, 1e-3, True) == 1e-3   # no lanes yet: unchanged
   print("gyro heading damper on the HD only: OK")
+  # the driving model is told the HD's real steering lag (lagd 0.62 s + 0.38 s); the torque controller keeps lagd's delay
+  from openpilot.starpilot.car.chrysler.model_delay import seconds as ram_hd_model_delay
+  assert abs(ram_hd_model_delay(cp) - 0.38) < 1e-9 and ram_hd_model_delay(cp15) == 0., (ram_hd_model_delay(cp), ram_hd_model_delay(cp15))
+  print("model-only extra steering delay +0.38 s on the HD only: OK")
   # steering-pressed filter: a 40 ms road-kick spike is not an override, a held press is (after 60 ms)
   from opendbc.car.chrysler.carstate import CarState
   cs = CarState(cp)
