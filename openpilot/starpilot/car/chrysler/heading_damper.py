@@ -1,0 +1,152 @@
+"""Gyro heading damper for the lifted Ram 2500 HD (this fork's truck only).
+
+Why: the truck's 5-6 s sway is the driving model's own steering loop. The model sees a sideways shift quickly but only
+about a fifth of a heading change, and late, so its lane corrections have almost no heading damping; the HD's steering
+lag (actual lateral accel ~0.5 s behind the request, yaw a further ~0.24 s) turns that into a sway. Lane Centering's
+small correction runs in step with the model's sway and adds to it.
+
+What: a small correction added to the desired curvature after Lane Centering, from the truck's heading relative to the
+lane. A Kalman filter tracks the lane centre's offset e and the lane's heading h relative to the truck. It is propagated
+at 100 Hz with the gyro (deviceMotion.angularVelocityDevice.z, clean and immediate) and the lane curvature, and corrected
+at 20 Hz by the camera's lane lines (a quadratic fit of the lane centre out to XFIT m). Before acting, e and h are
+predicted TP s ahead with the steering already commanded (measured curvature moving toward the last command, time
+constant TC). The correction is a lateral accel W^2*e + 2*ZETA*W*v*h, rate- and size-limited, divided by v^2 and PG.
+With these values the position term is negligible: it is a heading damper. Signs follow the raw signals: lane-line y,
+2*c2, the gyro z rate and curvature all share one sign on this truck (gyro vs curvature*v: correlation +0.94).
+
+Tuning: optimized over 23 of the truck's engaged highway stretches offline, then checked in closed loop with the real
+WMI model on re-rendered camera frames (6 runs): with Lane Centering at 1.38 and Lane offset +0.04 m, 1-8 s sway -5 to
+-9%, the 1-2.5 s band flat or lower, lane position the same. Python twin: ~/comma-logs/tools/lk_ctl.py (mode "add").
+"""
+import math
+
+import numpy as np
+
+RAM_HD_FINGERPRINT = "RAM_HD_5TH_GEN"
+
+# lane-line gate (as Lane Centering's)
+MIN_LANE_PROB = 0.6
+MAX_LANE_STD = 0.3
+MIN_LANE_WIDTH = 2.6
+MAX_LANE_WIDTH = 4.8
+
+XFIT = 80.0          # m: lane-centre fit range
+K_TAU = 0.8          # s: lane-curvature filter
+G_E, G_H = 0.7, 0.292           # how much of a real offset / heading change the model's lane lines report
+Q_E, Q_H = 0.002, 2.92e-5       # process noise (per s)
+R_E, R_H = 0.01, 3.75e-4        # camera noise
+W = 0.0757           # rad/s
+ZETA = 2.567
+TP = 0.876           # s: prediction horizon
+TC = 0.508           # s: measured curvature -> command time constant
+LIMIT = 1.0          # m/s^2
+JERK = 1.05          # m/s^3
+BLEND_TAU = 0.5      # s: fade in/out
+MIN_SPEED = 15.0     # m/s
+FRESH_S = 0.5        # s: lane lines older than this fade the damper out
+PG = 1.12            # true path curvature (camera, gyro) per steering-angle curvature on this truck
+PREDICT_STEPS = 8
+
+
+def supported(cp) -> bool:
+  try:
+    return str(cp.carFingerprint) == RAM_HD_FINGERPRINT and not cp.notCar and not cp.dashcamOnly
+  except AttributeError:
+    return False
+
+
+class HeadingDamper:
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.e = self.h = 0.0
+    self.p_ee, self.p_eh, self.p_hh = 1.0, 0.0, 1e-3
+    self.initialized = False
+    self.k_lane = 0.0
+    self.accel = 0.0
+    self.weight = 0.0
+    self.since_vision = 99.0
+
+  def vision(self, model) -> bool:
+    """Camera update, once per new modelV2. Returns whether the lane lines qualified."""
+    try:
+      if int(model.meta.laneChangeState.raw if hasattr(model.meta.laneChangeState, "raw") else model.meta.laneChangeState) != 0:
+        return False
+      probs, stds = model.laneLineProbs, model.laneLineStds
+      if not (probs[1] > MIN_LANE_PROB and probs[2] > MIN_LANE_PROB and stds[1] < MAX_LANE_STD and stds[2] < MAX_LANE_STD):
+        return False
+      x = np.asarray(model.laneLines[1].x, dtype=float)
+      l1 = np.asarray(model.laneLines[1].y, dtype=float)
+      l2 = np.asarray(model.laneLines[2].y, dtype=float)
+    except (AttributeError, IndexError, TypeError, ValueError):
+      return False
+    if len(x) < 3 or len(l1) != len(x) or len(l2) != len(x) or not (np.isfinite(l1).all() and np.isfinite(l2).all()):
+      return False
+    if not MIN_LANE_WIDTH < float(l2[0] - l1[0]) < MAX_LANE_WIDTH:
+      return False
+    sel = x <= XFIT
+    if np.count_nonzero(sel) < 3:
+      return False
+    xs = x[sel]
+    c0, c1, c2 = np.linalg.lstsq(np.vstack([np.ones_like(xs), xs, xs * xs]).T, (l1[sel] + l2[sel]) / 2, rcond=None)[0]
+    if not self.initialized:
+      self.e, self.h = c0 / G_E, c1 / G_H
+      self.p_ee, self.p_eh, self.p_hh = R_E, 0.0, R_H
+      self.k_lane = 2 * c2
+      self.initialized = True
+    else:
+      # 2x2 Kalman update, measurement z = diag(G_E, G_H) @ [e, h] + noise
+      s11 = G_E * G_E * self.p_ee + R_E
+      s12 = G_E * G_H * self.p_eh
+      s22 = G_H * G_H * self.p_hh + R_H
+      det = s11 * s22 - s12 * s12
+      i11, i12, i22 = s22 / det, -s12 / det, s11 / det
+      # K = P @ Hm @ inv(S)
+      ph11, ph12 = self.p_ee * G_E, self.p_eh * G_H
+      ph21, ph22 = self.p_eh * G_E, self.p_hh * G_H
+      k11, k12 = ph11 * i11 + ph12 * i12, ph11 * i12 + ph12 * i22
+      k21, k22 = ph21 * i11 + ph22 * i12, ph21 * i12 + ph22 * i22
+      r1, r2 = c0 - G_E * self.e, c1 - G_H * self.h
+      self.e += k11 * r1 + k12 * r2
+      self.h += k21 * r1 + k22 * r2
+      # P = (I - K @ Hm) @ P
+      a11, a12 = 1.0 - k11 * G_E, -k12 * G_H
+      a21, a22 = -k21 * G_E, 1.0 - k22 * G_H
+      p_ee = a11 * self.p_ee + a12 * self.p_eh
+      p_eh = a11 * self.p_eh + a12 * self.p_hh
+      p_he = a21 * self.p_ee + a22 * self.p_eh
+      p_hh = a21 * self.p_eh + a22 * self.p_hh
+      self.p_ee, self.p_eh, self.p_hh = p_ee, 0.5 * (p_eh + p_he), p_hh
+      self.k_lane += (2 * c2 - self.k_lane) * min(1.0, 0.05 / max(K_TAU, 0.05))
+    self.since_vision = 0.0
+    return True
+
+  def update(self, dt, v_ego, yaw_rate, measured_curvature, previous_curvature, desired_curvature, engaged) -> float:
+    """At 100 Hz: the desired curvature with the damping correction added (unchanged when not engaged)."""
+    values = (dt, v_ego, yaw_rate, measured_curvature, previous_curvature, desired_curvature)
+    if not all(math.isfinite(float(value)) for value in values):
+      self.reset()
+      return desired_curvature
+    v = max(float(v_ego), 1.0)
+    if self.initialized:
+      # predict: e += v*h*dt, h += (v*k_lane - yaw)*dt; P = F P F' + Q
+      self.e += v * self.h * dt
+      self.h += (v * self.k_lane - yaw_rate) * dt
+      f = v * dt
+      p_ee = self.p_ee + 2 * f * self.p_eh + f * f * self.p_hh
+      p_eh = self.p_eh + f * self.p_hh
+      self.p_ee, self.p_eh, self.p_hh = p_ee + Q_E * dt, p_eh, self.p_hh + Q_H * dt
+    self.since_vision += dt
+    want = 1.0 if (engaged and self.initialized and self.since_vision < FRESH_S and v > MIN_SPEED) else 0.0
+    self.weight += (want - self.weight) * dt / BLEND_TAU
+    e, h = self.e, self.h
+    tau = TP / PREDICT_STEPS
+    for j in range(PREDICT_STEPS):
+      k = previous_curvature + (measured_curvature - previous_curvature) * math.exp(-(j + 0.5) * tau / TC)
+      e += v * h * tau
+      h += v * (self.k_lane - PG * k) * tau
+    target = min(max(W * W * e + 2 * ZETA * W * v * h, -LIMIT), LIMIT)
+    step = JERK * dt
+    self.accel += min(max(target - self.accel, -step), step)
+    return desired_curvature + self.weight * self.accel / (v * v * PG)

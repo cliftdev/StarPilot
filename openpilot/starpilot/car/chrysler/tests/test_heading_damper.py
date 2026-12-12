@@ -1,0 +1,150 @@
+import ast
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from opendbc.car.chrysler.values import CAR
+from openpilot.starpilot.car.chrysler import heading_damper as hd
+
+X = np.linspace(0.0, 100.0, 33)
+V = 30.0
+DT = 0.01
+
+
+def cp(fingerprint, **kw):
+  return SimpleNamespace(carFingerprint=fingerprint, notCar=kw.get("notCar", False), dashcamOnly=kw.get("dashcamOnly", False))
+
+
+def model(offset=0.0, heading=0.0, curvature=0.0, probs=(1.0, 0.9, 0.9, 1.0), stds=(0.1, 0.1, 0.1, 0.1), lane_change=0, width=3.6):
+  centre = offset + heading * X + 0.5 * curvature * X * X
+  return SimpleNamespace(laneLines=[None, SimpleNamespace(x=list(X), y=list(centre - width / 2)),
+                                    SimpleNamespace(x=list(X), y=list(centre + width / 2)), None],
+                         laneLineProbs=list(probs), laneLineStds=list(stds), meta=SimpleNamespace(laneChangeState=lane_change))
+
+
+def settle(damper, seconds, yaw=0.0, engaged=True, lanes=True, **kw):
+  out = 0.0
+  for n in range(int(round(seconds / DT))):
+    if lanes and n % 5 == 0:
+      assert damper.vision(model(**kw))
+    out = damper.update(DT, V, yaw, 0.0, 0.0, 0.0, engaged)
+  return out
+
+
+def test_only_the_ram_hd():
+  assert hd.supported(cp(CAR.RAM_HD_5TH_GEN))
+  for other in (CAR.RAM_1500_5TH_GEN, CAR.JEEP_GRAND_CHEROKEE, "TOYOTA_RAV4_TSS2", "mock"):
+    assert not hd.supported(cp(other))
+  assert not hd.supported(cp(CAR.RAM_HD_5TH_GEN, dashcamOnly=True))
+  assert not hd.supported(cp(CAR.RAM_HD_5TH_GEN, notCar=True))
+  assert not hd.supported(object())
+
+
+def test_passes_the_request_through_until_it_has_lanes_and_is_engaged():
+  d = hd.HeadingDamper()
+  assert d.update(DT, V, 0.05, 0.0, 0.0, 1.23e-3, True) == 1.23e-3   # no lane lines yet
+  d = hd.HeadingDamper()
+  assert settle(d, 3.0, yaw=0.02, engaged=False) == 0.0             # lanes, but not engaged
+  d = hd.HeadingDamper()
+  d.vision(model())
+  assert d.update(DT, 10.0, 0.02, 0.0, 0.0, 0.0, True) == 0.0       # below 15 m/s
+
+
+def test_centred_straight_and_steady_is_no_correction():
+  assert abs(settle(hd.HeadingDamper(), 5.0)) < 1e-9
+
+
+@pytest.mark.parametrize("sign", (1.0, -1.0))
+def test_correction_opposes_the_trucks_own_turn(sign):
+  # lane straight and centred, the gyro says the truck is turning: damp it (the gyro rate and curvature share a sign)
+  out = settle(hd.HeadingDamper(), 1.0, yaw=sign * 0.01)
+  assert sign * out < 0.0
+  assert abs(out) * V * V < 0.5
+
+
+@pytest.mark.parametrize("sign", (1.0, -1.0))
+def test_correction_turns_toward_the_lane_heading(sign):
+  # the lane runs off to one side (heading in the lane lines' y sign): turn toward it
+  out = settle(hd.HeadingDamper(), 2.0, heading=sign * 0.01)
+  assert sign * out > 0.0
+
+
+def test_poor_lanes_are_ignored_and_the_correction_fades_out():
+  d = hd.HeadingDamper()
+  for bad in (model(probs=(1, 0.5, 0.9, 1)), model(stds=(0.1, 0.1, 0.4, 0.1)), model(lane_change=1), model(width=2.4),
+              model(width=5.0)):
+    assert not d.vision(bad)
+  assert not d.initialized
+  on = settle(d, 2.0, yaw=0.01)
+  assert abs(on) > 0.0
+  # lanes stop: after 0.5 s the damper fades with a 0.5 s time constant
+  outs = [d.update(DT, V, 0.01, 0.0, 0.0, 0.0, True) for _ in range(300)]
+  assert abs(outs[-1]) < 0.05 * abs(on)
+  # disengaging fades it too, without a step
+  d = hd.HeadingDamper()
+  on = settle(d, 2.0, yaw=0.01)
+  first = d.update(DT, V, 0.01, 0.0, 0.0, 0.0, False)
+  assert abs(first - on) < 0.05 * abs(on)
+
+
+def test_size_and_rate_limits():
+  d = hd.HeadingDamper()
+  prev_accel = 0.0
+  for n in range(600):
+    if n % 5 == 0:
+      d.vision(model())
+    out = d.update(DT, V, 0.5, 0.0, 0.0, 0.0, True)   # absurd yaw rate
+    assert abs(out) * V * V * hd.PG <= hd.LIMIT + 1e-9
+    assert abs(d.accel - prev_accel) <= hd.JERK * DT + 1e-12
+    prev_accel = d.accel
+  assert abs(out) * V * V * hd.PG == pytest.approx(hd.LIMIT, rel=1e-4)
+
+
+def test_non_finite_inputs_pass_through_and_reset():
+  d = hd.HeadingDamper()
+  settle(d, 1.0, yaw=0.01)
+  assert d.update(DT, V, math.nan, 0.0, 0.0, 1e-3, True) == 1e-3
+  assert not d.initialized
+  assert d.update(DT, math.inf, 0.0, 0.0, 0.0, 2e-3, True) == 2e-3
+
+
+def test_calms_a_lagged_heading_blind_lane_keeper():
+  """A toy of the HD's sway: a 'model' that sees the whole offset but a fifth of the heading, 0.3 s late, steering a
+  truck whose curvature follows the command with a 0.5 s lag. It weaves; the damper settles it."""
+  def run(damped):
+    d = hd.HeadingDamper() if damped else None
+    y, psi, k_act, k_prev, base, hist, ys = 0.5, 0.0, 0.0, 0.0, 0.0, [], []
+    for n in range(12000):
+      hist.append((y, psi))
+      if n % 5 == 0:
+        py, ppsi = hist[max(0, len(hist) - 31)]
+        base = (0.03 * py + 0.25 * 0.2 * V * ppsi) / (V * V)
+        if d:
+          d.vision(model(offset=y, heading=psi))
+      yaw = V * hd.PG * k_act
+      cmd = d.update(DT, V, yaw, k_act, k_prev, base, True) if d else base
+      k_prev = cmd
+      k_act += (cmd - k_act) * DT / 0.5
+      psi -= yaw * DT
+      y += V * psi * DT
+      ys.append(y)
+    return float(np.std(ys[6000:]))
+  plain, damped = run(False), run(True)
+  assert plain > 0.05
+  assert damped < plain / 3
+
+
+def test_controlsd_adds_it_after_lane_centering_and_before_the_clip():
+  root = Path(__file__).resolve().parents[4]
+  source = (root / "selfdrive/controls/controlsd.py").read_text()
+  ast.parse(source)
+  assert "self.heading_damper = HeadingDamper() if heading_damper_supported(self.CP) else None" in source
+  lane = source.index("self.last_lane_centering_result = result")
+  hook = source.index("new_desired_curvature = heading_damper.update(")
+  clip = source.index("self.desired_curvature, curvature_limited = clip_curvature(")
+  assert lane < hook < clip
+  assert "self.sm['deviceMotion'].angularVelocityDevice.z" in source
+  assert "self.sm.valid['deviceMotion']" in source

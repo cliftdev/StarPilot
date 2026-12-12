@@ -126,6 +126,12 @@ def main():
   real_px = intr @ view_frame_from_device_frame @ rot_from_euler(rpy) @ np.array([X, Y, h])
   assert np.allclose(cam_px[:2] / cam_px[2], real_px[:2] / real_px[2], atol=1e-6)
   print(f"road camera height correction: x{k:.3f} for Cheddar on the HD only: OK")
+  # gyro heading damper after Lane Centering (controlsd), HD only
+  from openpilot.starpilot.car.chrysler.heading_damper import HeadingDamper, supported as heading_damper_supported
+  assert heading_damper_supported(cp) and not heading_damper_supported(cp15)
+  damper = HeadingDamper()
+  assert damper.update(0.01, 30.0, 0.01, 0.0, 0.0, 1e-3, True) == 1e-3   # no lanes yet: unchanged
+  print("gyro heading damper on the HD only: OK")
   # steering-pressed filter: a 40 ms road-kick spike is not an override, a held press is (after 60 ms)
   from opendbc.car.chrysler.carstate import CarState
   cs = CarState(cp)

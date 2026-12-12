@@ -48,6 +48,7 @@ from openpilot.starpilot.aol.runtime import (
 )
 from openpilot.starpilot.aol.transition_diagnostic import TransitionDiagnostic
 from openpilot.starpilot.aol.vehicle import policy_for as axis_policy_for, ordinary_axis_request_allowed, allow_lateral_onset
+from openpilot.starpilot.car.chrysler.heading_damper import HeadingDamper, supported as heading_damper_supported
 from openpilot.starpilot.lateral.lane_centering import (
   LaneCenteringController,
   LaneCenteringInput,
@@ -197,6 +198,8 @@ class Controls:
       else None
     )
     self.last_lane_centering_result: LaneCenteringResult | None = None
+    # Ram 2500 HD: gyro heading damper on top of Lane Centering (fades with it)
+    self.heading_damper = HeadingDamper() if heading_damper_supported(self.CP) else None
     self.lane_centering_applied = 0.0
     self.lane_centering_inactive_reason = 'inactive'
 
@@ -712,6 +715,14 @@ class Controls:
       self.last_lane_centering_result = result
       if result.candidate_curvature is not None:
         new_desired_curvature = result.candidate_curvature
+    heading_damper = getattr(self, 'heading_damper', None)
+    if heading_damper is not None:
+      if self.sm.updated['modelV2']:
+        heading_damper.vision(model_v2)
+      damper_engaged = bool(self.last_lane_centering_result is not None and CC.latActive and not CS.steeringPressed and
+                            not (CS.leftBlinker or CS.rightBlinker) and self.sm.valid['deviceMotion'])
+      new_desired_curvature = heading_damper.update(DT_CTRL, CS.vEgo, self.sm['deviceMotion'].angularVelocityDevice.z,
+                                                    self.curvature, self.desired_curvature, new_desired_curvature, damper_engaged)
     previous_curvature = self.desired_curvature
     turn_now_ns, turn_boot_ns, turn_skew_ns = paired_clocks_ns()
     intersection_turn = self.lane_change_smoother.turn_evidence.observe(
