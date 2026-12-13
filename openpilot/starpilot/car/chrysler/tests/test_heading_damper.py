@@ -158,7 +158,7 @@ def test_telemetry_record_replays_the_correction():
   json.dumps(t)   # goes to the drive log as JSON
   assert t["init"] and t["engaged"] and t["curv_in"] == 0.0 and t["curv_out"] == out
   assert t["corr_accel"] == pytest.approx(out * V * V, abs=1e-5)
-  assert set(t) == {"e", "h", "k_lane", "accel", "weight", "since_vision", "init", "engaged", "curv_in", "curv_out", "corr_accel"}
+  assert set(t) == {"e", "h", "k_lane", "accel", "weight", "since_vision", "init", "engaged", "curv_in", "curv_out", "corr_accel", "zeta", "h_wash", "h_wash_amax", "h_mean"}
 
 
 def test_controlsd_logs_one_record_per_model_frame_and_modeld_logs_the_delay():
@@ -170,3 +170,112 @@ def test_controlsd_logs_one_record_per_model_frame_and_modeld_logs_the_delay():
   assert "if self.sm.updated['modelV2'] and CC.latActive:" in source[hook:log]
   modeld = (root / "selfdrive/modeld/modeld.py").read_text()
   assert 'cloudlog.warning(f"ram_hd_model_delay:' in modeld
+
+
+def test_damping_is_per_driving_model():
+  d = hd.HeadingDamper()
+  assert d.zeta == hd.ZETA and d.model_id is None
+  assert d.set_model("opv93") and (d.zeta, d.h_wash, d.h_wash_amax) == hd.PER_MODEL_TUNING["opv93"] and d.zeta != hd.ZETA
+  assert not d.set_model("opv93")
+  assert d.set_model("wmi1123") and (d.zeta, d.h_wash, d.h_wash_amax) == (hd.ZETA, hd.H_WASH, hd.H_WASH_AMAX)
+  assert d.set_model(None) and d.zeta == hd.ZETA
+  # a heading change, below the limits: the first response scales with the model's zeta (position term negligible)
+  outs = {}
+  for model_id in ("wmi1123", "opv93"):
+    d = hd.HeadingDamper()
+    d.set_model(model_id)
+    settle(d, 1.0)
+    outs[model_id] = settle(d, 0.3, heading=0.002)
+  assert outs["opv93"] / outs["wmi1123"] == pytest.approx(hd.PER_MODEL_TUNING["opv93"][0] / hd.ZETA, rel=0.1)
+  # a model swap keeps the filter state (no reset)
+  d = hd.HeadingDamper()
+  settle(d, 2.0, heading=0.002)
+  e, h = d.e, d.h
+  d.set_model("opv93")
+  assert (d.e, d.h) == (e, h) and d.initialized
+
+
+def test_model_identity_record_names_the_loaded_model():
+  from openpilot.starpilot.models.receipt import logged_model_load, recorded_model_message
+  from openpilot.starpilot.models.status import ModelLoad, ModelVariant
+  load = ModelLoad(4242, 77, 123456789, "opv93", ModelVariant.SMALL, "a" * 64, None)
+  back = logged_model_load(recorded_model_message(load))
+  assert back is not None and back.model_id == "opv93"
+  assert logged_model_load('{"msg":{"event":"modeld.identity-unavailable","sinceMonoNs":5}}') is None
+
+
+def test_controlsd_sets_the_damper_model_from_model_identity():
+  root = Path(__file__).resolve().parents[4]
+  source = (root / "selfdrive/controls/controlsd.py").read_text()
+  assert "messaging.sub_sock('modelIdentity', conflate=True) if self.heading_damper is not None else None" in source
+  hook = source.index("new_desired_curvature = heading_damper.update(")
+  ident = source.index("load = logged_model_load(identity.logMessage)")
+  setm = source.index("heading_damper.set_model(model_id)")
+  assert "model_id = load.model_id if load is not None else None" in source[ident:setm]
+  assert source.index("model_entries()") < source.index("def ", source.index("self.model_identity_sock ="))
+  assert ident < setm < hook
+
+
+def test_washout_lets_a_steady_heading_go_but_damps_a_change():
+  # a steady turn the lane lines don't show (a gyro bias, say) keeps the heading estimate off: without the washout
+  # (WMI) the damper pushes on it for good; with it (opv93) the push fades, and a new change is damped again at once
+  late = {}
+  for model_id in ("wmi1123", "opv93"):
+    d = hd.HeadingDamper()
+    d.set_model(model_id)
+    settle(d, 1.0)
+    late[model_id] = settle(d, 30.0, yaw=0.002)
+  assert abs(late["wmi1123"]) > 1e-5
+  assert abs(late["opv93"]) < 0.15 * abs(late["wmi1123"])
+  d = hd.HeadingDamper()
+  d.set_model("opv93")
+  settle(d, 1.0)
+  settle(d, 30.0, yaw=0.002)
+  again = settle(d, 0.5, yaw=0.004) - late["opv93"]
+  assert np.sign(again) == np.sign(late["wmi1123"]) and abs(again) > abs(late["wmi1123"]) * 0.2
+
+
+def test_a_tuning_change_restarts_the_washout():
+  d = hd.HeadingDamper()
+  d.set_model("opv93")
+  settle(d, 5.0, yaw=0.002)
+  assert d.h_mean_seeded
+  d.set_model("wmi1123")
+  assert not d.h_mean_seeded
+  d.set_model("opv93")
+  assert not d.h_mean_seeded
+  settle(d, 0.1)
+  assert d.h_mean_seeded and d.h_mean == pytest.approx(d.h, abs=1e-3)
+
+
+def test_model_identity_message_round_trip():
+  # as ModelReceiptOwner.publish builds it (an Event carrying logMessage), through capnp bytes, as controlsd reads it
+  from openpilot.cereal import log
+  from openpilot.starpilot.models.receipt import logged_model_load, recorded_model_message
+  from openpilot.starpilot.models.status import ModelLoad, ModelVariant
+
+  def wire(text):
+    ev = log.Event.new_message(valid=True, logMonoTime=123)
+    ev.logMessage = text
+    with log.Event.from_bytes(ev.to_bytes()) as back:
+      assert back.which() == "logMessage"
+      return logged_model_load(back.logMessage)
+
+  load = wire(recorded_model_message(ModelLoad(4242, 77, 123456789, "opv93", ModelVariant.SMALL, "a" * 64, None)))
+  assert load is not None and load.model_id == "opv93"
+  assert wire('{"msg":{"event":"modeld.identity-unavailable","sinceMonoNs":5}}') is None
+
+
+def test_gated_washout_holds_through_curves():
+  learned = {}
+  for amax in (0.0, 0.3):
+    d = hd.HeadingDamper()
+    d.set_model("opv93")
+    d.h_wash_amax = amax
+    settle(d, 5.0)                                  # straight: learns (nothing)
+    before = d.h_mean
+    settle(d, 10.0, curvature=1e-3, yaw=0.025)      # 0.9 m/s^2 curve, the truck turning a little less than the lane
+    learned[amax] = d.h_mean - before
+  # gated: only the curve's first moments (lane curvature still filtering in) are learned; ungated learns the curve
+  assert abs(learned[0.0]) > 1e-3
+  assert abs(learned[0.3]) < 0.2 * abs(learned[0.0])

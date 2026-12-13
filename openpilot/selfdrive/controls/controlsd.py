@@ -49,6 +49,8 @@ from openpilot.starpilot.aol.runtime import (
 from openpilot.starpilot.aol.transition_diagnostic import TransitionDiagnostic
 from openpilot.starpilot.aol.vehicle import policy_for as axis_policy_for, ordinary_axis_request_allowed, allow_lateral_onset
 from openpilot.starpilot.car.chrysler.heading_damper import HeadingDamper, supported as heading_damper_supported
+from openpilot.starpilot.models.catalog import model_entries
+from openpilot.starpilot.models.receipt import logged_model_load
 from openpilot.starpilot.lateral.lane_centering import (
   LaneCenteringController,
   LaneCenteringInput,
@@ -200,6 +202,13 @@ class Controls:
     self.last_lane_centering_result: LaneCenteringResult | None = None
     # Ram 2500 HD: gyro heading damper on top of Lane Centering (fades with it)
     self.heading_damper = HeadingDamper() if heading_damper_supported(self.CP) else None
+    # ...damped per driving model: the model modeld actually loaded, from its modelIdentity record (every 5 s)
+    self.model_identity_sock = messaging.sub_sock('modelIdentity', conflate=True) if self.heading_damper is not None else None
+    if self.heading_damper is not None:
+      try:   # build the model catalog now: its first, cold load would otherwise land in the 100 Hz loop (tens of ms)
+        model_entries()
+      except Exception:
+        cloudlog.exception("ram_hd_heading_damper: model catalog unavailable")
     self.lane_centering_applied = 0.0
     self.lane_centering_inactive_reason = 'inactive'
 
@@ -717,6 +726,14 @@ class Controls:
         new_desired_curvature = result.candidate_curvature
     heading_damper = getattr(self, 'heading_damper', None)
     if heading_damper is not None:
+      identity_sock = getattr(self, 'model_identity_sock', None)
+      identity = messaging.recv_one_or_none(identity_sock) if identity_sock is not None else None
+      if identity is not None and identity.which() == 'logMessage':
+        load = logged_model_load(identity.logMessage)
+        model_id = load.model_id if load is not None else None   # not identified: the default tuning
+        if heading_damper.set_model(model_id):
+          cloudlog.warning(f"ram_hd_heading_damper: driving model {model_id}, zeta {heading_damper.zeta:.3f}, "
+                           f"washout {heading_damper.h_wash:.1f} s")
       if self.sm.updated['modelV2']:
         heading_damper.vision(model_v2)
       damper_engaged = bool(self.last_lane_centering_result is not None and CC.latActive and not CS.steeringPressed and

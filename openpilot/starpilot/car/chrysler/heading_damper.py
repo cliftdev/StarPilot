@@ -10,7 +10,8 @@ lane. A Kalman filter tracks the lane centre's offset e and the lane's heading h
 at 100 Hz with the gyro (deviceMotion.angularVelocityDevice.z, clean and immediate) and the lane curvature, and corrected
 at 20 Hz by the camera's lane lines (a quadratic fit of the lane centre out to XFIT m). Before acting, e and h are
 predicted TP s ahead with the steering already commanded (measured curvature moving toward the last command, time
-constant TC). The correction is a lateral accel W^2*e + 2*ZETA*W*v*h, rate- and size-limited, divided by v^2 and PG.
+constant TC). The correction is a lateral accel W^2*e + 2*ZETA*W*v*h, rate- and size-limited, divided by v^2 and PG
+(ZETA, and a heading washout, per driving model: PER_MODEL_TUNING).
 With these values the position term is negligible: it is a heading damper. Signs follow the raw signals: lane-line y,
 2*c2, the gyro z rate and curvature all share one sign on this truck (gyro vs curvature*v: correlation +0.94).
 
@@ -37,6 +38,13 @@ Q_E, Q_H = 0.002, 2.92e-5       # process noise (per s)
 R_E, R_H = 0.01, 3.75e-4        # camera noise
 W = 0.0757           # rad/s
 ZETA = 2.567
+H_WASH = 0.0         # s: heading washout time constant (0 = off)
+H_WASH_AMAX = 0.0    # m/s^2: learn the steady heading only where the lane's curvature * v^2 is below this (0 = everywhere)
+# Tuning per driving model, for the model modeld actually loaded (closed-loop replays on 8 drives, 2026-12-13):
+# Off Policy v9 (opv93) steadies with more heading damping, and the washout keeps that from holding the truck off
+# centre (a steady heading estimate, from camera yaw or curve geometry, would otherwise be pushed on all the time).
+# WMI v11 keeps the values above. model id -> (ZETA, H_WASH, H_WASH_AMAX)
+PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3)}
 TP = 0.876           # s: prediction horizon
 TC = 0.508           # s: measured curvature -> command time constant
 LIMIT = 1.0          # m/s^2
@@ -48,6 +56,11 @@ PG = 1.12            # true path curvature (camera, gyro) per steering-angle cur
 PREDICT_STEPS = 8
 
 
+def tuning_for(model_id) -> tuple[float, float, float]:
+  zeta, h_wash, h_wash_amax = PER_MODEL_TUNING.get(str(model_id), (ZETA, H_WASH, H_WASH_AMAX))
+  return float(zeta), float(h_wash), float(h_wash_amax)
+
+
 def supported(cp) -> bool:
   try:
     return str(cp.carFingerprint) == RAM_HD_FINGERPRINT and not cp.notCar and not cp.dashcamOnly
@@ -57,10 +70,24 @@ def supported(cp) -> bool:
 
 class HeadingDamper:
   def __init__(self):
+    self.model_id = None
+    self.zeta, self.h_wash, self.h_wash_amax = ZETA, H_WASH, H_WASH_AMAX
     self.reset()
+
+  def set_model(self, model_id) -> bool:
+    """Damp for the driving model modeld loaded (from its modelIdentity record). Returns whether it changed."""
+    model_id = None if model_id is None else str(model_id)
+    if model_id == self.model_id:
+      return False
+    self.model_id = model_id
+    self.zeta, self.h_wash, self.h_wash_amax = tuning_for(model_id)
+    self.h_mean_seeded = False   # the washout restarts from the present heading
+    return True
 
   def reset(self):
     self.e = self.h = 0.0
+    self.h_mean = 0.0
+    self.h_mean_seeded = False
     self.p_ee, self.p_eh, self.p_hh = 1.0, 0.0, 1e-3
     self.initialized = False
     self.k_lane = 0.0
@@ -75,7 +102,8 @@ class HeadingDamper:
     """One record per model frame for the drive log (cloudlog -> logMessage in the rlog): enough to replay the damper."""
     return {"e": round(self.e, 5), "h": round(self.h, 7), "k_lane": round(self.k_lane, 8), "accel": round(self.accel, 5),
             "weight": round(self.weight, 4), "since_vision": round(min(self.since_vision, 99.0), 3), "init": self.initialized,
-            "engaged": self.last_engaged, "curv_in": self.last_input, "curv_out": self.last_output,
+            "engaged": self.last_engaged, "curv_in": self.last_input, "curv_out": self.last_output, "zeta": self.zeta, "h_wash": self.h_wash, "h_wash_amax": self.h_wash_amax,
+            "h_mean": round(self.h_mean, 7),
             "corr_accel": round((self.last_output - self.last_input) * self.last_v2, 5)}
 
   def vision(self, model) -> bool:
@@ -159,7 +187,17 @@ class HeadingDamper:
       k = previous_curvature + (measured_curvature - previous_curvature) * math.exp(-(j + 0.5) * tau / TC)
       e += v * h * tau
       h += v * (self.k_lane - PG * k) * tau
-    target = min(max(W * W * e + 2 * ZETA * W * v * h, -LIMIT), LIMIT)
+    if self.h_wash > 0:   # damp heading changes only (washout)
+      # with H_WASH_AMAX: the steady heading is learned on straights only and held through curves, so a long curve's
+      # heading isn't remembered past its exit (that pushed the truck off centre for ~10 s after it)
+      straight = self.h_wash_amax <= 0 or abs(self.k_lane) * v * v < self.h_wash_amax
+      if not self.h_mean_seeded and straight:   # from the first update after a reset or a tuning change
+        self.h_mean, self.h_mean_seeded = self.h, True
+      if self.h_mean_seeded:
+        if straight:
+          self.h_mean += (self.h - self.h_mean) * dt / self.h_wash
+        h -= self.h_mean
+    target = min(max(W * W * e + 2 * self.zeta * W * v * h, -LIMIT), LIMIT)
     step = JERK * dt
     self.accel += min(max(target - self.accel, -step), step)
     self.last_output = desired_curvature + self.weight * self.accel / (v * v * PG)
