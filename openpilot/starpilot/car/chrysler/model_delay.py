@@ -10,13 +10,16 @@ The torque controller and Lane Centering keep lagd's delay: aligning the control
 """
 
 RAM_HD_MODEL_EXTRA_DELAY_S = 0.38
+# The best extra delay depends on the model (closed-loop replays on 8 drives, 2026-12-13): Off Policy v9 (opv93) holds
+# the lane best with lagd's 0.62 s as is, and the extra 0.38 s undoes its gain; WMI v11 and Off Policy v5 do better with it.
+PER_MODEL_EXTRA_DELAY_S = {"opv93": 0.}
 
 
-def seconds(cp) -> float:
+def seconds(cp, model_id=None) -> float:
   """Seconds added to the lateral delay the driving model is given (not the controller's)."""
   try:
     if str(cp.carFingerprint) != "RAM_HD_5TH_GEN" or cp.notCar or cp.dashcamOnly:
       return 0.
   except AttributeError:
     return 0.
-  return RAM_HD_MODEL_EXTRA_DELAY_S
+  return PER_MODEL_EXTRA_DELAY_S.get(str(model_id), RAM_HD_MODEL_EXTRA_DELAY_S)

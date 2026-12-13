@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from opendbc.car.chrysler.values import CAR
-from openpilot.starpilot.car.chrysler.model_delay import RAM_HD_MODEL_EXTRA_DELAY_S, seconds
+from openpilot.starpilot.car.chrysler.model_delay import PER_MODEL_EXTRA_DELAY_S, RAM_HD_MODEL_EXTRA_DELAY_S, seconds
 
 
 def cp(fingerprint, **kw):
@@ -29,5 +29,13 @@ def test_modeld_adds_it_to_the_model_delay_and_controlsd_does_not():
   ast.parse(modeld)
   delay_line = next(line for line in modeld.splitlines() if line.strip().startswith('lat_delay = sm["lateralDelay"]'))
   assert delay_line.rstrip().endswith("+ ram_hd_tau")
-  assert "ram_hd_model_delay(CP)" in modeld
+  assert "ram_hd_model_delay(CP, ram_hd_model_id)" in modeld
   assert "model_delay" not in controlsd   # the controller and Lane Centering keep lagd's delay
+
+
+def test_extra_delay_is_per_model():
+  hd = cp(CAR.RAM_HD_5TH_GEN)
+  assert seconds(hd, "opv93") == PER_MODEL_EXTRA_DELAY_S["opv93"] == 0.
+  for model_id in ("wmi1123", "op523", "cheddar", None, ""):
+    assert seconds(hd, model_id) == RAM_HD_MODEL_EXTRA_DELAY_S
+  assert seconds(cp(CAR.RAM_1500_5TH_GEN), "wmi1123") == 0.

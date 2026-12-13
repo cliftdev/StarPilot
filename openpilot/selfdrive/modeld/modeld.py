@@ -378,9 +378,7 @@ def main(demo=False):
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
-  ram_hd_tau = ram_hd_model_delay(CP)   # model only: the controller keeps lagd's delay
-  if ram_hd_tau:
-    cloudlog.warning(f"ram_hd_model_delay: the driving model is told lagd's delay + {ram_hd_tau:.2f} s")
+  ram_hd_tau_logged = None   # model only: the controller keeps lagd's delay; the extra depends on the loaded model
 
   st = time.monotonic()
   cloudlog.warning("loading model")
@@ -572,6 +570,11 @@ def main(demo=False):
     v_ego = max(sm["carState"].vEgo, 0.)
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)
+    ram_hd_model_id = getattr(model, "model_id", None)
+    ram_hd_tau = ram_hd_model_delay(CP, ram_hd_model_id)
+    if ram_hd_tau != ram_hd_tau_logged:
+      ram_hd_tau_logged = ram_hd_tau
+      cloudlog.warning(f"ram_hd_model_delay: the driving model ({ram_hd_model_id}) is told lagd's delay + {ram_hd_tau:.2f} s")
     lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + subaru_tau + volkswagen_tau + kona_tau + ram_hd_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
