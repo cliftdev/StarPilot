@@ -148,3 +148,25 @@ def test_controlsd_adds_it_after_lane_centering_and_before_the_clip():
   assert lane < hook < clip
   assert "self.sm['deviceMotion'].angularVelocityDevice.z" in source
   assert "self.sm.valid['deviceMotion']" in source
+
+
+def test_telemetry_record_replays_the_correction():
+  import json
+  d = hd.HeadingDamper()
+  out = settle(d, 2.0, yaw=0.01)
+  t = d.telemetry()
+  json.dumps(t)   # goes to the drive log as JSON
+  assert t["init"] and t["engaged"] and t["curv_in"] == 0.0 and t["curv_out"] == out
+  assert t["corr_accel"] == pytest.approx(out * V * V, abs=1e-5)
+  assert set(t) == {"e", "h", "k_lane", "accel", "weight", "since_vision", "init", "engaged", "curv_in", "curv_out", "corr_accel"}
+
+
+def test_controlsd_logs_one_record_per_model_frame_and_modeld_logs_the_delay():
+  root = Path(__file__).resolve().parents[4]
+  source = (root / "selfdrive/controls/controlsd.py").read_text()
+  hook = source.index("new_desired_curvature = heading_damper.update(")
+  log = source.index('cloudlog.event("ram_hd_heading_damper"')
+  assert hook < log < source.index("previous_curvature = self.desired_curvature")
+  assert "if self.sm.updated['modelV2'] and CC.latActive:" in source[hook:log]
+  modeld = (root / "selfdrive/modeld/modeld.py").read_text()
+  assert 'cloudlog.warning(f"ram_hd_model_delay:' in modeld

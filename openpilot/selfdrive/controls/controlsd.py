@@ -723,6 +723,9 @@ class Controls:
                             not (CS.leftBlinker or CS.rightBlinker) and self.sm.valid['deviceMotion'])
       new_desired_curvature = heading_damper.update(DT_CTRL, CS.vEgo, self.sm['deviceMotion'].angularVelocityDevice.z,
                                                     self.curvature, self.desired_curvature, new_desired_curvature, damper_engaged)
+      if self.sm.updated['modelV2'] and CC.latActive:
+        cloudlog.event("ram_hd_heading_damper", model_ns=int(self.sm.logMonoTime['modelV2']),
+                       yaw=float(self.sm['deviceMotion'].angularVelocityDevice.z), v=float(CS.vEgo), **heading_damper.telemetry())
     previous_curvature = self.desired_curvature
     turn_now_ns, turn_boot_ns, turn_skew_ns = paired_clocks_ns()
     intersection_turn = self.lane_change_smoother.turn_evidence.observe(

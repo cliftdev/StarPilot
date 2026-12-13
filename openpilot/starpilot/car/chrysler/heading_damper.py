@@ -67,6 +67,16 @@ class HeadingDamper:
     self.accel = 0.0
     self.weight = 0.0
     self.since_vision = 99.0
+    self.last_input = self.last_output = 0.0
+    self.last_engaged = False
+    self.last_v2 = 1.0
+
+  def telemetry(self) -> dict:
+    """One record per model frame for the drive log (cloudlog -> logMessage in the rlog): enough to replay the damper."""
+    return {"e": round(self.e, 5), "h": round(self.h, 7), "k_lane": round(self.k_lane, 8), "accel": round(self.accel, 5),
+            "weight": round(self.weight, 4), "since_vision": round(min(self.since_vision, 99.0), 3), "init": self.initialized,
+            "engaged": self.last_engaged, "curv_in": self.last_input, "curv_out": self.last_output,
+            "corr_accel": round((self.last_output - self.last_input) * self.last_v2, 5)}
 
   def vision(self, model) -> bool:
     """Camera update, once per new modelV2. Returns whether the lane lines qualified."""
@@ -129,6 +139,9 @@ class HeadingDamper:
       self.reset()
       return desired_curvature
     v = max(float(v_ego), 1.0)
+    self.last_v2 = v * v
+    self.last_engaged = bool(engaged)
+    self.last_input = desired_curvature
     if self.initialized:
       # predict: e += v*h*dt, h += (v*k_lane - yaw)*dt; P = F P F' + Q
       self.e += v * self.h * dt
@@ -149,4 +162,5 @@ class HeadingDamper:
     target = min(max(W * W * e + 2 * ZETA * W * v * h, -LIMIT), LIMIT)
     step = JERK * dt
     self.accel += min(max(target - self.accel, -step), step)
-    return desired_curvature + self.weight * self.accel / (v * v * PG)
+    self.last_output = desired_curvature + self.weight * self.accel / (v * v * PG)
+    return self.last_output

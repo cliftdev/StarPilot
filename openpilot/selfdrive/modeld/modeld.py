@@ -379,6 +379,8 @@ def main(demo=False):
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
   ram_hd_tau = ram_hd_model_delay(CP)   # model only: the controller keeps lagd's delay
+  if ram_hd_tau:
+    cloudlog.warning(f"ram_hd_model_delay: the driving model is told lagd's delay + {ram_hd_tau:.2f} s")
 
   st = time.monotonic()
   cloudlog.warning("loading model")

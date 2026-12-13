@@ -30,4 +30,4 @@ def test_modeld_adds_it_to_the_model_delay_and_controlsd_does_not():
   delay_line = next(line for line in modeld.splitlines() if line.strip().startswith('lat_delay = sm["lateralDelay"]'))
   assert delay_line.rstrip().endswith("+ ram_hd_tau")
   assert "ram_hd_model_delay(CP)" in modeld
-  assert "ram_hd" not in controlsd
+  assert "model_delay" not in controlsd   # the controller and Lane Centering keep lagd's delay
