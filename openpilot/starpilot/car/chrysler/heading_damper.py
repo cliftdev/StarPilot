@@ -51,8 +51,11 @@ KI_TARGET = 0.0      # m: where the trim holds the lane centre (+ = to the left:
 # Tuning per driving model, for the model modeld actually loaded (closed-loop replays on 8 drives, 2026-12-13):
 # Off Policy v9 (opv93) steadies with more heading damping, and the washout keeps that from holding the truck off
 # centre (a steady heading estimate, from camera yaw or curve geometry, would otherwise be pushed on all the time).
+# Off Policy v9 also holds the truck ~0.16 m right of centre on straights (Lane Centering's deadband leaves it): its
+# centre trim (ki 0.03, about 17 s) holds it 0.05 m right instead, about where Cheddar sat; trimming to dead centre
+# made the model fight harder (more 1-2.5 s wiggle). Closed loop, 12-13: centring (J) -25%, sway (J0) better.
 # WMI v11 keeps the values above. model id -> (ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET)
-PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3, 0.0, 0.0)}
+PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3, 0.03, 0.05)}
 TP = 0.876           # s: prediction horizon
 TC = 0.508           # s: measured curvature -> command time constant
 LIMIT = 1.0          # m/s^2

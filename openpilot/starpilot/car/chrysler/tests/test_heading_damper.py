@@ -184,6 +184,7 @@ def test_damping_is_per_driving_model():
   for model_id in ("wmi1123", "opv93"):
     d = hd.HeadingDamper()
     d.set_model(model_id)
+    d.ki = d.ki_target = 0.0   # damping only (the centre trim has its own tests)
     settle(d, 1.0)
     outs[model_id] = settle(d, 0.3, heading=0.002)
   assert outs["opv93"] / outs["wmi1123"] == pytest.approx(hd.PER_MODEL_TUNING["opv93"][0] / hd.ZETA, rel=0.1)
@@ -223,12 +224,14 @@ def test_washout_lets_a_steady_heading_go_but_damps_a_change():
   for model_id in ("wmi1123", "opv93"):
     d = hd.HeadingDamper()
     d.set_model(model_id)
+    d.ki = d.ki_target = 0.0   # the washout only (the centre trim has its own tests)
     settle(d, 1.0)
     late[model_id] = settle(d, 30.0, yaw=0.002)
   assert abs(late["wmi1123"]) > 1e-5
   assert abs(late["opv93"]) < 0.15 * abs(late["wmi1123"])
   d = hd.HeadingDamper()
   d.set_model("opv93")
+  d.ki = d.ki_target = 0.0
   settle(d, 1.0)
   settle(d, 30.0, yaw=0.002)
   again = settle(d, 0.5, yaw=0.004) - late["opv93"]
@@ -363,3 +366,11 @@ def test_centre_trim_holds_its_target_offset():
   assert abs(d.trim) < 1e-3
   settle(d, 20.0, offset=0.15 * hd.G_E)
   assert d.trim == pytest.approx(0.03 * 0.10 * 20.0, rel=0.1)
+
+
+def test_off_policy_v9_trims_to_five_cm_right():
+  d = hd.HeadingDamper()
+  d.set_model("opv93")
+  assert (d.ki, d.ki_target) == (0.03, 0.05)
+  settle(d, 20.0, offset=0.16 * hd.G_E)          # the sim's steady 0.16 m right: the trim pulls toward the centre
+  assert d.trim > 0.03 * 0.10 * 15.0
