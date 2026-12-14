@@ -733,7 +733,7 @@ class Controls:
         model_id = load.model_id if load is not None else None   # not identified: the default tuning
         if heading_damper.set_model(model_id):
           cloudlog.warning(f"ram_hd_heading_damper: driving model {model_id}, zeta {heading_damper.zeta:.3f}, "
-                           f"washout {heading_damper.h_wash:.1f} s")
+                           f"washout {heading_damper.h_wash:.1f} s, centre trim {heading_damper.ki:g} to {heading_damper.ki_target:+.2f} m")
       if self.sm.updated['modelV2']:
         heading_damper.vision(model_v2)
       damper_engaged = bool(self.last_lane_centering_result is not None and CC.latActive and not CS.steeringPressed and

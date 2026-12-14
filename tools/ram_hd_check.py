@@ -132,9 +132,9 @@ def main():
   damper = HeadingDamper()
   assert damper.update(0.01, 30.0, 0.01, 0.0, 0.0, 1e-3, True) == 1e-3   # no lanes yet: unchanged
   from openpilot.starpilot.car.chrysler import heading_damper as hd
-  assert damper.zeta == hd.ZETA and damper.set_model("opv93") and (damper.zeta, damper.h_wash, damper.h_wash_amax) == hd.PER_MODEL_TUNING["opv93"]
+  assert damper.zeta == hd.ZETA and damper.set_model("opv93") and (damper.zeta, damper.h_wash, damper.h_wash_amax, damper.ki, damper.ki_target) == hd.PER_MODEL_TUNING["opv93"]
   assert damper.set_model("wmi1123") and damper.zeta == hd.ZETA
-  print(f"gyro heading damper on the HD only: OK (zeta {hd.ZETA}; opv93 zeta, washout, washout amax {hd.PER_MODEL_TUNING['opv93']})")
+  print(f"gyro heading damper on the HD only: OK (zeta {hd.ZETA}; opv93 zeta, washout, washout amax, centre trim, trim target {hd.PER_MODEL_TUNING['opv93']})")
   # the driving model is told the HD's real steering lag (lagd 0.62 s + 0.38 s); the torque controller keeps lagd's delay
   from openpilot.starpilot.car.chrysler.model_delay import seconds as ram_hd_model_delay
   assert abs(ram_hd_model_delay(cp) - 0.38) < 1e-9 and ram_hd_model_delay(cp15) == 0., (ram_hd_model_delay(cp), ram_hd_model_delay(cp15))

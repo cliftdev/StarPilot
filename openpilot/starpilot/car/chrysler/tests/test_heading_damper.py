@@ -158,7 +158,7 @@ def test_telemetry_record_replays_the_correction():
   json.dumps(t)   # goes to the drive log as JSON
   assert t["init"] and t["engaged"] and t["curv_in"] == 0.0 and t["curv_out"] == out
   assert t["corr_accel"] == pytest.approx(out * V * V, abs=1e-5)
-  assert set(t) == {"e", "h", "k_lane", "accel", "weight", "since_vision", "init", "engaged", "curv_in", "curv_out", "corr_accel", "zeta", "h_wash", "h_wash_amax", "h_mean"}
+  assert set(t) == {"e", "h", "k_lane", "accel", "weight", "since_vision", "init", "engaged", "curv_in", "curv_out", "corr_accel", "zeta", "h_wash", "h_wash_amax", "h_mean", "ki", "ki_target", "trim"}
 
 
 def test_controlsd_logs_one_record_per_model_frame_and_modeld_logs_the_delay():
@@ -175,9 +175,9 @@ def test_controlsd_logs_one_record_per_model_frame_and_modeld_logs_the_delay():
 def test_damping_is_per_driving_model():
   d = hd.HeadingDamper()
   assert d.zeta == hd.ZETA and d.model_id is None
-  assert d.set_model("opv93") and (d.zeta, d.h_wash, d.h_wash_amax) == hd.PER_MODEL_TUNING["opv93"] and d.zeta != hd.ZETA
+  assert d.set_model("opv93") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == hd.PER_MODEL_TUNING["opv93"] and d.zeta != hd.ZETA
   assert not d.set_model("opv93")
-  assert d.set_model("wmi1123") and (d.zeta, d.h_wash, d.h_wash_amax) == (hd.ZETA, hd.H_WASH, hd.H_WASH_AMAX)
+  assert d.set_model("wmi1123") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == (hd.ZETA, hd.H_WASH, hd.H_WASH_AMAX, hd.KI, hd.KI_TARGET)
   assert d.set_model(None) and d.zeta == hd.ZETA
   # a heading change, below the limits: the first response scales with the model's zeta (position term negligible)
   outs = {}
@@ -279,3 +279,87 @@ def test_gated_washout_holds_through_curves():
   # gated: only the curve's first moments (lane curvature still filtering in) are learned; ungated learns the curve
   assert abs(learned[0.0]) > 1e-3
   assert abs(learned[0.3]) < 0.2 * abs(learned[0.0])
+
+
+def trimmed(ki=0.03, target=0.0):
+  d = hd.HeadingDamper()
+  d.set_model("opv93")
+  d.ki, d.ki_target = ki, target
+  return d
+
+
+def test_centre_trim_leans_against_a_steady_offset_on_straights():
+  # the truck held 0.15 m right of centre (lane centre to the left, +): the trim grows toward the centre, at ki * e
+  d = trimmed()
+  settle(d, 20.0, offset=0.15)
+  e = 0.15 / hd.G_E
+  assert d.trim == pytest.approx(0.03 * e * 20.0, rel=0.1) and d.trim > 0
+  assert d.telemetry()["trim"] == pytest.approx(d.trim, abs=1e-5)
+  # and it is part of the correction (position and heading terms are tiny here)
+  assert d.accel == pytest.approx(d.trim + hd.W * hd.W * d.e, abs=0.02)
+  # mirrored offset, mirrored trim
+  m = trimmed()
+  settle(m, 20.0, offset=-0.15)
+  assert m.trim == pytest.approx(-d.trim, rel=1e-6)
+
+
+def test_centre_trim_is_limited_and_off_by_default():
+  d = trimmed(ki=1.0)
+  settle(d, 10.0, offset=0.3)
+  assert d.trim == pytest.approx(hd.KI_LIM)
+  w = hd.HeadingDamper()
+  w.set_model("wmi1123")
+  settle(w, 20.0, offset=0.15)
+  assert hd.KI == 0.0 and w.trim == 0.0
+
+
+def test_centre_trim_holds_in_curves_large_offsets_and_while_disengaged():
+  d = trimmed()
+  settle(d, 10.0, offset=0.15)
+  held = d.trim
+  straight = 0.03 * (0.15 / hd.G_E) * 10.0                            # what 10 s on a straight would learn
+  settle(d, 10.0, offset=0.15, curvature=1e-3, yaw=V * 1e-3 * hd.PG)   # 0.9 m/s^2 curve: held (but the curvature filter's
+  assert abs(d.trim - held) < 0.1 * straight                          # first moments)
+  held = d.trim
+  settle(d, 5.0, offset=0.6)                                          # 0.6 m off (e 0.86 m): beyond KI_EMAX, held
+  assert abs(d.trim - held) < 0.02 * straight
+  held = d.trim
+  settle(d, 5.0, offset=0.15, engaged=False)                          # disengaged: held, not leaked
+  assert d.trim == held
+  d.update(DT, V, float("nan"), 0.0, 0.0, 0.0, True)                  # a reset (bad input) keeps it too
+  assert d.trim == held and not d.initialized
+
+
+def test_lanes_back_after_a_lane_change_restart_the_filter():
+  # after a lane change the gyro-propagated offset still points at the old lane; the new lane's first frames must
+  # restart the filter, not reach the heading through the cross-covariance (both the damper and the trim push on that)
+  d = trimmed()
+  settle(d, 5.0)
+  held = d.trim
+  for n in range(300):                                                # 3 s lane change: frames rejected, damper fades
+    if n % 5 == 0:
+      assert not d.vision(model(lane_change=1))
+    d.update(DT, V, 0.0, 0.0, 0.0, 0.0, True)
+  assert d.weight < 0.1
+  d.e, d.h = -2.3, 0.0                                                # where the propagated filter left the old lane
+  settle(d, 0.05)
+  assert abs(d.e) < 0.01 and abs(d.h) < 1e-4
+  settle(d, 3.0)
+  assert abs(d.h) < 1e-3 and abs(d.accel) < 0.01 and d.trim == pytest.approx(held, abs=1e-4)
+
+
+def test_a_model_change_clears_the_centre_trim():
+  d = trimmed()
+  settle(d, 10.0, offset=0.15)
+  assert d.trim > 0
+  d.set_model("wmi1123")
+  assert d.trim == 0.0 and d.ki == hd.KI
+
+
+def test_centre_trim_holds_its_target_offset():
+  # target 0.05: the trim holds the truck 0.05 m right of centre, so it learns nothing there and pushes from further off
+  d = trimmed(target=0.05)
+  settle(d, 20.0, offset=0.05 * hd.G_E)          # the camera reports G_E of a real offset
+  assert abs(d.trim) < 1e-3
+  settle(d, 20.0, offset=0.15 * hd.G_E)
+  assert d.trim == pytest.approx(0.03 * 0.10 * 20.0, rel=0.1)

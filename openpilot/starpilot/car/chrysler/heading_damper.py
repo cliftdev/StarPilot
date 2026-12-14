@@ -12,7 +12,10 @@ at 20 Hz by the camera's lane lines (a quadratic fit of the lane centre out to X
 predicted TP s ahead with the steering already commanded (measured curvature moving toward the last command, time
 constant TC). The correction is a lateral accel W^2*e + 2*ZETA*W*v*h, rate- and size-limited, divided by v^2 and PG
 (ZETA, and a heading washout, per driving model: PER_MODEL_TUNING).
-With these values the position term is negligible: it is a heading damper. Signs follow the raw signals: lane-line y,
+With these values the position term is negligible: it is a heading damper. A driving model that holds the truck off the
+lane centre on straights (Off Policy v9: ~0.16 m right, where Lane Centering's deadband leaves it) gets a centre trim
+(KI): a slow integral on the offset estimate, learned on straights only and held through curves, lane changes and
+disengagements, limited to KI_LIM. Signs follow the raw signals: lane-line y,
 2*c2, the gyro z rate and curvature all share one sign on this truck (gyro vs curvature*v: correlation +0.94).
 
 Tuning: optimized over 23 of the truck's engaged highway stretches offline, then checked in closed loop with the real
@@ -40,11 +43,16 @@ W = 0.0757           # rad/s
 ZETA = 2.567
 H_WASH = 0.0         # s: heading washout time constant (0 = off)
 H_WASH_AMAX = 0.0    # m/s^2: learn the steady heading only where the lane's curvature * v^2 is below this (0 = everywhere)
+KI = 0.0             # m/s^3 per m: centre trim, an integral on the lane-centre offset (0 = off)
+KI_LIM = 0.2         # m/s^2: the trim's size limit
+KI_AMAX = 0.3        # m/s^2: the trim learns only where the lane's curvature * v^2 is below this (held through curves)
+KI_EMAX = 0.5        # m: and only while the offset estimate is below this (not mid lane change or on a bad lane estimate)
+KI_TARGET = 0.0      # m: where the trim holds the lane centre (+ = to the left: the truck that far right of centre)
 # Tuning per driving model, for the model modeld actually loaded (closed-loop replays on 8 drives, 2026-12-13):
 # Off Policy v9 (opv93) steadies with more heading damping, and the washout keeps that from holding the truck off
 # centre (a steady heading estimate, from camera yaw or curve geometry, would otherwise be pushed on all the time).
-# WMI v11 keeps the values above. model id -> (ZETA, H_WASH, H_WASH_AMAX)
-PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3)}
+# WMI v11 keeps the values above. model id -> (ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET)
+PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3, 0.0, 0.0)}
 TP = 0.876           # s: prediction horizon
 TC = 0.508           # s: measured curvature -> command time constant
 LIMIT = 1.0          # m/s^2
@@ -56,9 +64,9 @@ PG = 1.12            # true path curvature (camera, gyro) per steering-angle cur
 PREDICT_STEPS = 8
 
 
-def tuning_for(model_id) -> tuple[float, float, float]:
-  zeta, h_wash, h_wash_amax = PER_MODEL_TUNING.get(str(model_id), (ZETA, H_WASH, H_WASH_AMAX))
-  return float(zeta), float(h_wash), float(h_wash_amax)
+def tuning_for(model_id) -> tuple[float, float, float, float, float]:
+  zeta, h_wash, h_wash_amax, ki, ki_target = PER_MODEL_TUNING.get(str(model_id), (ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET))
+  return float(zeta), float(h_wash), float(h_wash_amax), float(ki), float(ki_target)
 
 
 def supported(cp) -> bool:
@@ -71,7 +79,8 @@ def supported(cp) -> bool:
 class HeadingDamper:
   def __init__(self):
     self.model_id = None
-    self.zeta, self.h_wash, self.h_wash_amax = ZETA, H_WASH, H_WASH_AMAX
+    self.zeta, self.h_wash, self.h_wash_amax, self.ki, self.ki_target = ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET
+    self.trim = 0.0   # m/s^2, kept through resets and disengagements: the steady offset it learns is the driving model's
     self.reset()
 
   def set_model(self, model_id) -> bool:
@@ -80,8 +89,9 @@ class HeadingDamper:
     if model_id == self.model_id:
       return False
     self.model_id = model_id
-    self.zeta, self.h_wash, self.h_wash_amax = tuning_for(model_id)
+    self.zeta, self.h_wash, self.h_wash_amax, self.ki, self.ki_target = tuning_for(model_id)
     self.h_mean_seeded = False   # the washout restarts from the present heading
+    self.trim = 0.0              # and the centre trim from nothing: another model has its own offset
     return True
 
   def reset(self):
@@ -103,7 +113,7 @@ class HeadingDamper:
     return {"e": round(self.e, 5), "h": round(self.h, 7), "k_lane": round(self.k_lane, 8), "accel": round(self.accel, 5),
             "weight": round(self.weight, 4), "since_vision": round(min(self.since_vision, 99.0), 3), "init": self.initialized,
             "engaged": self.last_engaged, "curv_in": self.last_input, "curv_out": self.last_output, "zeta": self.zeta, "h_wash": self.h_wash, "h_wash_amax": self.h_wash_amax,
-            "h_mean": round(self.h_mean, 7),
+            "h_mean": round(self.h_mean, 7), "ki": self.ki, "ki_target": self.ki_target, "trim": round(self.trim, 5),
             "corr_accel": round((self.last_output - self.last_input) * self.last_v2, 5)}
 
   def vision(self, model) -> bool:
@@ -128,7 +138,10 @@ class HeadingDamper:
       return False
     xs = x[sel]
     c0, c1, c2 = np.linalg.lstsq(np.vstack([np.ones_like(xs), xs, xs * xs]).T, (l1[sel] + l2[sel]) / 2, rcond=None)[0]
-    if not self.initialized:
+    if not self.initialized or self.since_vision > FRESH_S:
+      # first lanes, or lanes back after a gap (a lane change: the gyro-propagated offset still points at the old lane,
+      # about a lane width away, and a Kalman update would push that through the cross-covariance into the heading):
+      # start again from the camera
       self.e, self.h = c0 / G_E, c1 / G_H
       self.p_ee, self.p_eh, self.p_hh = R_E, 0.0, R_H
       self.k_lane = 2 * c2
@@ -197,7 +210,11 @@ class HeadingDamper:
         if straight:
           self.h_mean += (self.h - self.h_mean) * dt / self.h_wash
         h -= self.h_mean
-    target = min(max(W * W * e + 2 * self.zeta * W * v * h, -LIMIT), LIMIT)
+    if self.ki > 0 and want > 0:   # centre trim: learn the model's steady offset from the lane centre on straights
+      e_t = self.e - self.ki_target
+      if abs(self.k_lane) * v * v < KI_AMAX and abs(e_t) < KI_EMAX:
+        self.trim = min(max(self.trim + self.ki * e_t * dt, -KI_LIM), KI_LIM)
+    target = min(max(W * W * (e - self.ki_target) + 2 * self.zeta * W * v * h + self.trim, -LIMIT), LIMIT)
     step = JERK * dt
     self.accel += min(max(target - self.accel, -step), step)
     self.last_output = desired_curvature + self.weight * self.accel / (v * v * PG)
