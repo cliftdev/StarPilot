@@ -30,6 +30,11 @@ POSENET_STD_INITIAL_VALUE = 10.0
 POSENET_STD_HIST_HALF = 20
 CAM_ODO_POSE_DELAY = 0.1 # dependent on the vision model context frames and temporal frequency (current model is 5 fps with 2 context frames)
 CAM_ODO_ROT_STD_MULT = 10
+# Below this speed camera odometry's yaw rate may not veto the gyro (the same cut posenetOK uses). In sharp turns at
+# walking pace some driving models' camera odometry reads a fraction of the real yaw rate (Off Policy v9: 0.15-0.26x
+# the gyro, Cheddar 1.1x), so the gyro was thrown out as insane; each rejection then held inputsOK false for minutes
+# (the invalid count decays 5% per 10 s), which locked the Ram out of engaging after a driveway or parking-lot turn.
+GYRO_CAMODO_CHECK_MIN_SPEED = 5.0  # m/s
 CAM_ODO_TRANS_STD_MULT = 4
 
 
@@ -134,7 +139,7 @@ class LocationEstimator:
       gyro_bias = self.kf.x[States.GYRO_BIAS]
       gyro_camodo_yawrate_err = np.abs((meas[2] - gyro_bias[2]) - self.camodo_yawrate_distribution[0])
       gyro_camodo_yawrate_err_threshold = YAWRATE_CROSS_ERR_CHECK_FACTOR * self.camodo_yawrate_distribution[1]
-      gyro_valid = gyro_camodo_yawrate_err < gyro_camodo_yawrate_err_threshold
+      gyro_valid = gyro_camodo_yawrate_err < gyro_camodo_yawrate_err_threshold or self.car_speed <= GYRO_CAMODO_CHECK_MIN_SPEED
 
       if np.linalg.norm(meas) >= ROTATION_SANITY_CHECK or not gyro_valid:
         return HandleLogResult.INPUT_INVALID
