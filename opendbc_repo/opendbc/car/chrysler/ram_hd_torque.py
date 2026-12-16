@@ -8,6 +8,12 @@ where the driving model's perception lag then turns the extra push into a 4-6 s 
 integrator to make up the rest. This map keeps the centre slope at the configured factor and firms up to TURN_FACTOR in
 turns.
 
+2026-12-16: TURN_FACTOR 1.8 -> 2.24, so at the truck's pinned 2.24 the map is linear again (as sunnypilot ran it).
+The firmer turns made curves jerky ("straight solid, turns super jerky", Dalton): on real drives the 0.5-2.5 s
+side-to-side in curves was ~0.13 m/s^2 on sunnypilot vs ~0.2 on StarPilot, and in closed-loop replays of 10 drives
+(Off Policy v9) the linear map cut it 8-11% in curves and 12-13% overall, with centring 3% better and the same lane
+departures. Softer-than-centre turns (2.5-2.8) were no better on centring. The shape is kept for a factor above 2.24.
+
   torque slope = 1 / latAccelFactor            for |a| <= CENTRE_END
                  blends linearly to 1/TURN_FACTOR  between CENTRE_END and TURN_START
                  = 1 / TURN_FACTOR             for |a| >= TURN_START
@@ -17,7 +23,7 @@ import math
 
 CENTRE_END = 0.6   # m/s^2
 TURN_START = 1.2   # m/s^2
-TURN_FACTOR = 1.8  # m/s^2 per unit torque in big turns
+TURN_FACTOR = 2.24  # m/s^2 per unit torque in big turns (1.8 until 2026-12-16)
 
 
 def _slopes(lat_accel_factor: float) -> tuple[float, float]:
