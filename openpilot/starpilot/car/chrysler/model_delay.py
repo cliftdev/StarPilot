@@ -11,8 +11,11 @@ The torque controller and Lane Centering keep lagd's delay: aligning the control
 
 RAM_HD_MODEL_EXTRA_DELAY_S = 0.38
 # The best extra delay depends on the model (closed-loop replays on 8 drives, 2026-12-13): Off Policy v9 (opv93) holds
-# the lane best with lagd's 0.62 s as is, and the extra 0.38 s undoes its gain; WMI v11 and Off Policy v5 do better with it.
-PER_MODEL_EXTRA_DELAY_S = {"opv93": 0.}
+# the lane best with lagd's 0.62 s as is, and the extra 0.38 s undoes its gain; Off Policy v5 does better with it.
+# WMI v11 (wmi1123, sunnypilot's model) with Off Policy v9's damper tuning also does best without it (10 drives,
+# 2026-12-16, linear torque map: centring 3.5-9% behind v9 with 27-32% less 1-2.5 s wiggle, 20-27% less in curves;
+# with the extra delay and the default damper, centring 11-38% behind and ~0.13 m left of centre).
+PER_MODEL_EXTRA_DELAY_S = {"opv93": 0., "wmi1123": 0.}
 
 
 def seconds(cp, model_id=None) -> float:

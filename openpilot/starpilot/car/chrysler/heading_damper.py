@@ -54,8 +54,12 @@ KI_TARGET = 0.0      # m: where the trim holds the lane centre (+ = to the left:
 # Off Policy v9 also holds the truck ~0.16 m right of centre on straights (Lane Centering's deadband leaves it): its
 # centre trim (ki 0.03, about 17 s) holds it 0.05 m right instead, about where Cheddar sat; trimming to dead centre
 # made the model fight harder (more 1-2.5 s wiggle). Closed loop, 12-13: centring (J) -25%, sway (J0) better.
-# WMI v11 keeps the values above. model id -> (ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET)
-PER_MODEL_TUNING = {"opv93": (3.85, 5.0, 0.3, 0.03, 0.05)}
+# WMI v11 (wmi1123) with no extra model delay does best with the same values (10 drives, 2026-12-16: centring
+# 3.5-9% behind v9, 27-32% less 1-2.5 s wiggle; the trim takes its +0.15 m left bias to +0.07). Other models keep the
+# values above.
+# model id -> (ZETA, H_WASH, H_WASH_AMAX, KI, KI_TARGET)
+OFF_POLICY_V9_TUNING = (3.85, 5.0, 0.3, 0.03, 0.05)
+PER_MODEL_TUNING = {"opv93": OFF_POLICY_V9_TUNING, "wmi1123": OFF_POLICY_V9_TUNING}
 TP = 0.876           # s: prediction horizon
 TC = 0.508           # s: measured curvature -> command time constant
 LIMIT = 1.0          # m/s^2

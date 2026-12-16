@@ -36,6 +36,7 @@ def test_modeld_adds_it_to_the_model_delay_and_controlsd_does_not():
 def test_extra_delay_is_per_model():
   hd = cp(CAR.RAM_HD_5TH_GEN)
   assert seconds(hd, "opv93") == PER_MODEL_EXTRA_DELAY_S["opv93"] == 0.
-  for model_id in ("wmi1123", "op523", "cheddar", None, ""):
+  assert seconds(hd, "wmi1123") == PER_MODEL_EXTRA_DELAY_S["wmi1123"] == 0.
+  for model_id in ("op523", "cheddar", None, ""):
     assert seconds(hd, model_id) == RAM_HD_MODEL_EXTRA_DELAY_S
   assert seconds(cp(CAR.RAM_1500_5TH_GEN), "wmi1123") == 0.

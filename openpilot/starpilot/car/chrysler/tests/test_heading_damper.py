@@ -177,17 +177,19 @@ def test_damping_is_per_driving_model():
   assert d.zeta == hd.ZETA and d.model_id is None
   assert d.set_model("opv93") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == hd.PER_MODEL_TUNING["opv93"] and d.zeta != hd.ZETA
   assert not d.set_model("opv93")
-  assert d.set_model("wmi1123") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == (hd.ZETA, hd.H_WASH, hd.H_WASH_AMAX, hd.KI, hd.KI_TARGET)
+  assert d.set_model("cheddar") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == (hd.ZETA, hd.H_WASH, hd.H_WASH_AMAX, hd.KI, hd.KI_TARGET)
   assert d.set_model(None) and d.zeta == hd.ZETA
+  # WMI v11 (sunnypilot's model) takes Off Policy v9's tuning
+  assert d.set_model("wmi1123") and (d.zeta, d.h_wash, d.h_wash_amax, d.ki, d.ki_target) == hd.PER_MODEL_TUNING["opv93"]
   # a heading change, below the limits: the first response scales with the model's zeta (position term negligible)
   outs = {}
-  for model_id in ("wmi1123", "opv93"):
+  for model_id in ("cheddar", "opv93"):
     d = hd.HeadingDamper()
     d.set_model(model_id)
     d.ki = d.ki_target = 0.0   # damping only (the centre trim has its own tests)
     settle(d, 1.0)
     outs[model_id] = settle(d, 0.3, heading=0.002)
-  assert outs["opv93"] / outs["wmi1123"] == pytest.approx(hd.PER_MODEL_TUNING["opv93"][0] / hd.ZETA, rel=0.1)
+  assert outs["opv93"] / outs["cheddar"] == pytest.approx(hd.PER_MODEL_TUNING["opv93"][0] / hd.ZETA, rel=0.1)
   # a model swap keeps the filter state (no reset)
   d = hd.HeadingDamper()
   settle(d, 2.0, heading=0.002)
@@ -219,23 +221,23 @@ def test_controlsd_sets_the_damper_model_from_model_identity():
 
 def test_washout_lets_a_steady_heading_go_but_damps_a_change():
   # a steady turn the lane lines don't show (a gyro bias, say) keeps the heading estimate off: without the washout
-  # (WMI) the damper pushes on it for good; with it (opv93) the push fades, and a new change is damped again at once
+  # (Cheddar) the damper pushes on it for good; with it (opv93) the push fades, and a new change is damped again at once
   late = {}
-  for model_id in ("wmi1123", "opv93"):
+  for model_id in ("cheddar", "opv93"):
     d = hd.HeadingDamper()
     d.set_model(model_id)
     d.ki = d.ki_target = 0.0   # the washout only (the centre trim has its own tests)
     settle(d, 1.0)
     late[model_id] = settle(d, 30.0, yaw=0.002)
-  assert abs(late["wmi1123"]) > 1e-5
-  assert abs(late["opv93"]) < 0.15 * abs(late["wmi1123"])
+  assert abs(late["cheddar"]) > 1e-5
+  assert abs(late["opv93"]) < 0.15 * abs(late["cheddar"])
   d = hd.HeadingDamper()
   d.set_model("opv93")
   d.ki = d.ki_target = 0.0
   settle(d, 1.0)
   settle(d, 30.0, yaw=0.002)
   again = settle(d, 0.5, yaw=0.004) - late["opv93"]
-  assert np.sign(again) == np.sign(late["wmi1123"]) and abs(again) > abs(late["wmi1123"]) * 0.2
+  assert np.sign(again) == np.sign(late["cheddar"]) and abs(again) > abs(late["cheddar"]) * 0.2
 
 
 def test_a_tuning_change_restarts_the_washout():
@@ -243,7 +245,7 @@ def test_a_tuning_change_restarts_the_washout():
   d.set_model("opv93")
   settle(d, 5.0, yaw=0.002)
   assert d.h_mean_seeded
-  d.set_model("wmi1123")
+  d.set_model("cheddar")
   assert not d.h_mean_seeded
   d.set_model("opv93")
   assert not d.h_mean_seeded
@@ -311,7 +313,7 @@ def test_centre_trim_is_limited_and_off_by_default():
   settle(d, 10.0, offset=0.3)
   assert d.trim == pytest.approx(hd.KI_LIM)
   w = hd.HeadingDamper()
-  w.set_model("wmi1123")
+  w.set_model("cheddar")
   settle(w, 20.0, offset=0.15)
   assert hd.KI == 0.0 and w.trim == 0.0
 
@@ -355,7 +357,7 @@ def test_a_model_change_clears_the_centre_trim():
   d = trimmed()
   settle(d, 10.0, offset=0.15)
   assert d.trim > 0
-  d.set_model("wmi1123")
+  d.set_model("cheddar")
   assert d.trim == 0.0 and d.ki == hd.KI
 
 
