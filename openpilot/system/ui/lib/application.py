@@ -548,6 +548,22 @@ class GuiApplication:
     self._textures[cache_key] = texture_obj
     return texture_obj
 
+  def texture_from_file(self, image_path: str, width: int | None = None, height: int | None = None) -> rl.Texture:
+    """Like texture(), for an image file outside the bundled assets (e.g. a device-local boot image)."""
+    if width is not None:
+      width = round(width)
+    if height is not None:
+      height = round(height)
+    cache_key = f"file:{image_path}_{width}_{height}"
+    if cache_key in self._textures:
+      return self._textures[cache_key]
+    texture_obj = self._load_texture_from_image(self._load_image_from_path(image_path, width, height))
+    if self._scale != 1.0 and width is not None and height is not None:
+      texture_obj.width = width
+      texture_obj.height = height
+    self._textures[cache_key] = texture_obj
+    return texture_obj
+
   def _load_image_from_path(self, image_path: str, width: int | None = None, height: int | None = None,
                             alpha_premultiply: bool = False, keep_aspect_ratio: bool = True, flip_x: bool = False) -> rl.Image:
     """Load and resize an image, storing it for later automatic unloading."""

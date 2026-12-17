@@ -5,6 +5,7 @@ from importlib.resources import as_file, files
 import select
 import sys
 
+from openpilot.starpilot.ui.brand import boot_image_override
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.text import wrap_text
@@ -38,13 +39,20 @@ class Spinner(Widget):
   def __init__(self):
     super().__init__()
     self._hero_texture = None
-    try:
-      with as_file(files("openpilot.selfdrive").joinpath("assets/images/starpilot_boot.png")) as hero:
-        expected = "f7da71fa91c961e8118d54756dae0324ecf74488cdd83d001b2c49a625f6a9de"
-        if hero.stat().st_size == 493583 and hashlib.sha256(hero.read_bytes()).hexdigest() == expected:
-          self._hero_texture = gui_app.texture("images/starpilot_boot.png", gui_app.width, gui_app.height)
-    except (OSError, RuntimeError):
-      pass
+    override = boot_image_override()
+    if override is not None:
+      try:
+        self._hero_texture = gui_app.texture_from_file(override, gui_app.width, gui_app.height)
+      except (OSError, RuntimeError):
+        self._hero_texture = None
+    if self._hero_texture is None:
+      try:
+        with as_file(files("openpilot.selfdrive").joinpath("assets/images/starpilot_boot.png")) as hero:
+          expected = "f7da71fa91c961e8118d54756dae0324ecf74488cdd83d001b2c49a625f6a9de"
+          if hero.stat().st_size == 493583 and hashlib.sha256(hero.read_bytes()).hexdigest() == expected:
+            self._hero_texture = gui_app.texture("images/starpilot_boot.png", gui_app.width, gui_app.height)
+      except (OSError, RuntimeError):
+        pass
     self._comma_texture = gui_app.texture("images/spinner_comma.png", TEXTURE_SIZE, TEXTURE_SIZE)
     self._spinner_texture = gui_app.texture("images/spinner_track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
     self._rotation = 0.0

@@ -5,6 +5,17 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$ROOT_DIR/openpilot/selfdrive/assets/images/starpilot_boot.png"
 TARGET="/usr/comma/bg.png"
 
+# RamPilot: a device-local boot image (kept out of the repo) wins when it is a plain PNG file of at most 4 MiB.
+# Same rules as openpilot/starpilot/ui/brand.py boot_image_override().
+OVERRIDE="${RAMPILOT_BOOT_IMAGE:-/data/rampilot/boot.png}"
+if [[ -f "$OVERRIDE" && ! -L "$OVERRIDE" ]]; then
+  size="$(stat -c %s -- "$OVERRIDE" 2>/dev/null || echo 0)"
+  magic="$(head -c 8 -- "$OVERRIDE" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  if (( size >= 33 && size <= 4194304 )) && [[ "$magic" == "89504e470d0a1a0a" ]]; then
+    SOURCE="$OVERRIDE"
+  fi
+fi
+
 [[ -f /AGNOS && -f "$SOURCE" && -f "$TARGET" ]] || exit 0
 grep -Fq 'BACKGROUND = "/usr/comma/bg.png"' /usr/comma/magic.py || exit 0
 cmp -s "$SOURCE" "$TARGET" && exit 0
