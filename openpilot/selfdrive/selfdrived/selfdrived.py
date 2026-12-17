@@ -362,7 +362,9 @@ class SelfdriveD:
       show_low_speed = self.low_speed_advisory.update(float(CS.vEgo), float(self.CP.minSteerSpeed),
         drive_id=drive_id, eligible=eligible)
       self.events.add_from_msg([event for event in car_events if event.name != EventName.belowSteerSpeed])
-      if show_low_speed:
+      # cliftdev/ram-hd: the HD's steering box only arms above about 36 mph; between its steering floor and that speed
+      # carState.lowSpeedAlert says it isn't armed, so show that every time, not only on the drive's first slowdown
+      if show_low_speed or (eligible and self.CP.brand == 'chrysler' and CS.lowSpeedAlert):
         self.events.add(EventName.belowSteerSpeed)
       paddle_pressed = paddle_cancel(self.CP, CS, enabled=self.enabled, saved=self.nostalgia_enabled)
       self.nostalgia_paddle_cancel |= bool(paddle_pressed and EventName.buttonCancel not in self.events.names and

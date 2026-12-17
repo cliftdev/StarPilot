@@ -131,6 +131,16 @@ STEER_THRESHOLD = 120
 RAM_DT = {CAR.RAM_1500_5TH_GEN, }
 RAM_HD = {CAR.RAM_HD_5TH_GEN, }
 RAM_CARS = RAM_DT | RAM_HD
+
+# cliftdev/ram-hd low-speed steering test (RamPilot, 2026-12-17). The HD's steering box only arms LKAS above about
+# 36 mph: across the truck's logs EPS_3 Activation_Status reports 2 within 20 ms of every LKAS_CONTROL_BIT request above
+# that speed, but the request was always dropped at 34.6 mph, so it has never been asked below it. Once armed above
+# RAM_HD_LKAS_ARM_SPEED the request is kept down to the HD's minSteerSpeed (RAM_HD_LOW_SPEED_FLOOR) for as long as the
+# box keeps confirming it; when it stops confirming for RAM_HD_UNCONFIRMED_FRAMES command frames the request is dropped.
+RAM_HD_LKAS_ARM_SPEED = 16.0  # m/s, about 36 mph
+RAM_HD_LOW_SPEED_FLOOR = 25 * 0.44704  # m/s, 25 mph: first test step
+RAM_HD_EPS_ACTIVE = 2  # EPS_3 Activation_Status while the box accepts LKAS torque
+RAM_HD_UNCONFIRMED_FRAMES = 5  # 50 Hz LKAS_COMMAND frames, 100 ms
 CUSW_CARS = {CAR.JEEP_CHEROKEE_5TH_GEN, }
 
 

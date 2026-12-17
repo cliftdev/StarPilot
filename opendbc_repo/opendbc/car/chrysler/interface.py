@@ -3,7 +3,8 @@ from opendbc.car import get_safety_config, structs
 from opendbc.car.chrysler.carcontroller import CarController
 from opendbc.car.chrysler.carstate import CarState
 from opendbc.car.chrysler.radar_interface import RadarInterface
-from opendbc.car.chrysler.values import CAR, CUSW_CARS, RAM_HD, RAM_DT, RAM_CARS, ChryslerFlags, ChryslerSafetyFlags
+from opendbc.car.chrysler.values import CAR, CUSW_CARS, RAM_HD, RAM_DT, RAM_CARS, RAM_HD_LOW_SPEED_FLOOR, ChryslerFlags, \
+                                        ChryslerSafetyFlags
 from opendbc.car.chrysler import ram_hd_torque
 from opendbc.car.interfaces import CarInterfaceBase, LateralAccelFromTorqueCallbackType, TorqueFromLateralAccelCallbackType
 
@@ -104,6 +105,8 @@ class CarInterface(CarInterfaceBase):
       ret.tireStiffnessFactor = 1.0
       # fitted 17.8 from 400k steady samples on the Mega Cab (both engaged and manual; sunnypilot used 19)
       ret.steerRatio = 17.8
+      # low-speed steering test: arm above RAM_HD_LKAS_ARM_SPEED (carcontroller), then steer down to this floor
+      ret.minSteerSpeed = RAM_HD_LOW_SPEED_FLOOR
       # Mega Cab only: 11.1in longer than the crew-cab short-bed wheelbase this platform otherwise assumes,
       # see https://en.wikipedia.org/wiki/Ram_Heavy_Duty_(fifth_generation)#Cab_configurations. Use 3.79 for other cab/bed configs.
       ret.wheelbase = 4.08

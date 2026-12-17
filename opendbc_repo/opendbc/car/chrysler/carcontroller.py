@@ -7,7 +7,8 @@ from opendbc.car.lateral import apply_meas_steer_torque_limits
 from opendbc.car.chrysler import chryslercan
 from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
 from opendbc.car.chrysler.brake_hold import brake_hold_supported, create_das_3_command
-from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, CarControllerParams, ChryslerFlags
+from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, RAM_HD, RAM_HD_LKAS_ARM_SPEED, RAM_HD_UNCONFIRMED_FRAMES, \
+                                        CarControllerParams, ChryslerFlags
 from opendbc.car.structs import CarState
 from opendbc.car.interfaces import CarControllerBase
 
@@ -29,6 +30,26 @@ class CarController(CarControllerBase):
 
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.params = CarControllerParams(CP)
+    self.ram_hd_unconfirmed = 0
+    self.ram_hd_released = 0  # times the steering box stopped confirming below the arming speed (for tests and logs)
+
+  def ram_hd_lkas_bit(self, CS) -> bool:
+    """Ram HD: request LKAS above the arming speed, keep the request down to minSteerSpeed while the steering box keeps
+    confirming it, and let go (no fault) when it stops confirming for RAM_HD_UNCONFIRMED_FRAMES command frames."""
+    v_ego = CS.out.vEgo
+    bit = self.lkas_control_bit_prev
+    if v_ego > RAM_HD_LKAS_ARM_SPEED:
+      bit = True
+    elif v_ego < self.CP.minSteerSpeed - 0.5:
+      bit = False
+    if bit and self.lkas_control_bit_prev and v_ego <= RAM_HD_LKAS_ARM_SPEED:
+      self.ram_hd_unconfirmed = 0 if CS.eps_lkas_active else self.ram_hd_unconfirmed + 1
+      if self.ram_hd_unconfirmed >= RAM_HD_UNCONFIRMED_FRAMES:
+        bit = False
+        self.ram_hd_released += 1
+    else:
+      self.ram_hd_unconfirmed = 0
+    return bit
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -71,6 +92,8 @@ class CarController(CarControllerBase):
       lkas_control_bit = self.lkas_control_bit_prev
       if self.CP.flags & ChryslerFlags.STEERING_SPEED_BYPASS:
         lkas_control_bit = CC.latActive
+      elif self.CP.carFingerprint in RAM_HD:
+        lkas_control_bit = self.ram_hd_lkas_bit(CS)
       elif self.CP.carFingerprint in RAM_DT:
         # Arm in the EPS speed window, then keep the request through lower speeds.
         if self.CP.minEnableSpeed <= CS.out.vEgo <= self.CP.minEnableSpeed + 0.5:
@@ -95,6 +118,8 @@ class CarController(CarControllerBase):
       if not lkas_control_bit and self.lkas_control_bit_prev:
         self.last_lkas_falling_edge = self.frame
       self.lkas_control_bit_prev = lkas_control_bit
+      if self.CP.carFingerprint in RAM_HD:
+        CS.ram_hd_lkas_armed = lkas_control_bit
 
       # steer torque
       new_torque = int(round(CC.actuators.torque * self.params.STEER_MAX))

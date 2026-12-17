@@ -58,7 +58,9 @@ def main():
   t = cp.lateralTuning.torque
   assert abs(t.latAccelFactor - 1.58) < 1e-6 and abs(t.friction - 0.265) < 1e-6, (t.latAccelFactor, t.friction)
   # values read from the truck's own CarParams on sunnypilot
-  assert abs(cp.mass - 3541.0) < 0.5 and abs(cp.rotationalInertia - 13826.5) < 1.0 and cp.minSteerSpeed == 16.0
+  assert abs(cp.mass - 3541.0) < 0.5 and abs(cp.rotationalInertia - 13826.5) < 1.0
+  # low-speed steering test (2026-12-17): the box still arms above 16 m/s (36 mph), then steers down to 25 mph
+  assert abs(cp.minSteerSpeed - 25 * 0.44704) < 1e-6, cp.minSteerSpeed
   # 0.40 s total delay (lagd starts at steerActuatorDelay + 0.2 and never converges here): RamPilot 2026-12-16 sims
   assert abs(cp.steerActuatorDelay - 0.20) < 1e-6, cp.steerActuatorDelay
 
