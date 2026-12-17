@@ -64,6 +64,24 @@ def main():
   # 0.40 s total delay (lagd starts at steerActuatorDelay + 0.2 and never converges here): RamPilot 2026-12-16 sims
   assert abs(cp.steerActuatorDelay - 0.20) < 1e-6, cp.steerActuatorDelay
 
+  # RamPilot gas/brake (2026-12-17): off unless AlphaLongitudinalEnabled; when on, a car flag + panda bit 32, and the
+  # truck stays a stock-ACC car (pcmCruise, no openpilotLongitudinalControl) so AOL still qualifies
+  from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
+  from opendbc.car.chrysler.values import ram_hd_long
+  assert not ram_hd_long(cp) and int(cp.safetyConfigs[0].safetyParam) == 2
+  cpl = CarInterface.get_params(CAR.RAM_HD_5TH_GEN, fingerprint, fws, alpha_long=True, is_release=False, docs=False)
+  assert ram_hd_long(cpl) and int(cpl.safetyConfigs[0].safetyParam) == 34
+  assert cpl.pcmCruise and not cpl.openpilotLongitudinalControl and not cpl.alphaLongitudinalAvailable
+  for c in (cp, cpl):
+    c.alternativeExperience = 32
+    assert aol_qualified(c, marked_only=True)
+    c.alternativeExperience = 0
+  try:
+    from openpilot.common.params import Params
+    print(f"gas/brake: {'ON' if Params().get_bool('AlphaLongitudinalEnabled') else 'off'} (AlphaLongitudinalEnabled)")
+  except Exception as e:  # noqa: BLE001 (off-device)
+    print(f"gas/brake: param not readable here ({type(e).__name__})")
+
   # A Ram 1500 must be unaffected by the HD-only changes
   cp15 = CarInterface.get_params(CAR.RAM_1500_5TH_GEN, fingerprint, [], alpha_long=False, is_release=False, docs=False)
   assert cp15.lateralTuning.torque.steeringAngleDeadzoneDeg == 0.0 and abs(cp15.wheelbase - 3.88) < 1e-6
