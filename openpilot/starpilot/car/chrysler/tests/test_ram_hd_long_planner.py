@@ -6,7 +6,9 @@ from openpilot.selfdrive.controls.lib.longitudinal_planner import (RAM_HD_A_CRUI
 
 
 def cp(fingerprint="RAM_HD_5TH_GEN", long=True):
-  return SimpleNamespace(carFingerprint=fingerprint, openpilotLongitudinalControl=long, steerRatio=17.8, wheelbase=3.9)
+  from opendbc.car.chrysler.values import ChryslerFlags
+  return SimpleNamespace(carFingerprint=fingerprint, openpilotLongitudinalControl=False, steerRatio=17.8, wheelbase=3.9,
+                         flags=int(ChryslerFlags.RAM_HD_LONG) if long else 0)
 
 
 def settle(CP, v_ego, v_cruise=40.0):

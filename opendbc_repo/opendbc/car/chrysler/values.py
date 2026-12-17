@@ -23,6 +23,10 @@ class ChryslerFlags(IntFlag):
   HAS_BSM = 2  # blind spot monitoring
   STEERING_SPEED_BYPASS = 4
   JEEP_BRAKE_HOLD_AVAILABLE = 8
+  # RamPilot gas/brake on the Ram HD (ram_hd_long.py): the stock cruise keeps its state machine (pcmCruise, and
+  # openpilotLongitudinalControl stays False so AOL and every stock-ACC rule are unchanged); openpilot only replaces
+  # the camera's engine-torque/brake request. Set from the alpha-longitudinal param; safety param RAM_HD | RAM_HD_LONG.
+  RAM_HD_LONG = 16
 
 
 @dataclass
@@ -186,3 +190,9 @@ FW_QUERY_CONFIG = FwQueryConfig(
 )
 
 DBC = CAR.create_dbc_map()
+
+
+def ram_hd_long(cp) -> bool:
+  """RamPilot gas/brake is on for this truck (see ChryslerFlags.RAM_HD_LONG)."""
+  return (cp is not None and getattr(cp, 'carFingerprint', None) in RAM_HD and
+          bool(int(getattr(cp, 'flags', 0)) & ChryslerFlags.RAM_HD_LONG))

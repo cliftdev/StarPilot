@@ -14,10 +14,10 @@ AOL "pause longitudinal" button action (a deliberate driver choice) is unchanged
 def keeps_stock_acc(CP) -> bool:
   """True when openpilot must not cancel stock ACC just because openpilot is disengaged.
 
-  With RamPilot gas/brake (openpilotLongitudinalControl on the HD) this still holds: the camera keeps running the
-  cruise and openpilot only replaces its engine/brake request while engaged (opendbc chrysler/ram_hd_long.py), so a
-  disengaged openpilot simply leaves the stock cruise driving."""
-  return str(CP.carFingerprint) == "RAM_HD_5TH_GEN" and bool(CP.pcmCruise)
+  RamPilot gas/brake (opendbc chrysler/ram_hd_long.py) keeps openpilotLongitudinalControl False: the camera keeps
+  running the cruise and openpilot only replaces its engine/brake request while engaged, so this still holds."""
+  return (str(CP.carFingerprint) == "RAM_HD_5TH_GEN" and bool(CP.pcmCruise) and
+          not bool(CP.openpilotLongitudinalControl))
 
 
 def cancel_stock_acc(CP, cruise_enabled: bool, openpilot_enabled: bool) -> bool:

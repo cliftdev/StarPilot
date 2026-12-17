@@ -1,6 +1,6 @@
 """Exact stock-ACC Chrysler AOL admission. Dashcam variants remain excluded."""
 from opendbc.car import structs
-from opendbc.car.chrysler.values import CAR, ChryslerFlags
+from opendbc.car.chrysler.values import CAR, ChryslerFlags, ChryslerSafetyFlags
 
 CHRYSLER_AOL_EXPERIENCE = 32
 CHRYSLER_AOL_CLASSIC = frozenset((
@@ -29,6 +29,10 @@ def qualified(cp, *, marked_only=False):
   expected = (1 if cp.carFingerprint == CAR.RAM_1500_5TH_GEN else
               2 if cp.carFingerprint == CAR.RAM_HD_5TH_GEN else
               8 if cp.carFingerprint == CAR.CHRYSLER_PACIFICA_2019_HYBRID and cp.alternativeExperience == 32 else 0)
+  if cp.carFingerprint == CAR.RAM_HD_5TH_GEN and int(cp.flags) & ChryslerFlags.RAM_HD_LONG:
+    # RamPilot gas/brake keeps the stock cruise's state machine: still stock ACC for AOL, with its own panda bit
+    flags = flags | ChryslerFlags.RAM_HD_LONG
+    expected = int(ChryslerSafetyFlags.RAM_HD | ChryslerSafetyFlags.RAM_HD_LONG)
   return bool(not int(cp.flags) & ~int(flags) and
               cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.chrysler and
               int(cp.safetyConfigs[0].safetyParam) in ((0, 4) if jeep else (expected,)) and

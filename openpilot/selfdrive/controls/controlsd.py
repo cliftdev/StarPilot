@@ -9,6 +9,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.starpilot.car.chrysler.stock_acc import cancel_stock_acc
+from opendbc.car.chrysler.values import ram_hd_long
 from openpilot.common.constants import CV
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
@@ -573,6 +574,14 @@ class Controls:
                                 current(self.sm, "longitudinalPlan", now_ns) and
                                 math.isfinite(long_plan.aTarget) and
                                 not any(e.overrideLongitudinal for e in self.sm["onroadEvents"]))
+    if ram_hd_long(self.CP):
+      # RamPilot gas/brake: the stock cruise keeps its state machine (openpilotLongitudinalControl stays False, so
+      # longActive does too); openpilot computes the accel the HD car controller stages while it is engaged.
+      from openpilot.starpilot.car.hyundai.redneck_cruise import current
+      now_ns = int(self.sm.logMonoTime["carState"]) if os.getenv("REPLAY") == "1" else time.monotonic_ns()
+      software_cruise_active = bool(CC.enabled and CS.cruiseState.enabled and self.sm["selfdriveState"].active and
+                                    current(self.sm, "longitudinalPlan", now_ns) and math.isfinite(long_plan.aTarget) and
+                                    not any(e.overrideLongitudinal for e in self.sm["onroadEvents"]))
     if not (CC.longActive or software_cruise_active):
       self.LoC.reset()
 

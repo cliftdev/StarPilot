@@ -72,9 +72,12 @@ static bool chrysler_ram_hd_camera_replaceable(const CANPacket_t *msg) {
          acc_on && no_stop_go && no_collision_prep && stock_brake_ok;
 }
 
+// The stock cruise owns longitudinal state (also under AOL, which grants the host only the lateral axis on this
+// truck), so permission is: stock ACC engaged since its last rising edge without a brake press (controls_allowed,
+// pcm_cruise_check), openpilot engaged (heartbeat), and no gas press.
 static bool chrysler_ram_hd_long_allowed(void) {
-  return chrysler_ram_hd_long && get_longitudinal_allowed() && !brake_pressed && !relay_malfunction &&
-         !safety_rx_checks_invalid;
+  return chrysler_ram_hd_long && controls_allowed && heartbeat_engaged && !gas_pressed_prev && !brake_pressed &&
+         !relay_malfunction && !safety_rx_checks_invalid;
 }
 
 static bool chrysler_ram_hd_uses_slot(const CANPacket_t *msg) {

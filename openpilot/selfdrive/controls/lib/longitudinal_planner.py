@@ -7,6 +7,7 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
+from opendbc.car.chrysler.values import ram_hd_long
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -96,7 +97,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
 
   if selected_acceleration_max is not None:
     max_accel = min(max_accel, selected_acceleration_max, ceiling)
-  if str(getattr(CP, 'carFingerprint', '')) == 'RAM_HD_5TH_GEN' and getattr(CP, 'openpilotLongitudinalControl', False):
+  if ram_hd_long(CP):
     max_accel = min(max_accel, float(np.interp(v_ego, RAM_HD_A_CRUISE_MAX_BP, RAM_HD_A_CRUISE_MAX_VALS)))
 
   if not e2e:
@@ -236,7 +237,9 @@ class LongitudinalPlanner:
       self.last_profile = None
 
     # Reset current state when not engaged, or user is controlling the speed
-    reset_state = long_control_off if self.CP.openpilotLongitudinalControl else not sm['selfdriveState'].enabled
+    # (RamPilot gas/brake on the Ram HD plans like openpilot longitudinal: controlsd runs the accel loop for it)
+    planner_drives = self.CP.openpilotLongitudinalControl or ram_hd_long(self.CP)
+    reset_state = long_control_off if planner_drives else not sm['selfdriveState'].enabled
     # PCM cruise speed may be updated a few cycles later, check if initialized
     v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
     reset_state = reset_state or not v_cruise_initialized
@@ -267,7 +270,7 @@ class LongitudinalPlanner:
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
-    if self.CP.openpilotLongitudinalControl:
+    if planner_drives:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)

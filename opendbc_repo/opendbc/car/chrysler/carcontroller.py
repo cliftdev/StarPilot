@@ -9,8 +9,10 @@ from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
 from opendbc.car.chrysler.brake_hold import brake_hold_supported, create_das_3_command
 from opendbc.car.chrysler.ram_hd_long import RamHdLongController, das_3_values, stock_allows
 from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, RAM_HD, RAM_HD_LKAS_ARM_SPEED, RAM_HD_UNCONFIRMED_FRAMES, \
-                                        CarControllerParams, ChryslerFlags
-from opendbc.car.structs import CarState
+                                        CarControllerParams, ChryslerFlags, ram_hd_long
+from opendbc.car.structs import CarState, CarControl
+
+LongCtrlState = CarControl.Actuators.LongControlState
 from opendbc.car.interfaces import CarControllerBase
 
 
@@ -34,7 +36,7 @@ class CarController(CarControllerBase):
     self.ram_hd_unconfirmed = 0
     self.ram_hd_released = 0  # times the steering box stopped confirming below the arming speed (for tests and logs)
     # RamPilot gas/brake: one staged DAS_3 per camera frame while openpilot drives the pedals (ram_hd_long.py)
-    self.ram_hd_long = RamHdLongController() if CP.carFingerprint in RAM_HD and CP.openpilotLongitudinalControl else None
+    self.ram_hd_long = RamHdLongController() if ram_hd_long(CP) else None
     self.ram_hd_long_counter = -1
     self.ram_hd_long_mode = ""  # last staged mode ("" = the camera's own frame goes through)
 
@@ -169,7 +171,9 @@ class CarController(CarControllerBase):
       return
     self.ram_hd_long_counter = counter
     pitch = CC.orientationNED[1] if len(CC.orientationNED) == 3 else 0.0
-    want = bool(CC.longActive and CS.out.canValid and not CS.out.canTimeout and CS.out.cruiseState.enabled and
+    # controlsd runs the accel loop for us (longControlState pid) only while openpilot is engaged with the stock cruise
+    want = bool(CC.enabled and CC.actuators.longControlState == LongCtrlState.pid and
+                CS.out.canValid and not CS.out.canTimeout and CS.out.cruiseState.enabled and
                 not CS.out.cruiseState.nonAdaptive and not CS.out.gasPressed and not CS.out.brakePressed and
                 stock_allows(CS.das_3))
     active = self.ram_hd_long.engaged(want, CS.out.vEgo)

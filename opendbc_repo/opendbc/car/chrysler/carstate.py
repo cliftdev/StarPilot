@@ -2,7 +2,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
 from opendbc.car.chrysler.values import CUSW_CARS, DBC, STEER_THRESHOLD, RAM_CARS, RAM_HD, RAM_HD_EPS_ACTIVE, \
-                                        RAM_HD_LKAS_ARM_SPEED, ChryslerFlags
+                                        RAM_HD_LKAS_ARM_SPEED, ChryslerFlags, ram_hd_long
 
 # cliftdev/ram-hd: Dalton's lifted Ram 2500 HD Mega Cab only; set to 0.0 for a stock-height HD
 RAM_HD_LIFT_ANGLE_OFFSET_DEG = 3.2
@@ -122,7 +122,7 @@ class CarState(CarStateBase):
       self.jeep_driver_cancel = bool(cp.vl["CRUISE_BUTTONS"]["ACC_Cancel"])
       self.das_3_timestamp = cp_cruise.ts_nanos["DAS_3"]["COUNTER"]
       ret.brakeHoldActive = self.brake_hold
-    elif self.CP.carFingerprint in RAM_HD and self.CP.openpilotLongitudinalControl:
+    elif ram_hd_long(self.CP):
       # RamPilot gas/brake (ram_hd_long.py): the camera's latest frame, and the engine speed for the truck model
       self.das_3 = dict(cp_cruise.vl["DAS_3"])
       self.das_3_timestamp = cp_cruise.ts_nanos["DAS_3"]["COUNTER"]

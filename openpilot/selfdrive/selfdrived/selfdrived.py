@@ -14,6 +14,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 from opendbc.car.hyundai.ev6_aol import qualified as ev6_aol_qualified
 from openpilot.starpilot.car.chrysler.stock_acc import keeps_stock_acc
+from opendbc.car.chrysler.values import ram_hd_long
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.honda.stock_aol import qualified as honda_aol_qualified, temporary_restriction as honda_temporary_restriction
 from openpilot.cereal.visionipc import VisionStreamType
@@ -765,8 +766,8 @@ class SelfdriveD:
       if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
-    # Decrement personality on distance button press
-    if self.CP.openpilotLongitudinalControl:
+    # Decrement personality on distance button press (also with RamPilot gas/brake on the Ram HD)
+    if self.CP.openpilotLongitudinalControl or ram_hd_long(self.CP):
       for sample, _ in samples:
         if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in sample.buttonEvents):
           self.personality = (self.personality - 1) % 3

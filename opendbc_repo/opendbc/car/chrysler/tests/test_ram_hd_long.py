@@ -7,7 +7,10 @@ from opendbc.can import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.chrysler import ram_hd_long as rl
 from opendbc.car.chrysler.interface import CarInterface
-from opendbc.car.chrysler.values import CAR, ChryslerSafetyFlags
+from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
+from opendbc.car.chrysler.values import CAR, ChryslerFlags, ChryslerSafetyFlags, ram_hd_long
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 CAMERA = dict(ACC_AVAILABLE=1, ACC_ACTIVE=1, ENGINE_TORQUE_REQUEST_MAX=1, ENGINE_TORQUE_REQUEST=300.0, ACC_DECEL_REQ=0,
               ACC_DECEL=3.994, DISABLE_FUEL_SHUTOFF=1, GR_MAX_REQ=0, ACC_FAULTED=0, ACC_STANDSTILL=0, ACC_GO=0,
@@ -26,14 +29,35 @@ def plant(v, torque, rpm, pitch=0.0, mass=1.0):
 class TestRamHdLongParams(unittest.TestCase):
   def test_toggle(self):
     off = hd_params(False)
-    self.assertTrue(off.alphaLongitudinalAvailable)
-    self.assertFalse(off.openpilotLongitudinalControl)
+    self.assertFalse(ram_hd_long(off))
     self.assertEqual(off.safetyConfigs[0].safetyParam, ChryslerSafetyFlags.RAM_HD)
     on = hd_params(True)
-    self.assertTrue(on.openpilotLongitudinalControl)
-    self.assertTrue(on.pcmCruise)  # the stock cruise keeps on/off and the set speed
+    self.assertTrue(ram_hd_long(on))
+    # the stock cruise keeps its state machine: still a stock-ACC car to openpilot and AOL
+    self.assertTrue(on.pcmCruise)
+    self.assertFalse(on.openpilotLongitudinalControl)
+    self.assertFalse(on.alphaLongitudinalAvailable)
     self.assertEqual(on.safetyConfigs[0].safetyParam, ChryslerSafetyFlags.RAM_HD | ChryslerSafetyFlags.RAM_HD_LONG)
     self.assertEqual(list(on.longitudinalTuning.kiV), [0.])
+    # other Chrysler cars ignore the request
+    ram1500 = CarInterface.get_params(CAR.RAM_1500_5TH_GEN, gen_empty_fingerprint(), [], True, False, False)
+    self.assertFalse(int(ram1500.flags) & ChryslerFlags.RAM_HD_LONG)
+
+  def test_aol_still_qualifies(self):
+    for alpha_long in (False, True):
+      with self.subTest(alpha_long=alpha_long):
+        cp = hd_params(alpha_long)
+        cp.alternativeExperience = 32
+        self.assertTrue(aol_qualified(cp, marked_only=True))
+    # the flag and the panda bit must agree
+    cp = hd_params(True)
+    cp.alternativeExperience = 32
+    cp.safetyConfigs[0].safetyParam = int(ChryslerSafetyFlags.RAM_HD)
+    self.assertFalse(aol_qualified(cp, marked_only=True))
+    cp = hd_params(False)
+    cp.alternativeExperience = 32
+    cp.safetyConfigs[0].safetyParam = int(ChryslerSafetyFlags.RAM_HD | ChryslerSafetyFlags.RAM_HD_LONG)
+    self.assertFalse(aol_qualified(cp, marked_only=True))
 
 
 class TestRamHdLongController(unittest.TestCase):
@@ -125,8 +149,9 @@ class TestRamHdLongCarController(unittest.TestCase):
     self.ci = CarInterface(hd_params(True))
     self.ci.update([])
     self.packer = CANPacker("chrysler_ram_hd_generated")
-    self.cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0.0, 0.0, 0.0])
+    self.cc = structs.CarControl(enabled=True, orientationNED=[0.0, 0.0, 0.0])
     self.cc.actuators.accel = 0.3
+    self.cc.actuators.longControlState = LongCtrlState.pid  # controlsd's accel loop runs for RamPilot
     self.frame = 0
 
   def step(self, counter, v=30.0, **cs):
@@ -154,9 +179,12 @@ class TestRamHdLongCarController(unittest.TestCase):
       with self.subTest(name):
         self.setUp()
         self.assertEqual(self.step(1, **kwargs), [])
-    self.setUp()
-    self.cc.longActive = False
-    self.assertEqual(self.step(1), [])
+    for name, change in (("disengaged", dict(enabled=False)), ("accel loop off", dict(state=LongCtrlState.off))):
+      with self.subTest(name):
+        self.setUp()
+        self.cc.enabled = change.get("enabled", True)
+        self.cc.actuators.longControlState = change.get("state", LongCtrlState.pid)
+        self.assertEqual(self.step(1), [])
 
   def test_staged_frames_pass_the_panda(self):
     from opendbc.safety.tests.libsafety import libsafety_py
@@ -167,6 +195,7 @@ class TestRamHdLongCarController(unittest.TestCase):
     self.assertEqual(safety.set_safety_hooks(structs.CarParams.SafetyModel.chrysler,
                                              int(self.ci.CP.safetyConfigs[0].safetyParam)), 0)
     safety.set_controls_allowed(True)
+    safety.set_aol_test_heartbeat(True)
     counter, accepted, modes = 0, 0, set()
     for target in [0.5] * 100 + [-0.2] * 100 + [-2.5] * 100 + [0.3] * 200:
       self.cc.actuators.accel = target

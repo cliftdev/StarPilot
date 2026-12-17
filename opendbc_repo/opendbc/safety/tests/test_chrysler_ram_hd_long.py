@@ -61,6 +61,7 @@ class TestChryslerRamHdLong(unittest.TestCase):
 
   def allow(self):
     self.safety.set_controls_allowed(True)
+    self.safety.set_aol_test_heartbeat(True)
     self.safety.set_gas_pressed_prev(False)
 
   def stage(self, values):
@@ -163,6 +164,24 @@ class TestChryslerRamHdLong(unittest.TestCase):
     self.safety.set_relay_malfunction(True)
     self.assertFalse(self.forward(camera)[1])
     self.safety.set_relay_malfunction(False)
+    # openpilot not engaged (heartbeat), even with the stock cruise engaged
+    self.allow()
+    self.assertTrue(self.stage(TORQUE))
+    self.safety.set_aol_test_heartbeat(False)
+    self.assertFalse(self.forward(camera)[1])
+    self.assertFalse(self.stage(TORQUE))
+
+  def test_works_with_aol_lateral_only_permission(self):
+    # AOL on the HD grants the host only the lateral axis; the stock cruise stays the longitudinal owner
+    self.safety.init_tests()
+    self.safety.set_alternative_experience(32)
+    self.assertEqual(self.safety.set_safety_hooks(structs.CarParams.SafetyModel.chrysler, HD_LONG), 0)
+    self.safety.set_timer(1_000_000)
+    self.allow()
+    self.safety.aol_set_host_request(1)
+    self.assertTrue(self.stage(TORQUE))
+    self.assertTrue(self.forward(self.das_3(2, CAMERA))[1])
+    self.safety.set_alternative_experience(0)
 
   def test_camera_states_never_replaced(self):
     self.allow()

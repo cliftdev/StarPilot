@@ -53,13 +53,12 @@ class CarInterface(CarInterfaceBase):
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.chrysler)]
     if candidate in RAM_HD:
       ret.safetyConfigs[0].safetyParam |= ChryslerSafetyFlags.RAM_HD.value
-      # RamPilot gas/brake (ram_hd_long.py): the stock cruise keeps its on/off, set speed and dash; openpilot replaces
-      # the camera's engine-torque and brake request above about 20 mph. Developer toggle, DEBUG panda firmware only.
-      ret.alphaLongitudinalAvailable = True
+      # RamPilot gas/brake (ram_hd_long.py): the stock cruise keeps its on/off, set speed, dash and state machine;
+      # openpilot replaces the camera's engine-torque and brake request above about 20 mph. Switched by the
+      # AlphaLongitudinalEnabled param (set on the device; no UI toggle), DEBUG panda firmware only.
       if alpha_long:
-        ret.openpilotLongitudinalControl = True
+        ret.flags |= ChryslerFlags.RAM_HD_LONG.value
         ret.safetyConfigs[0].safetyParam |= ChryslerSafetyFlags.RAM_HD_LONG.value
-        ret.longitudinalTuning.kiBP, ret.longitudinalTuning.kiV = [0.], [0.]  # ram_hd_long closes the loop on accel
         ret.longitudinalActuatorDelay = 0.25  # engine ~0.04 s, brakes ~0.25 s
     elif candidate in RAM_DT:
       ret.safetyConfigs[0].safetyParam |= ChryslerSafetyFlags.RAM_DT.value
