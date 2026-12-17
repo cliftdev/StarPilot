@@ -7,6 +7,9 @@ overshoot: the 5-6 s sway. In closed-loop replays of the truck's drives (real WM
 frames), telling only the model 1.0 s cut the 4-8 s steering sway 15-23% with the same lane position. On sunnypilot,
 lagd's 0.59-0.66 s also swayed less than 0.40 s on the road (2026-11-02).
 The torque controller and Lane Centering keep lagd's delay: aligning the controller to 1.0 s makes it far worse.
+Since 2026-12-16 (RamPilot) lagd's delay on the HD is 0.40 s (steerActuatorDelay 0.20): shorter, not longer, won in
+the calibrated closed-loop sims for both Off Policy v9 and WMI v11, as long as the controller and Lane Centering get it
+too. The per-model extras below are on top of that.
 """
 
 RAM_HD_MODEL_EXTRA_DELAY_S = 0.38

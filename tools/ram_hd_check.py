@@ -59,8 +59,8 @@ def main():
   assert abs(t.latAccelFactor - 1.58) < 1e-6 and abs(t.friction - 0.265) < 1e-6, (t.latAccelFactor, t.friction)
   # values read from the truck's own CarParams on sunnypilot
   assert abs(cp.mass - 3541.0) < 0.5 and abs(cp.rotationalInertia - 13826.5) < 1.0 and cp.minSteerSpeed == 16.0
-  # 0.62 s total delay (lagd starts at steerActuatorDelay + 0.2 and never converges here): sunnypilot's converged value
-  assert abs(cp.steerActuatorDelay - 0.42) < 1e-6, cp.steerActuatorDelay
+  # 0.40 s total delay (lagd starts at steerActuatorDelay + 0.2 and never converges here): RamPilot 2026-12-16 sims
+  assert abs(cp.steerActuatorDelay - 0.20) < 1e-6, cp.steerActuatorDelay
 
   # A Ram 1500 must be unaffected by the HD-only changes
   cp15 = CarInterface.get_params(CAR.RAM_1500_5TH_GEN, fingerprint, [], alpha_long=False, is_release=False, docs=False)
@@ -136,7 +136,7 @@ def main():
   assert damper.set_model("cheddar") and damper.zeta == hd.ZETA
   assert damper.set_model("wmi1123") and (damper.zeta, damper.h_wash, damper.h_wash_amax, damper.ki, damper.ki_target) == hd.PER_MODEL_TUNING["opv93"]
   print(f"gyro heading damper on the HD only: OK (zeta {hd.ZETA}; opv93 and wmi1123 zeta, washout, washout amax, centre trim, trim target {hd.PER_MODEL_TUNING['opv93']})")
-  # the driving model is told the HD's real steering lag (lagd 0.62 s + 0.38 s); the torque controller keeps lagd's delay
+  # models other than v9 / WMI get +0.38 s on top of lagd's delay (model only); the torque controller keeps lagd's
   from openpilot.starpilot.car.chrysler.model_delay import seconds as ram_hd_model_delay
   assert abs(ram_hd_model_delay(cp) - 0.38) < 1e-9 and ram_hd_model_delay(cp15) == 0., (ram_hd_model_delay(cp), ram_hd_model_delay(cp15))
   assert ram_hd_model_delay(cp, "opv93") == 0. and ram_hd_model_delay(cp, "wmi1123") == 0. and abs(ram_hd_model_delay(cp, "op523") - 0.38) < 1e-9
