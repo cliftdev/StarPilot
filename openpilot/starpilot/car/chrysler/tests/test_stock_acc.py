@@ -46,7 +46,7 @@ def test_hd_rampilot_gas_brake_keeps_stock_acc():
   # RamPilot gas/brake is a car flag; the stock cruise keeps its state machine and openpilot never cancels it
   from opendbc.car.chrysler.values import ChryslerFlags
   cp = hd()
-  cp.flags |= ChryslerFlags.RAM_HD_LONG
+  cp.flags = int(cp.flags) | int(ChryslerFlags.RAM_HD_LONG)
   assert cp.pcmCruise and not cp.openpilotLongitudinalControl
   assert keeps_stock_acc(cp)
   assert not cancel_stock_acc(cp, cruise_enabled=True, openpilot_enabled=False)
