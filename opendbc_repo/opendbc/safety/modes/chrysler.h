@@ -4,6 +4,7 @@
 #include "opendbc/safety/modes/chrysler_common.h"
 #include "opendbc/safety/modes/chrysler_platform.h"
 #include "opendbc/safety/modes/chrysler_aol.h"
+#include "opendbc/safety/modes/chrysler_ram_hd_long.h"
 
 static bool chrysler_jeep_hold;
 static bool chrysler_hold_armed;
@@ -267,6 +268,9 @@ static safety_config chrysler_init(uint16_t param) {
     ret = BUILD_SAFETY_CFG(chrysler_rx_checks, CHRYSLER_TX_MSGS);
     if (chrysler_jeep_hold) { SET_TX_MSGS(CHRYSLER_JEEP_HOLD_TX_MSGS, ret); }
   }
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+  chrysler_ram_hd_long_init(param);
+#endif
   chrysler_aol_configure(param);
   // The allocated Hybrid guard never falls back to ordinary or Ram output.
   if (((param & 8U) != 0U) && !chrysler_aol_enabled) {
@@ -286,6 +290,10 @@ const safety_hooks chrysler_hooks = {
   .rx = chrysler_rx_hook,
   .optional_rx = chrysler_optional_rx,
   .tx = chrysler_tx_hook,
+#if defined(ALLOW_DEBUG) && !defined(STM32F4)
+  .stage_tx = chrysler_ram_hd_stage_tx,
+  .fwd_output = chrysler_ram_hd_das_3_output,
+#endif
   .get_counter = chrysler_get_counter,
   .get_checksum = chrysler_get_checksum,
   .compute_checksum = chrysler_compute_checksum,

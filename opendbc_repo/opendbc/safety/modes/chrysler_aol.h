@@ -197,7 +197,7 @@ static void chrysler_aol_configure(uint16_t param) {
   // platform; a release build maps it to Pacifica, which must not run AOL.
   chrysler_aol_enabled = (alternative_experience == 32) &&
     ((param == 0U) || (param == 1U) || (param == 4U) || (param == 8U) ||
-     ((param == 2U) && (chrysler_platform == CHRYSLER_RAM_HD)));
+     (((param == 2U) || (param == 34U)) && (chrysler_platform == CHRYSLER_RAM_HD)));  // 34: HD + RamPilot gas/brake
   if (chrysler_aol_enabled) {
     static const AolSafetyPolicy policy = {
       .reset = chrysler_aol_reset,

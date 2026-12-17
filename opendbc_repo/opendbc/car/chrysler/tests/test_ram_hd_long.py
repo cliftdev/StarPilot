@@ -1,0 +1,183 @@
+"""RamPilot gas/brake (ram_hd_long.py): params, the controller, and that every staged DAS_3 is one the panda accepts."""
+import unittest
+
+import numpy as np
+
+from opendbc.can import CANPacker
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.chrysler import ram_hd_long as rl
+from opendbc.car.chrysler.interface import CarInterface
+from opendbc.car.chrysler.values import CAR, ChryslerSafetyFlags
+
+CAMERA = dict(ACC_AVAILABLE=1, ACC_ACTIVE=1, ENGINE_TORQUE_REQUEST_MAX=1, ENGINE_TORQUE_REQUEST=300.0, ACC_DECEL_REQ=0,
+              ACC_DECEL=3.994, DISABLE_FUEL_SHUTOFF=1, GR_MAX_REQ=0, ACC_FAULTED=0, ACC_STANDSTILL=0, ACC_GO=0,
+              COLLISION_BRK_PREP=0, ACC_BRK_PREP=0, COUNTER=0, CHECKSUM=0)
+RPM_75MPH = 1710.0
+
+
+def hd_params(alpha_long):
+  return CarInterface.get_params(CAR.RAM_HD_5TH_GEN, gen_empty_fingerprint(), [], alpha_long, False, False)
+
+
+def plant(v, torque, rpm, pitch=0.0, mass=1.0):
+  return rl.kp_at(v) / mass * torque * rpm * 2 * np.pi / 60 / max(v, 1.0) - rl.resistance(v, pitch)
+
+
+class TestRamHdLongParams(unittest.TestCase):
+  def test_toggle(self):
+    off = hd_params(False)
+    self.assertTrue(off.alphaLongitudinalAvailable)
+    self.assertFalse(off.openpilotLongitudinalControl)
+    self.assertEqual(off.safetyConfigs[0].safetyParam, ChryslerSafetyFlags.RAM_HD)
+    on = hd_params(True)
+    self.assertTrue(on.openpilotLongitudinalControl)
+    self.assertTrue(on.pcmCruise)  # the stock cruise keeps on/off and the set speed
+    self.assertEqual(on.safetyConfigs[0].safetyParam, ChryslerSafetyFlags.RAM_HD | ChryslerSafetyFlags.RAM_HD_LONG)
+    self.assertEqual(list(on.longitudinalTuning.kiV), [0.])
+
+
+class TestRamHdLongController(unittest.TestCase):
+  def run_closed_loop(self, a_des_fn, v0=30.0, seconds=30.0, mass=1.0, pitch=0.0, das_3=CAMERA):
+    ctl = rl.RamHdLongController()
+    v, a, eng, a_brk = v0, 0.0, plant_torque(v0, 0.0), 0.0
+    out = []
+    for i in range(int(seconds / rl.DT)):
+      rpm = RPM_75MPH * v / 33.5
+      cmd = ctl.update(True, a_des_fn(i * rl.DT), v, a, rpm, pitch, das_3)
+      eng += ((cmd.torque if cmd.mode == rl.MODE_TORQUE else ctl.t_req) - eng) * min(1, rl.DT / 0.04)
+      a_brk += ((rl.BRAKE_GAIN * cmd.decel if cmd.mode == rl.MODE_BRAKE else 0.0) - a_brk) * min(1, rl.DT / 0.25)
+      a_eng = plant(v, eng, rpm, pitch, mass)
+      a = min(a_eng, a_brk) if cmd.mode == rl.MODE_BRAKE else a_eng
+      v = max(v + a * rl.DT, 0.0)
+      out.append((i * rl.DT, a, cmd.mode, cmd.torque, cmd.decel))
+    return ctl, out
+
+  def test_takeover_without_a_step(self):
+    ctl = rl.RamHdLongController()
+    v, rpm = 30.0, RPM_75MPH * 30 / 33.5
+    torque_hold = plant_torque(v, 0.0)
+    cmd = ctl.update(True, 0.0, v, 0.0, rpm, 0.0, CAMERA)
+    self.assertEqual(cmd.mode, rl.MODE_TORQUE)
+    self.assertAlmostEqual(cmd.torque, torque_hold, delta=10)
+    # from a camera brake: start braking where the truck is
+    ctl = rl.RamHdLongController()
+    cmd = ctl.update(True, -0.8, v, -0.6, rpm, 0.0, dict(CAMERA, ENGINE_TORQUE_REQUEST_MAX=0, ACC_DECEL_REQ=1, ACC_DECEL=-0.7))
+    self.assertEqual(cmd.mode, rl.MODE_BRAKE)
+    self.assertAlmostEqual(cmd.decel * rl.BRAKE_GAIN, -0.6, delta=0.06)
+
+  def test_tracks_acceleration(self):
+    for mass in (1.0, 1.35):  # 1.35: towing
+      with self.subTest(mass=mass):
+        _, out = self.run_closed_loop(lambda t: 0.4 if 5 < t < 15 else 0.0, mass=mass)
+        a = np.array([o[1] for o in out])
+        self.assertAlmostEqual(np.mean(a[int(10 / rl.DT):int(15 / rl.DT)]), 0.4, delta=0.08)
+        self.assertLess(np.abs(a[int(25 / rl.DT):]).max(), 0.1)
+        self.assertNotIn(rl.MODE_BRAKE, [o[2] for o in out])
+
+  def test_brakes_only_when_the_engine_cant(self):
+    _, out = self.run_closed_loop(lambda t: -0.25 if t > 5 else 0.0, seconds=15)
+    self.assertNotIn(rl.MODE_BRAKE, [o[2] for o in out])  # engine braking does -0.25 at 67 mph
+    _, out = self.run_closed_loop(lambda t: -1.5 if 5 < t < 10 else 0.0, seconds=20)
+    modes = [o[2] for o in out]
+    self.assertIn(rl.MODE_BRAKE, modes)
+    a = np.array([o[1] for o in out])
+    self.assertLess(np.mean(a[int(7 / rl.DT):int(10 / rl.DT)]), -1.2)
+    # brake -> exactly one coast frame -> torque, like the camera
+    after = modes[modes.index(rl.MODE_BRAKE):]
+    i = after.index(rl.MODE_COAST)
+    self.assertEqual(after[i + 1], rl.MODE_TORQUE)
+    self.assertTrue(all(m == rl.MODE_BRAKE for m in after[:i]))
+
+  def test_requests_stay_in_panda_limits(self):
+    _, out = self.run_closed_loop(lambda t: [2.0, -3.5, 1.0, -5.0, 0.0][int(t // 4) % 5], seconds=40)
+    for _, _, mode, torque, decel in out:
+      self.assertTrue(rl.TORQUE_MIN <= torque <= rl.TORQUE_MAX)
+      if mode == rl.MODE_BRAKE:
+        self.assertTrue(rl.DECEL_REQ_MIN <= decel <= 0.0)
+      else:
+        self.assertEqual(decel, rl.DECEL_NONE)
+
+  def test_engage_hysteresis(self):
+    ctl = rl.RamHdLongController()
+    self.assertFalse(ctl.engaged(True, rl.ENGAGE_SPEED - 0.1))
+    self.assertTrue(ctl.engaged(True, rl.ENGAGE_SPEED))
+    ctl.active = True
+    self.assertTrue(ctl.engaged(True, rl.RELEASE_SPEED))
+    self.assertFalse(ctl.engaged(True, rl.RELEASE_SPEED - 0.1))
+    self.assertFalse(ctl.engaged(False, 30.0))
+
+  def test_stock_states_we_leave_alone(self):
+    self.assertTrue(rl.stock_allows(CAMERA))
+    for change in (dict(ACC_ACTIVE=0), dict(ACC_AVAILABLE=0), dict(ACC_FAULTED=1), dict(ACC_STANDSTILL=1), dict(ACC_GO=1),
+                   dict(COLLISION_BRK_PREP=1), dict(ACC_DECEL_REQ=2), dict(ACC_DECEL_REQ=1, ACC_DECEL=-3.6)):
+      with self.subTest(change=change):
+        self.assertFalse(rl.stock_allows(dict(CAMERA, **change)))
+    self.assertFalse(rl.stock_allows({}))
+
+
+def plant_torque(v, a, pitch=0.0):
+  rpm = RPM_75MPH * v / 33.5
+  return (a + rl.resistance(v, pitch)) / (rl.kp_at(v) * rpm * 2 * np.pi / 60 / v)
+
+
+class TestRamHdLongCarController(unittest.TestCase):
+  def setUp(self):
+    self.ci = CarInterface(hd_params(True))
+    self.ci.update([])
+    self.packer = CANPacker("chrysler_ram_hd_generated")
+    self.cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0.0, 0.0, 0.0])
+    self.cc.actuators.accel = 0.3
+    self.frame = 0
+
+  def step(self, counter, v=30.0, **cs):
+    self.ci.CS.das_3 = dict(CAMERA, COUNTER=counter)
+    self.ci.CS.engine_rpm = RPM_75MPH * v / 33.5
+    out = self.ci.CS.out
+    out.vEgo, out.aEgo, out.canValid, out.canTimeout = v, 0.0, True, False
+    out.cruiseState.enabled, out.cruiseState.nonAdaptive = cs.get("cruise", True), cs.get("non_adaptive", False)
+    out.gasPressed, out.brakePressed = cs.get("gas", False), cs.get("brake", False)
+    self.ci.CC.frame = self.frame
+    _, messages = self.ci.CC.update(self.cc.as_reader(), self.ci.CS, self.frame * 10_000_000)
+    self.frame += 1
+    return [m for m in messages if m[0] == 0x1F4]
+
+  def test_one_staged_frame_per_camera_frame(self):
+    self.assertEqual(len(self.step(1)), 1)
+    self.assertEqual(len(self.step(1)), 0)  # same camera frame: nothing new
+    staged = self.step(2)
+    self.assertEqual(len(staged), 1)
+    self.assertEqual(staged[0][2], 0)  # bus 0: to the panda, which writes it into the camera's frame
+
+  def test_stock_cases(self):
+    for name, kwargs in (("slow", dict(v=rl.ENGAGE_SPEED - 0.2)), ("gas", dict(gas=True)), ("brake", dict(brake=True)),
+                         ("acc off", dict(cruise=False)), ("normal cruise", dict(non_adaptive=True))):
+      with self.subTest(name):
+        self.setUp()
+        self.assertEqual(self.step(1, **kwargs), [])
+    self.setUp()
+    self.cc.longActive = False
+    self.assertEqual(self.step(1), [])
+
+  def test_staged_frames_pass_the_panda(self):
+    from opendbc.safety.tests.libsafety import libsafety_py
+    safety = libsafety_py.libsafety
+    if safety.set_safety_hooks(structs.CarParams.SafetyModel.allOutput, 0) != 0:
+      self.skipTest("DEBUG safety library needed")
+    safety.init_tests()
+    self.assertEqual(safety.set_safety_hooks(structs.CarParams.SafetyModel.chrysler,
+                                             int(self.ci.CP.safetyConfigs[0].safetyParam)), 0)
+    safety.set_controls_allowed(True)
+    counter, accepted, modes = 0, 0, set()
+    for target in [0.5] * 100 + [-0.2] * 100 + [-2.5] * 100 + [0.3] * 200:
+      self.cc.actuators.accel = target
+      counter = (counter + 1) % 16
+      for addr, dat, bus in self.step(counter):
+        safety.set_timer(self.frame * 10_000)
+        accepted += safety.safety_stage_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
+      modes.add(self.ci.CC.ram_hd_long_mode)
+    self.assertEqual(accepted, 500)
+    self.assertEqual(modes, {rl.MODE_TORQUE, rl.MODE_BRAKE, rl.MODE_COAST})
+
+
+if __name__ == "__main__":
+  unittest.main()

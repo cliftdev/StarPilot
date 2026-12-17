@@ -14,6 +14,7 @@ class ChryslerSafetyFlags(IntFlag):
   RAM_HD = 2
   AOL_PACIFICA_HYBRID_SET_GUARD = 8
   JEEP_BRAKE_HOLD = 4
+  RAM_HD_LONG = 32  # RamPilot gas/brake: the panda rewrites the camera's DAS_3 (DEBUG firmware, with RAM_HD only)
 
 
 class ChryslerFlags(IntFlag):

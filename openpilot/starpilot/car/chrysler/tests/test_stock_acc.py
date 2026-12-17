@@ -42,6 +42,15 @@ def test_hd_with_openpilot_longitudinal_is_unchanged():
   assert cancel_stock_acc(cp, cruise_enabled=True, openpilot_enabled=True)
 
 
+def test_hd_rampilot_gas_brake_keeps_stock_acc():
+  # RamPilot gas/brake keeps pcmCruise: the camera runs the cruise, openpilot only replaces its request while engaged
+  cp = hd()
+  cp.openpilotLongitudinalControl = True
+  assert cp.pcmCruise
+  assert keeps_stock_acc(cp)
+  assert not cancel_stock_acc(cp, cruise_enabled=True, openpilot_enabled=False)
+
+
 def test_controlsd_and_selfdrived_use_it():
   import os
   root = os.path.dirname(os.path.abspath(__file__)) + "/../../../../"

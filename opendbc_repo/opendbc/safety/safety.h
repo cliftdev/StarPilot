@@ -369,7 +369,8 @@ int safety_fwd_packet_hook(const CANPacket_t *msg) {
 #if !defined(STM32F4) && (defined(ALLOW_DEBUG) || !defined(STM32H7))
 bool safety_uses_camera_slot(const CANPacket_t *msg) {
 #ifdef ALLOW_DEBUG
-  return (current_safety_mode == SAFETY_HYUNDAI_CANFD) && hyundai_kona_idle_handoff && (msg->addr == 0x12AU);
+  return ((current_safety_mode == SAFETY_HYUNDAI_CANFD) && hyundai_kona_idle_handoff && (msg->addr == 0x12AU)) ||
+         ((current_safety_mode == SAFETY_CHRYSLER) && chrysler_ram_hd_uses_slot(msg));
 #else
   (void)msg;
   return false;

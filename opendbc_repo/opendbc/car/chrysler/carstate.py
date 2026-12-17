@@ -41,6 +41,7 @@ class CarState(CarStateBase):
     self.brake_hold = False
     self.das_3 = {}
     self.das_3_timestamp = 0
+    self.engine_rpm = 0.0
     self.jeep_driver_cancel = False
     # Ram HD low-speed steering: the steering box's own confirmation, and whether the carcontroller's LKAS request is
     # on (written by the carcontroller after each command frame; the Jeep brake hold shares state the same way)
@@ -121,6 +122,11 @@ class CarState(CarStateBase):
       self.jeep_driver_cancel = bool(cp.vl["CRUISE_BUTTONS"]["ACC_Cancel"])
       self.das_3_timestamp = cp_cruise.ts_nanos["DAS_3"]["COUNTER"]
       ret.brakeHoldActive = self.brake_hold
+    elif self.CP.carFingerprint in RAM_HD and self.CP.openpilotLongitudinalControl:
+      # RamPilot gas/brake (ram_hd_long.py): the camera's latest frame, and the engine speed for the truck model
+      self.das_3 = dict(cp_cruise.vl["DAS_3"])
+      self.das_3_timestamp = cp_cruise.ts_nanos["DAS_3"]["COUNTER"]
+      self.engine_rpm = cp.vl["ECM_1"]["ENGINE_RPM"]
 
     if self.CP.carFingerprint in RAM_CARS:
       # Auto High Beam isn't Located in this message on chrysler or jeep currently located in 729 message

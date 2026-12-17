@@ -94,3 +94,8 @@ def fca_giorgio_checksum(address: int, sig, d: bytearray) -> int:
     return crc ^ 0xF1
   else:
     return crc ^ 0x0A
+
+
+def create_ram_hd_das_3(packer, values):
+  """RamPilot gas/brake: staged for the panda, which copies only the request fields into the camera's next DAS_3."""
+  return packer.make_can_msg("DAS_3", 0, values)

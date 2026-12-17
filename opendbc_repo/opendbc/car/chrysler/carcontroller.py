@@ -7,6 +7,7 @@ from opendbc.car.lateral import apply_meas_steer_torque_limits
 from opendbc.car.chrysler import chryslercan
 from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
 from opendbc.car.chrysler.brake_hold import brake_hold_supported, create_das_3_command
+from opendbc.car.chrysler.ram_hd_long import RamHdLongController, das_3_values, stock_allows
 from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, RAM_HD, RAM_HD_LKAS_ARM_SPEED, RAM_HD_UNCONFIRMED_FRAMES, \
                                         CarControllerParams, ChryslerFlags
 from opendbc.car.structs import CarState
@@ -32,6 +33,10 @@ class CarController(CarControllerBase):
     self.params = CarControllerParams(CP)
     self.ram_hd_unconfirmed = 0
     self.ram_hd_released = 0  # times the steering box stopped confirming below the arming speed (for tests and logs)
+    # RamPilot gas/brake: one staged DAS_3 per camera frame while openpilot drives the pedals (ram_hd_long.py)
+    self.ram_hd_long = RamHdLongController() if CP.carFingerprint in RAM_HD and CP.openpilotLongitudinalControl else None
+    self.ram_hd_long_counter = -1
+    self.ram_hd_long_mode = ""  # last staged mode ("" = the camera's own frame goes through)
 
   def ram_hd_lkas_bit(self, CS) -> bool:
     """Ram HD: request LKAS above the arming speed, keep the request down to minSteerSpeed while the steering box keeps
@@ -134,6 +139,9 @@ class CarController(CarControllerBase):
       if _projection is not None:
         _projection.emit('chrysler.LKAS_COMMAND', apply_torque, lkas_control_bit, can_sends[-1])
 
+    if self.ram_hd_long is not None:
+      self.update_ram_hd_long(CC, CS, can_sends)
+
     if brake_hold_supported(self.CP) and self.CP.safetyConfigs[0].safetyParam == 4:
       withdraw = bool(aol_qualified(self.CP, marked_only=True) and CS.aol_pause_longitudinal and
                       0 < CS.aol_pause_longitudinal_stamp_ns <= now_nanos and
@@ -151,6 +159,24 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.finish(new_actuators.torque)
     return new_actuators, can_sends
+
+  def update_ram_hd_long(self, CC, CS, can_sends):
+    """Stage our engine-torque or brake request once per new camera DAS_3 frame. Staging nothing lets the camera's own
+    frame through, so the stock cruise drives below RELEASE_SPEED, during gas or brake presses, when openpilot is
+    disengaged, and whenever the camera is in a state we never replace (collision braking, standstill, faults)."""
+    counter = int(CS.das_3.get("COUNTER", -1)) if CS.das_3 else -1
+    if counter < 0 or counter == self.ram_hd_long_counter:
+      return
+    self.ram_hd_long_counter = counter
+    pitch = CC.orientationNED[1] if len(CC.orientationNED) == 3 else 0.0
+    want = bool(CC.longActive and CS.out.canValid and not CS.out.canTimeout and CS.out.cruiseState.enabled and
+                not CS.out.cruiseState.nonAdaptive and not CS.out.gasPressed and not CS.out.brakePressed and
+                stock_allows(CS.das_3))
+    active = self.ram_hd_long.engaged(want, CS.out.vEgo)
+    cmd = self.ram_hd_long.update(active, CC.actuators.accel, CS.out.vEgo, CS.out.aEgo, CS.engine_rpm, pitch, CS.das_3)
+    self.ram_hd_long_mode = cmd.mode if cmd is not None else ""
+    if cmd is not None:
+      can_sends.append(chryslercan.create_ram_hd_das_3(self.packer, das_3_values(CS.das_3, cmd)))
 
   def update_jeep_brake_hold(self, CC, CS, now_nanos, can_sends, *, withdraw=False):
     # CAN Event/parser timestamps are BOOTTIME. Card passes MONOTONIC for

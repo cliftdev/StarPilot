@@ -52,6 +52,10 @@ A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MIN = -0.5
+# RamPilot gas/brake on the Ram 2500 HD: accelerate toward the set speed like the truck's stock cruise, which does
+# p50 +0.3..0.6 / p90 +0.7..0.9 m/s^2 when 5+ m/s below the set speed above 50 mph (Dalton's drives, 2026-12-17)
+RAM_HD_A_CRUISE_MAX_BP = [0., 10., 20., 30.]
+RAM_HD_A_CRUISE_MAX_VALS = [1.2, 0.9, 0.6, 0.5]
 CRUISE_ACCEL_RESPONSE_TIME = 2.0
 MODEL_Y_HANDOFF_COAST_TOLERANCE = 0.2
 MODEL_Y_SPEED_STEP_JERK = 0.25
@@ -92,6 +96,8 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
 
   if selected_acceleration_max is not None:
     max_accel = min(max_accel, selected_acceleration_max, ceiling)
+  if str(getattr(CP, 'carFingerprint', '')) == 'RAM_HD_5TH_GEN' and getattr(CP, 'openpilotLongitudinalControl', False):
+    max_accel = min(max_accel, float(np.interp(v_ego, RAM_HD_A_CRUISE_MAX_BP, RAM_HD_A_CRUISE_MAX_VALS)))
 
   if not e2e:
     a_total_max = np.interp(v_ego, _TAKEOFF_TOTAL_BP, _TAKEOFF_TOTAL_MAX) if faster_takeoffs else np.interp(v_ego, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)
