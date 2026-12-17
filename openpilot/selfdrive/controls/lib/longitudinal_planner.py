@@ -351,10 +351,12 @@ class LongitudinalPlanner:
     )
     self.last_curve_ceiling_status = curve.status
     self.last_curve_ceiling_applied = False
-    if curve.effective_mps is not None:
+    # Ram HD (RamPilot): never slow down for curves or navigation turns, whatever the settings say (Dalton, 2026-12-12)
+    ram_hd_no_curve_slowing = str(getattr(self.CP, 'carFingerprint', '')) == 'RAM_HD_5TH_GEN'
+    if curve.effective_mps is not None and not ram_hd_no_curve_slowing:
       v_cruise = curve.effective_mps
     navigation_target = (navigation_ceiling(sm, self.CP, sample_now_ns, v_cruise, slowdown_percent=self.navigation_slowdown_percent)
-                         if profile_eligible else None)
+                         if profile_eligible and not ram_hd_no_curve_slowing else None)
     if navigation_target is not None:
       v_cruise = min(v_cruise, navigation_target)
     coast_plan = None

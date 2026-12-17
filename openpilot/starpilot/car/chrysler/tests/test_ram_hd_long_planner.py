@@ -24,3 +24,11 @@ def test_hd_cap():
 
 def test_cap_only_with_rampilot_gas_brake():
   assert settle(cp(long=False), 30.0) == settle(cp("TOYOTA_RAV4"), 30.0)
+
+
+def test_hd_never_slows_for_curves_or_navigation_turns():
+  # Dalton 2026-12-12: curve slowing is a firm no; with RamPilot gas/brake the planner must not apply either ceiling
+  from pathlib import Path
+  src = Path(__file__).parents[4].joinpath("selfdrive/controls/lib/longitudinal_planner.py").read_text()
+  assert "if curve.effective_mps is not None and not ram_hd_no_curve_slowing:" in src
+  assert "if profile_eligible and not ram_hd_no_curve_slowing else None" in src
