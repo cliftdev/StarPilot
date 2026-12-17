@@ -19,8 +19,9 @@ def policy_for(cp):
 
 
 def native_profile_supported(model, param):
-  # 2 = Ram HD (debug firmware only; its panda enables AOL for 2 only on the HD platform)
-  return model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 2, 4, 8)
+  # 2 = Ram HD, 34 = Ram HD with RamPilot gas/brake (debug firmware only; its panda enables AOL for 2 and 34 only on
+  # the HD platform). Mirrors chrysler_aol_param in aol_policy.h: keep the two lists the same.
+  return model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 2, 4, 8, 34)
 
 
 def native_accepts_cp(cp, model, param):

@@ -72,9 +72,14 @@ def main():
   cpl = CarInterface.get_params(CAR.RAM_HD_5TH_GEN, fingerprint, fws, alpha_long=True, is_release=False, docs=False)
   assert ram_hd_long(cpl) and int(cpl.safetyConfigs[0].safetyParam) == 34
   assert cpl.pcmCruise and not cpl.openpilotLongitudinalControl and not cpl.alphaLongitudinalAvailable
+  # the panda's AOL report for this car's own safety param must be accepted at runtime (missed 12-17: drive 1af
+  # raised controlsMismatch because native_profile_supported listed 2 but not 34)
+  from openpilot.starpilot.aol.vehicle import native_matches_cp
   for c in (cp, cpl):
     c.alternativeExperience = 32
     assert aol_qualified(c, marked_only=True)
+    assert native_matches_cp(c, int(c.safetyConfigs[0].safetyModel.raw), int(c.safetyConfigs[0].safetyParam)), \
+      f"panda AOL report for param {c.safetyConfigs[0].safetyParam} would be rejected"
     c.alternativeExperience = 0
   try:
     from openpilot.common.params import Params
