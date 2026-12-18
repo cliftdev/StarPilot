@@ -12,7 +12,8 @@ T is the requested engine torque (Nm), w the engine speed (rad/s), v the speed (
 in about 0.04 s. Brake requests: truck decel ~= 0.87 * ACC_DECEL, lag about 0.25 s. The controller is the one the
 following sim ran on 4.3 h of recorded traffic (tools/rp_study/sim_follow.py): plant feed-forward plus PI on
 acceleration, an online mass factor (towing), brakes only when the engine alone can't slow enough, and the camera's
-own mode pattern (torque -> brake directly; brake -> one coast frame -> torque).
+own mode pattern (torque -> brake directly; brake -> one coast frame -> torque). A camera brake request may be
+overridden for at most a couple of seconds; after that we follow it (guard(), GUARD_*), or the camera faults.
 """
 from dataclasses import dataclass
 
@@ -42,6 +43,14 @@ HARD = -2.0  # m/s^2: switch and ramp fast
 BRAKE_DWELL_IN, BRAKE_DWELL_OUT = 0.2, 0.8  # s
 I_GAIN, I_LIMIT = 0.6, 0.5
 MASS_MIN, MASS_MAX, MASS_RATE = 0.8, 1.8, 0.002
+
+# camera brake guard (2026-12-17, drive 1b0): the camera checks that the truck slows when it asks for brakes, and shuts
+# ACC off with "ACC system needs service" when that is ignored too long (30 s in a row did it, 9.7 s did not). We may
+# override a camera brake request only briefly (phantom brakes are short), then we follow it, ramped at our brake rate.
+GUARD_MARGIN = 0.3  # ACC_DECEL units: within this of the camera's request counts as following it
+GUARD_GRACE_BP = [-3.5, -2.5, -1.5]  # camera's ACC_DECEL request
+GUARD_GRACE_V = [0.5, 1.0, 2.0]  # s of disagreement allowed before we follow (shorter for harder requests)
+GUARD_RELEASE = 0.5  # s with no camera brake request before we drive on our own again
 
 # when openpilot drives the pedals (hysteresis); below this the stock cruise does everything
 ENGAGE_SPEED = 22 * 0.44704
@@ -95,6 +104,9 @@ class RamHdLongController:
     self.coast_frames = 0
     self.a_pred = 0.0
     self.active = False
+    self.guard_t = 0.0  # s of disagreement with a camera brake request (leaky)
+    self.following = False  # following the camera's brake request
+    self.calm_t = 0.0  # s since the camera last asked for brakes
 
   def engaged(self, want: bool, v: float) -> bool:
     """openpilot drives the pedals only above ENGAGE_SPEED, and keeps them down to RELEASE_SPEED."""
@@ -109,6 +121,7 @@ class RamHdLongController:
   def start(self, das_3: dict, v: float, a_meas: float, w_per_v: float, pitch: float):
     """Take over from the camera without a step: start from what the truck is doing now."""
     self.i, self.dwell, self.coast_frames = 0.0, 0.0, 0
+    self.guard_t, self.following, self.calm_t = 0.0, False, 0.0
     if stock_mode(das_3) == MODE_BRAKE:
       self.mode = MODE_BRAKE
       self.dec = min(a_meas, 0.0)
@@ -117,6 +130,28 @@ class RamHdLongController:
       self.mode = MODE_TORQUE
       self.t_req = float(np.clip(self.torque_for(a_meas, v, w_per_v, pitch), TORQUE_MIN, TORQUE_MAX))
     self.a_pred = a_meas
+
+  def guard(self, a_des: float, das_3: dict) -> float:
+    """Follow a camera brake request we have been overriding for too long (GUARD_*). Returns the acceleration to aim
+    for: a_des, or the camera's request when that is lower and we are following it."""
+    cam_brake = stock_mode(das_3) == MODE_BRAKE
+    if not cam_brake:
+      self.calm_t += DT
+      self.guard_t = max(self.guard_t - DT, 0.0)
+      if self.calm_t >= GUARD_RELEASE:
+        self.following = False
+      return a_des
+    self.calm_t = 0.0
+    d_cam = float(das_3.get("ACC_DECEL", DECEL_NONE))
+    # only our own brake request counts as following it (engine braking alone may not satisfy the camera)
+    ours = self.dec / BRAKE_GAIN if self.mode == MODE_BRAKE else 0.0
+    if ours > d_cam + GUARD_MARGIN:
+      self.guard_t += DT
+    else:
+      self.guard_t = max(self.guard_t - DT, 0.0)
+    if self.guard_t >= float(np.interp(d_cam, GUARD_GRACE_BP, GUARD_GRACE_V)) - 1e-9:
+      self.following = True
+    return min(a_des, d_cam * BRAKE_GAIN) if self.following else a_des
 
   def update(self, active: bool, a_des: float, v: float, a_meas: float, engine_rpm: float, pitch: float,
              das_3: dict) -> Command | None:
@@ -128,6 +163,7 @@ class RamHdLongController:
     if not self.active:
       self.start(das_3, v, a_meas, w_per_v, pitch)
       self.active = True
+    a_des = self.guard(a_des, das_3)
 
     # mass factor: measured vs predicted acceleration for the last engine command (towing makes the truck slower)
     if self.mode == MODE_TORQUE and v > 8 and abs(self.t_req) > 150:
@@ -137,7 +173,9 @@ class RamHdLongController:
 
     k = kp_at(v) / self.mass * w_per_v
     a_floor = k * TORQUE_MIN - resistance(v, pitch)  # slowest the engine alone can do
-    want_brake = a_des < a_floor - BRAKE_BELOW_FLOOR or a_des < BRAKE_ALWAYS
+    # following a camera brake request is always a brake request too (see guard())
+    follow_brake = self.following and stock_mode(das_3) == MODE_BRAKE
+    want_brake = a_des < a_floor - BRAKE_BELOW_FLOOR or a_des < BRAKE_ALWAYS or follow_brake
     braking = self.mode == MODE_BRAKE
     self.dwell = self.dwell + DT if want_brake != braking else 0.0
     if want_brake != braking and (self.dwell > (BRAKE_DWELL_IN if want_brake else BRAKE_DWELL_OUT) or a_des < HARD):

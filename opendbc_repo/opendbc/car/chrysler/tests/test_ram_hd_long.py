@@ -139,6 +139,95 @@ class TestRamHdLongController(unittest.TestCase):
     self.assertFalse(rl.stock_allows({}))
 
 
+def cam(brake=None):
+  """The camera's DAS_3: torque mode, or a brake request of `brake` (ACC_DECEL, m/s^2)."""
+  d = dict(CAMERA)
+  if brake is not None:
+    d.update(ENGINE_TORQUE_REQUEST_MAX=0, ENGINE_TORQUE_REQUEST=-100.0, ACC_DECEL_REQ=1, ACC_DECEL=brake,
+             DISABLE_FUEL_SHUTOFF=0)
+  return d
+
+
+class TestCameraBrakeGuard(unittest.TestCase):
+  """Drive 1b0 (2026-12-17): overriding a camera brake request for 30 s made the camera shut ACC off ("ACC system
+  needs service"). We may override one only briefly, then we follow it."""
+
+  def run_guard(self, a_des_fn, cam_fn, seconds, v0=12.5):
+    ctl = rl.RamHdLongController()
+    v, a, eng, a_brk = v0, 0.0, plant_torque(v0, 0.0), 0.0
+    out = []
+    for i in range(int(seconds / rl.DT)):
+      t = i * rl.DT
+      das_3 = cam_fn(t)
+      rpm = RPM_75MPH * v / 33.5
+      cmd = ctl.update(True, a_des_fn(t), v, a, rpm, 0.0, das_3)
+      eng += ((cmd.torque if cmd.mode == rl.MODE_TORQUE else ctl.t_req) - eng) * min(1, rl.DT / 0.04)
+      a_brk += ((rl.BRAKE_GAIN * cmd.decel if cmd.mode == rl.MODE_BRAKE else 0.0) - a_brk) * min(1, rl.DT / 0.25)
+      a_eng = plant(v, eng, rpm)
+      a = min(a_eng, a_brk) if cmd.mode == rl.MODE_BRAKE else a_eng
+      v = max(v + a * rl.DT, 1.0)
+      ours = cmd.decel if cmd.mode == rl.MODE_BRAKE else 0.0
+      cam_dec = das_3["ACC_DECEL"] if das_3["ACC_DECEL_REQ"] else None
+      out.append((t, cmd.mode, cmd.decel, ctl.following, cam_dec is not None and ours > cam_dec + rl.GUARD_MARGIN))
+    return out
+
+  @staticmethod
+  def longest_ignored(out):
+    longest = cur = 0.0
+    for _, _, _, _, ignored in out:
+      cur = cur + rl.DT if ignored else 0.0
+      longest = max(longest, cur)
+    return longest
+
+  def test_follows_a_long_camera_brake(self):
+    # the 1b0 case: camera asks -1.2 for 30 s, openpilot wants gentle gas
+    out = self.run_guard(lambda t: 0.3, lambda t: cam(-1.2 if 1.0 <= t < 31.0 else None), 34.0)
+    self.assertFalse(any(m == rl.MODE_BRAKE for t, m, *_ in out if t < 2.95))  # 2 s of override allowed
+    at = {round(t, 2): (m, d) for t, m, d, *_ in out}
+    self.assertEqual(at[3.8][0], rl.MODE_BRAKE)
+    self.assertAlmostEqual(at[3.8][1], -1.2, delta=0.1)
+    self.assertTrue(all(m == rl.MODE_BRAKE and d <= -1.1 for t, m, d, *_ in out if 3.8 <= t < 31.0))
+    self.assertLessEqual(self.longest_ignored(out), 2.0 + 0.7)  # grace, then the brake dwell and ramp-in
+    # camera done: we drive again (release 0.5 s, brake dwell-out 0.8 s, one coast frame)
+    self.assertEqual(at[33.0][0], rl.MODE_TORQUE)
+
+  def test_short_phantom_is_still_skipped(self):
+    out = self.run_guard(lambda t: 0.2, lambda t: cam(-1.5 if 1.0 <= t < 2.5 else None), 6.0)
+    self.assertFalse(any(m == rl.MODE_BRAKE for _, m, *_ in out))
+    self.assertFalse(any(f for *_, f, _ in out))
+
+  def test_hard_request_followed_sooner(self):
+    out = self.run_guard(lambda t: 0.2, lambda t: cam(-3.0 if t >= 1.0 else None), 4.0)
+    at = {round(t, 2): (m, d) for t, m, d, *_ in out}
+    self.assertFalse(any(m == rl.MODE_BRAKE for t, m, *_ in out if t < 1.7))
+    self.assertEqual(at[2.0][0], rl.MODE_BRAKE)
+    self.assertLessEqual(at[2.3][1], -2.8)
+
+  def test_agreeing_never_trips_the_guard(self):
+    # openpilot already wants about what the camera asks
+    out = self.run_guard(lambda t: -1.05 if t >= 1.0 else 0.0, lambda t: cam(-1.2 if t >= 1.0 else None), 12.0)
+    self.assertFalse(any(f for *_, f, _ in out))
+    self.assertLessEqual(self.longest_ignored(out), 0.7)  # only our own brake ramp-in
+
+  def test_never_ignored_longer_than_the_grace(self):
+    rng = np.random.default_rng(17)
+    for trial in range(20):
+      spans, t = [], 0.5
+      while t < 60:
+        dur, gap = rng.uniform(0.3, 12.0), rng.uniform(0.1, 4.0)
+        spans.append((t, t + dur, rng.uniform(-3.4, -0.4)))
+        t += dur + gap
+      def cam_fn(tt, spans=spans):
+        for a, b, d in spans:
+          if a <= tt < b:
+            return cam(d)
+        return cam()
+      a_des = rng.uniform(-0.2, 0.6)
+      out = self.run_guard(lambda tt: a_des, cam_fn, 60.0)
+      with self.subTest(trial=trial):
+        self.assertLessEqual(self.longest_ignored(out), 2.0 + 0.7)
+
+
 def plant_torque(v, a, pitch=0.0):
   rpm = RPM_75MPH * v / 33.5
   return (a + rl.resistance(v, pitch)) / (rl.kp_at(v) * rpm * 2 * np.pi / 60 / v)
