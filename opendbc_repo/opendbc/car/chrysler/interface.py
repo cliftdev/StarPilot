@@ -100,13 +100,12 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = 0.5
 
     elif candidate == CAR.RAM_HD_5TH_GEN:
-      # lagd starts from steerActuatorDelay + 0.2 and never converges on this truck, so this sets the delay the model,
-      # the torque controller and Lane Centering use: 0.40 s (RamPilot, 2026-12-16). The truck's desired-to-actual lag
-      # is about 0.85 s, but in closed-loop replays of 21 highway stretches (calibrated truck response, Lane Centering
-      # and the heading damper on) Off Policy v9 told 0.40 s held the lane better than at 0.62 s (lane score -7%,
-      # same-hold drives -10%) with 19% less curve jerk and a third less 1-2.5 s wiggle; WMI v11 gained too.
-      # Telling only the model (controller kept at 0.62) was worse, so the delay changes for all three together.
-      ret.steerActuatorDelay = 0.20
+      # lagd starts from steerActuatorDelay + 0.2 and never converges on this truck, so this sets the delay the model and
+      # controller use: 0.62 s. sunnypilot's lagd did converge on 2026-11-02 (0.59-0.66 s, same model and torque factor)
+      # and those were the truck's calmest drives: 5-6 s sway x1.02 of manual driving vs x1.20-1.25 once lagd reset to
+      # 0.40 s. Desired-to-actual lag measured on the truck is about 0.85 s. 0.40 s was tried again 2026-12-17 (closed-loop
+      # sims favoured it) and was looser on the road (drive 1b4: lane spread 46.5 cm vs 34-42, swings 3.5/min vs 1.1-2.9).
+      ret.steerActuatorDelay = 0.42
       # RAM HD tire stiffness from sunnypilot, see https://github.com/commaai/openpilot/issues/25389 (fit confirms factor 1.0)
       ret.tireStiffnessFactor = 1.0
       # fitted 17.8 from 400k steady samples on the Mega Cab (both engaged and manual; sunnypilot used 19)
