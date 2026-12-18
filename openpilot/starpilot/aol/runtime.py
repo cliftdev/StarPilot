@@ -255,10 +255,7 @@ def monitoring_lateral_engaged(sm, *, now_ns: int) -> bool:
 def ordinary_lateral_requested(active: bool, CS, CP) -> bool:
   """The standard lateral output gate, shared by request and actuation owners."""
   standstill = abs(CS.vEgo) <= max(CP.minSteerSpeed, 0.3) or CS.standstill
-  # cliftdev/ram-hd: lowSpeedAlert on Chrysler means the HD's steering box isn't armed (below about 36 mph without having
-  # been above it), so nothing would steer; keep lateral off as it was below the old 36 mph minimum (no integrator wind-up)
-  unarmed = getattr(CP, 'brand', '') == 'chrysler' and bool(getattr(CS, 'lowSpeedAlert', False))
-  return bool(active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and not unarmed and
+  return bool(active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and
               (not standstill or CP.steerAtStandstill))
 
 

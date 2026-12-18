@@ -1,8 +1,7 @@
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
-from opendbc.car.chrysler.values import CUSW_CARS, DBC, STEER_THRESHOLD, RAM_CARS, RAM_HD, RAM_HD_EPS_ACTIVE, \
-                                        RAM_HD_LKAS_ARM_SPEED, ChryslerFlags, ram_hd_long
+from opendbc.car.chrysler.values import CUSW_CARS, DBC, STEER_THRESHOLD, RAM_CARS, RAM_HD, ChryslerFlags, ram_hd_long
 
 # cliftdev/ram-hd: Dalton's lifted Ram 2500 HD Mega Cab only; set to 0.0 for a stock-height HD
 RAM_HD_LIFT_ANGLE_OFFSET_DEG = 3.2
@@ -10,13 +9,6 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 
 ButtonType = structs.CarState.ButtonEvent.Type
-
-
-def ram_hd_low_speed_alert(v_ego: float, armed: bool, min_steer_speed: float) -> bool:
-  """Between the HD's steering floor and its arming speed, steering only works if the box was armed above the arming
-  speed and is still held. Otherwise the driver must see that it isn't steering (below the floor, minSteerSpeed already
-  stops lateral)."""
-  return bool(min_steer_speed <= v_ego <= RAM_HD_LKAS_ARM_SPEED and not armed)
 
 
 class CarState(CarStateBase):
@@ -43,10 +35,6 @@ class CarState(CarStateBase):
     self.das_3_timestamp = 0
     self.engine_rpm = 0.0
     self.jeep_driver_cancel = False
-    # Ram HD low-speed steering: the steering box's own confirmation, and whether the carcontroller's LKAS request is
-    # on (written by the carcontroller after each command frame; the Jeep brake hold shares state the same way)
-    self.eps_lkas_active = False
-    self.ram_hd_lkas_armed = False
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -132,9 +120,6 @@ class CarState(CarStateBase):
       # Auto High Beam isn't Located in this message on chrysler or jeep currently located in 729 message
       self.auto_high_beam = cp_cam.vl["DAS_6"]['AUTO_HIGH_BEAM_ON']
       ret.steerFaultTemporary = cp.vl["EPS_3"]["DASM_FAULT"] == 1
-      if self.CP.carFingerprint in RAM_HD:
-        self.eps_lkas_active = cp.vl["EPS_3"]["Activation_Status"] == RAM_HD_EPS_ACTIVE
-        ret.lowSpeedAlert = ram_hd_low_speed_alert(ret.vEgo, self.ram_hd_lkas_armed, self.CP.minSteerSpeed)
     else:
       ret.steerFaultTemporary = cp.vl["EPS_2"]["LKAS_TEMPORARY_FAULT"] == 1
       ret.steerFaultPermanent = cp.vl["EPS_2"]["LKAS_STATE"] == 4

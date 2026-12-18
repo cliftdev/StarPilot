@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.chrysler.values import RAM_HD_LKAS_ARM_SPEED
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -249,13 +248,6 @@ def below_engage_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.
 
 
 def below_steer_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
-  if CP.brand == 'chrysler' and CS.lowSpeedAlert:
-    # cliftdev/ram-hd: not armed yet; the steering box arms above about 36 mph, then steers down to minSteerSpeed
-    return Alert(
-      f"Steer Assist Starts Above {get_display_speed(RAM_HD_LKAS_ARM_SPEED, metric)}",
-      "",
-      AlertStatus.userPrompt, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, 0.4)
   return Alert(
     f"Steer Assist Unavailable Below {get_display_speed(CP.minSteerSpeed, metric)}",
     "",
