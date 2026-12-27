@@ -269,12 +269,13 @@ class DirectUpdateButton(EngagedConfirmationButton):
     title = "restore previous version" if action == "rollback" else "fast update selected branch"
     super().__init__(title, title, gui_app.texture("icons_mici/settings/device/update.png", 64, 75),
                      lambda: owner.submit(action), exit_on_confirm=False)
+    # A callable, because a hidden button gets no updates: once it had hidden itself (page opened with the key on), it stayed away after "Force Off-road".
+    self.set_visible(lambda: ui_state.is_offroad())
 
   def _update_state(self):
     super()._update_state()
     self.owner.refresh()
     self.set_enabled(self.owner.available(self.action))
-    self.set_visible(ui_state.is_offroad())
     self.set_value(self.owner.detail())
 
 
