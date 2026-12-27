@@ -581,6 +581,8 @@ class Car:
       self.aol_process_fault_context.observe(self.sm, now_ns)
       if getattr(self, 'aol_transport_feedback', None) is None:
         self.aol_transport_feedback = TransportPauseFeedback(self.CP)
+      if getattr(self, 'aol_dm_takeover', None) is not None:  # Ram HD, from the first onroadEvents on
+        self.aol_dm_takeover.observe(CS, self.aol_card_intent.pause_lateral)
       cancel_source_ns = self.aol_cancel_source(CS, now_ns)
       brake_source_ns = self.aol_honda_brake_source(CS, now_ns)
       gm_withdrawal_source_ns = self.aol_gm_withdrawal_source(CS, now_ns)
@@ -930,7 +932,7 @@ class Car:
   def aol_disarming_fault(self, CS, event_ns: int, now_ns: int, *, transport_observed_healthy=False) -> bool:
     if not aol_policy_for(self.CP).intent_supported:
       return True
-    from openpilot.starpilot.aol.vehicle import intent_disarming_fault
+    from openpilot.starpilot.aol.vehicle import dm_withdraws_lateral, intent_disarming_fault
     if getattr(self, 'aol_transport_feedback', None) is None:
       self.aol_transport_feedback = TransportPauseFeedback(self.CP)
     hkg_cancel_retained = hkg_cancel_intent_retained(self.CP, CS, self.sm, self.aol_transport_feedback,
@@ -959,7 +961,13 @@ class Car:
       events = [event for event in events if not (event.name in
                 (log.OnroadEvent.EventName.locationdTemporaryError, log.OnroadEvent.EventName.commIssue) and
                 event.softDisable and not event.immediateDisable)]
-    return intent_disarming_fault(self.CP, events, CS,
+    dm_context = {}
+    if dm_withdraws_lateral(self.CP):
+      if getattr(self, 'aol_dm_takeover', None) is None:
+        from openpilot.starpilot.car.chrysler.aol import DmTakeover
+        self.aol_dm_takeover = DmTakeover()
+      dm_context['dm_taken_over'] = self.aol_dm_takeover.update(events)
+    return intent_disarming_fault(self.CP, events, CS, **dm_context,
       startup_calibration_pending=bool(getattr(self.aol_card_intent, 'startup_calibration_pending', False) and
         self.aol_card_intent.settings.enabled and self.aol_card_intent.main_action != 9),
       temporary_ui_process_failure=self.aol_process_fault_context.temporary_ui_failure(event_ns, now_ns),

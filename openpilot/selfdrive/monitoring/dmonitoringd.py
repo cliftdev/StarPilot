@@ -4,12 +4,14 @@ import time
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
-from openpilot.selfdrive.monitoring.policy import DriverMonitoring
+from openpilot.selfdrive.monitoring.policy import AlertLevel, DriverMonitoring
 from openpilot.starpilot.aol.runtime import monitoring_lateral_engaged
+from openpilot.starpilot.car.chrysler.stock_acc import RedAlarmHold, keeps_stock_acc
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 
 
-def _read_allow_manumatic(params: Params) -> bool | None:
+def _read_car(params: Params, rule) -> bool | None:
+  """rule(CarParams), or None until the car is known."""
   try:
     cp_bytes = params.get("CarParams")
   except Exception:
@@ -18,7 +20,11 @@ def _read_allow_manumatic(params: Params) -> bool | None:
     return None
   from opendbc.car.structs import car
   with car.CarParams.from_bytes(cp_bytes) as cp:
-    return cp.carFingerprint == "SUBARU_LEGACY_2025"
+    return bool(rule(cp))
+
+
+def _read_allow_manumatic(params: Params) -> bool | None:
+  return _read_car(params, lambda cp: cp.carFingerprint == "SUBARU_LEGACY_2025")
 
 
 def dmonitoringd_thread():
@@ -35,6 +41,8 @@ def dmonitoringd_thread():
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"),
                         allow_manumatic=bool(allow_manumatic))
   demo_mode=False
+  acc_stays_on = _read_car(params, keeps_stock_acc)  # Ram 2500 HD: the red alarm lasts as long as the truck's own ACC or the steering
+  red_alarm_hold = RedAlarmHold()
 
   # 20Hz <- dmonitoringmodeld
   while True:
@@ -45,6 +53,8 @@ def dmonitoringd_thread():
 
     valid = sm.all_checks(required)
     aol_engaged = aol_replay and monitoring_lateral_engaged(sm, now_ns=time.monotonic_ns())
+    if acc_stays_on:
+      aol_engaged |= red_alarm_hold.update(DM.alert_level == AlertLevel.three, aol_engaged or sm['carState'].cruiseState.enabled)
     if demo_mode and sm.valid['driverStateV2']:
       DM.run_step(sm, demo=True)
     elif valid:
@@ -63,6 +73,8 @@ def dmonitoringd_thread():
         if allow_manumatic is not None:
           DM.allow_manumatic = allow_manumatic
           cp_checked = True
+      if acc_stays_on is None:
+        acc_stays_on = _read_car(params, keeps_stock_acc)
 
     # save rhd virtual toggle every 5 mins
     if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and

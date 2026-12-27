@@ -1012,7 +1012,10 @@ class Controls:
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)
     cs.ufAccelCmd = float(self.LoC.pid.f)
-    cs.forceDecel = bool(self.sm['driverMonitoringState'].noResponseForceDecel or (self.sm['selfdriveState'].state == State.softDisabling))
+    # Ram HD: nobody answers the red alarm. Its gas/brake hands back to the truck's own cruise at 18 mph, which would speed up again, and
+    # below 36 mph the truck can't be steered. So it keeps its lane and speed, with the alarm on, until the driver acts.
+    no_response = self.sm['driverMonitoringState'].noResponseForceDecel and not ram_hd_long(self.CP)
+    cs.forceDecel = bool(no_response or (self.sm['selfdriveState'].state == State.softDisabling))
 
     # trigger the car's stock driver monitoring escalation
     CC.driverMonitoringEscalation = cs.forceDecel

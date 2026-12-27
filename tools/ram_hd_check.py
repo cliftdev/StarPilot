@@ -189,7 +189,7 @@ def main():
   assert abs(CarInterface(cp15).torque_from_lateral_accel()(1.5, tp) - 1.5 / 2.24) < 1e-12
   print("torque map (linear at 2.24; turns never softer than 1/2.24) on the HD only: OK")
   # stock ACC: openpilot never cancels the truck's ACC just because openpilot is disengaged (HD only)
-  from openpilot.starpilot.car.chrysler.stock_acc import cancel_stock_acc, keeps_stock_acc
+  from openpilot.starpilot.car.chrysler.stock_acc import RedAlarmHold, cancel_stock_acc, keeps_stock_acc
   assert keeps_stock_acc(cp) and not cancel_stock_acc(cp, True, False)
   assert not keeps_stock_acc(cp15) and cancel_stock_acc(cp15, True, False)
   print("stock ACC kept while openpilot is disengaged, HD only: OK")
@@ -199,7 +199,7 @@ def main():
   from opendbc.car.chrysler.values import DBC
   from opendbc.car.chrysler.aol_contract import lkas_button_supported, qualified
   from openpilot.starpilot.aol.vehicle import dm_withdraws_lateral, policy_for
-  from openpilot.starpilot.car.chrysler.aol import native_profile_supported
+  from openpilot.starpilot.car.chrysler.aol import DmTakeover, native_profile_supported
   from openpilot.starpilot.car.chrysler.button_defaults import RAM_HD_LKAS_DEFAULT
 
   def aol_marked(p):
@@ -218,7 +218,21 @@ def main():
   for path, text in (("opendbc_repo/opendbc/safety/modes/chrysler_aol.h", "CHRYSLER_RAM_HD_CENTER_STACK_2"),
                      ("openpilot/starpilot/car/chrysler/aol_policy.h", "(param == 2U)")):
     assert text in open(os.path.join(ROOT, path)).read(), path
-  print("AOL on the HD (param 2), dash LKA switch (Pause steering), DM lockout withdraws steering: OK")
+  # the red driver alarm: hands on the wheel don't end it, a new brake press or the LKA switch does, and it lasts while ACC drives
+  red = [log.OnroadEvent.new_message(name="driverDistracted3")]
+  pedals = lambda brake: SimpleNamespace(brakePressed=brake, standstill=False, steeringPressed=True, gasPressed=True)  # noqa: E731
+  for brake, paused in ((True, False), (False, True)):
+    takeover = DmTakeover()
+    takeover.observe(pedals(False), False)
+    assert not takeover.update(red), "the alarm starts with the steering on"
+    for _ in range(300):
+      takeover.observe(pedals(False), False)
+    assert not takeover.update(red), "nobody reacted: the steering stays on"
+    takeover.observe(pedals(brake), paused)
+    assert takeover.update(red) and DmTakeover().update([]), "taken over, or a lockout without an alarm"
+  hold = RedAlarmHold()
+  assert keeps_stock_acc(cp) and hold.update(True, True) and not any([hold.update(True, False) for _ in range(3)][2:])
+  print("AOL on the HD (param 2), dash LKA switch (Pause steering), DM: alarm and steering last until the driver takes over, alarm while ACC drives: OK")
   # on the comma: the processes carrying the HD patches must import cleanly before the update is kept
   if os.path.isfile("/AGNOS"):
     import importlib

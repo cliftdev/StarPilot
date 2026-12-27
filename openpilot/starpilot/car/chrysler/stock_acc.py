@@ -20,6 +20,23 @@ def keeps_stock_acc(CP) -> bool:
           not bool(CP.openpilotLongitudinalControl))
 
 
+class RedAlarmHold:
+  """dmonitoringd: the red driver alarm ("DISENGAGE IMMEDIATELY") lasts as long as the truck's own ACC drives or openpilot steers.
+
+  Driver monitoring drops every alarm once openpilot is off and nothing steers. Upstream presses Cancel on ACC at that
+  moment; here ACC stays on, so the alarm stopped after 0.1 s with the truck driving on: with the steering paused, with
+  a steering box that refuses (drive 1b1), or when the steering was lost during the alarm. The brake, Cancel and ACC
+  on/off all end ACC, and the alarm with it."""
+  RELEASE_FRAMES = 3  # at 20 Hz: "ACC off" for a moment while the card process restarts, or a late message about the steering
+
+  def __init__(self):
+    self.off_frames = self.RELEASE_FRAMES
+
+  def update(self, red_alarm: bool, driving: bool) -> bool:
+    self.off_frames = 0 if driving else self.off_frames + 1
+    return bool(red_alarm and self.off_frames < self.RELEASE_FRAMES)
+
+
 def cancel_stock_acc(CP, cruise_enabled: bool, openpilot_enabled: bool) -> bool:
   """controlsd's cruiseControl.cancel with the HD exception applied."""
   cancel = bool(cruise_enabled and (not openpilot_enabled or not CP.pcmCruise))

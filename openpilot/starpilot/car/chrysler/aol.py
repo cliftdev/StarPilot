@@ -49,15 +49,54 @@ def native_bootstrap_supported(cp):
 
 
 def dm_withdraws_lateral(cp):
-  """Ram HD: driver-monitoring level three or a lockout withdraws AOL steering instead of retaining it."""
+  """Ram HD: AOL steering ends at a driver-monitoring lockout, and at level three once the driver takes over (DmTakeover)."""
   return qualified(cp, marked_only=True) and cp.carFingerprint == CAR.RAM_HD_5TH_GEN
+
+
+class DmTakeover:
+  """Ram HD: has the driver taken over since the level-three alarm ("DISENGAGE IMMEDIATELY") started?
+
+  From 12-10 to 12-27 level three withdrew the steering at once. Driver monitoring resets as soon as nothing steers, so the
+  alarm stopped after about 0.1 s too, and stock ACC kept driving: a truck with nobody steering it, and no sound. In drive
+  19d (12-07) the driver needed 12.3 s to react to that alarm. Now the steering and the alarm stay on until the driver acts,
+  then the steering is withdrawn and stays off until it is re-armed.
+
+  Taking over = the brake or the LKA switch. Cancel and ACC on/off end the steering through the card's own latch.
+  A brake that was already down when the alarm started counts if it went down in the last second (that answers the orange
+  alert), or once the truck stands. While it rolls, a foot that has rested there for longer is no answer.
+  Gas doesn't count (with ACC off the foot is on it all the time), and neither do hands on the wheel: on real drives
+  ordinary hand pressure would have ended 7% of the alarms within 5 s, without anybody looking at the road."""
+  BRAKE_BEFORE = 100  # frames at 100 Hz
+
+  def __init__(self):
+    self.alarm = False
+    self.taken = False
+    self.alarm_frames = self.brake_frames = 0  # how long the alarm has been on, and the brake down
+
+  def observe(self, state, steering_paused: bool) -> None:
+    """Every 100 Hz frame. onroadEvents only comes once a second or when the events change: too rarely to see a press."""
+    self.alarm_frames = self.alarm_frames + 1 if self.alarm else 0
+    self.brake_frames = self.brake_frames + 1 if state.brakePressed else 0
+    self.taken = self.alarm and (self.taken or steering_paused or self.brakes(bool(state.standstill)))
+
+  def brakes(self, stands: bool = False) -> bool:
+    return self.brake_frames > 0 and (self.brake_frames <= self.alarm_frames + self.BRAKE_BEFORE or stands)
+
+  def update(self, events) -> bool:
+    """With each onroadEvents message: True = the steering may be withdrawn now."""
+    from openpilot.cereal import log
+    EventName = log.OnroadEvent.EventName
+    self.alarm = any(event.name in (EventName.driverDistracted3, EventName.driverUnresponsive3) for event in events)
+    self.taken = self.alarm and (self.taken or self.brakes())  # (the alarm may start with the brake just pressed)
+    return self.taken or not self.alarm  # no alarm running: a lockout alone withdraws at once
 
 
 def intent_disarming_fault(cp, events, state, **context):
   from openpilot.cereal import log
   from openpilot.starpilot.aol.intent import disarming_fault
   cold = context.pop('startup_calibration_pending', False)
-  if dm_withdraws_lateral(cp):
+  taken_over = context.pop('dm_taken_over', True)
+  if dm_withdraws_lateral(cp) and taken_over:
     EventName = log.OnroadEvent.EventName
     # Disarm the latch: steering returns only through a fresh LKA-switch press, MAIN cycle or ACC set after DM clears.
     if any(event.name in (EventName.tooDistracted, EventName.driverDistracted3, EventName.driverUnresponsive3)

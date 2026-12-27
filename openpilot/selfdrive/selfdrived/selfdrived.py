@@ -469,7 +469,8 @@ class SelfdriveD:
         self.params.remove("DriverTooDistracted")
         self.dm_lockout_set = False
       # No entry conditions
-      if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
+      from openpilot.starpilot.aol.dm import always_on_lockout
+      if self.sm['driverMonitoringState'].lockout or always_on_lockout(self):
         self.events.add(EventName.tooDistracted)
       # Alerts
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
@@ -1937,7 +1938,7 @@ class SelfdriveD:
     from openpilot.starpilot.car.volkswagen.aol import (lateral_output_inhibited as volkswagen_lateral_output_inhibited,
                                                          below_engage_lateral_allowed as volkswagen_below_engage_lateral_allowed,
                                                          physical_cancel_lateral_allowed as volkswagen_cancel_lateral_allowed)
-    from openpilot.starpilot.aol.dm import lateral_event_context
+    from openpilot.starpilot.aol.dm import always_on_lockout, lateral_event_context
     from openpilot.starpilot.car.toyota.legacy_lateral import below_engage_lateral_allowed as toyota_below_engage_lateral_allowed
     from openpilot.starpilot.car.hyundai.aol import raw_longitudinal_withdrawal
     from openpilot.starpilot.car.volkswagen.aol import lateral_immediate_disable
@@ -2010,7 +2011,7 @@ class SelfdriveD:
       immediate_disable=lateral_immediate_disable(self.CP, CS, intent, self.events.to_msg()),
       dm_lockout=bool(not self.sm.all_checks(['driverMonitoringState']) or
                       not retained_dm_lateral and (self.sm['driverMonitoringState'].lockout or
-                        self.sm['driverMonitoringState'].alwaysOnLockout or
+                        always_on_lockout(self) or
                         self.sm['driverMonitoringState'].alertLevel == AlertLevel.three)),
       pause_brake_mps=pause_brake_mps,
       gear_pause=gear_pause,

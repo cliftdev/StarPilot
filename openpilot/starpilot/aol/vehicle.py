@@ -184,7 +184,7 @@ def native_bootstrap_supported(CP):
 
 
 def dm_withdraws_lateral(CP) -> bool:
-  """Vehicle-owned stricter DM rule: level three or a lockout withdraws even armed AOL steering."""
+  """Vehicle-owned stricter DM rule: a lockout, or the driver taking over at level three, withdraws even armed AOL steering."""
   try:
     owner = getattr(_PORTS.get(CP.brand), 'dm_withdraws_lateral', None)
     return bool(owner is not None and owner(CP))
