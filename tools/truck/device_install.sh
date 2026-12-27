@@ -6,7 +6,7 @@ BRANCH=${BRANCH:-ram-hd}
 REPO=https://github.com/cliftdev/StarPilot.git
 STAMP=$(date +%Y%m%d-%H%M)
 
-if [ "$(cat /data/params/d/IsOnroad 2>/dev/null || echo 0)" = "1" ]; then
+if [ "$(cat /data/params/d/IsOffroad 2>/dev/null)" != "1" ]; then  # only a positive "offroad" counts (IsOnroad was never written)
   echo "Truck is on (onroad). Park it and turn it off first."; exit 1
 fi
 if [ -e /data/sunnypilot-backup ]; then

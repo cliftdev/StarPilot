@@ -6,7 +6,7 @@ set -euo pipefail
 DATA=${DATA:-/data}
 SP_REPO=${SP_REPO:-https://github.com/cliftdev/sunnypilot-ram.git}
 SP_BRANCH=${SP_BRANCH:-release-mici}
-if [ "$(cat "$DATA/params/d/IsOnroad" 2>/dev/null || echo 0)" = "1" ]; then
+if [ "$(cat "$DATA/params/d/IsOffroad" 2>/dev/null)" != "1" ]; then  # only a positive "offroad" counts (IsOnroad was never written)
   echo "Truck is on (onroad). Park it and turn it off first."; exit 1
 fi
 STAMP=$(date +%Y%m%d-%H%M)
