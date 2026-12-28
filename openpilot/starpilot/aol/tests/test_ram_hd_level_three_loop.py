@@ -4,6 +4,7 @@ The real dmonitoringd loop, selfdrived and controlsd together at 100 Hz (gas/bra
 import os
 import queue
 import threading
+import time
 from collections import defaultdict
 from contextlib import ExitStack, suppress
 from types import SimpleNamespace
@@ -177,3 +178,38 @@ def test_dmonitoringd_reads_the_rule_from_car_params(tmp_path):
   for candidate, expected in ((CAR.RAM_HD_5TH_GEN, True), (CAR.RAM_1500_5TH_GEN, False)):
     params.put('CarParams', cp_for(candidate).to_bytes(), block=True)
     assert _read_car(params, keeps_stock_acc) is expected
+
+
+def test_the_lockout_does_not_wait_for_the_disk(monkeypatch):
+  """5 s into an alarm that nobody answers its count is saved. With a slow disk the monitoring stood still for that long, and openpilot gave up."""
+  from openpilot.selfdrive.monitoring import policy
+  saved = []
+
+  class SlowDisk:
+    """Like Params: put() returns at once, but the object isn't gone before its write is done."""
+    writer = None
+
+    def get_bool(self, key):
+      return False
+
+    def get(self, key):
+      return None
+
+    def put(self, key, value):
+      saved.append((key, value))
+      self.writer = threading.Thread(target=time.sleep, args=(1.0,))
+      self.writer.start()
+
+    def __del__(self):
+      if self.writer is not None:
+        self.writer.join()
+
+  monkeypatch.setattr(policy, 'Params', SlowDisk)
+  dm, longest = policy.DriverMonitoring(), 0.0
+  for _ in range(400):
+    start = time.monotonic()
+    dm._update_states(msg_DISTRACTED, [0.0, 0.0, 0.0], 31.0, True, False)
+    dm._update_events(False, True, False, False)
+    longest = max(longest, time.monotonic() - start)
+  assert saved == [('DriverLockoutCount', 1)] and dm.lockout_active
+  assert longest < 0.5
