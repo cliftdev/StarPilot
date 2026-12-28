@@ -9,6 +9,7 @@ from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, PAUSE_LATE
 class ChryslerCardIntent(AolCardIntent):
   observe_stock_engagement = True
   requires_fault_observation = True
+  red_alarm = False  # Ram HD: the red driver alarm is on (from the card's DmTakeover)
 
   def __init__(self, cp, settings):
     super().__init__(settings, explicit_latch=True, lkas_button_supported=lkas_button_supported(cp))
@@ -49,6 +50,8 @@ class ChryslerCardIntent(AolCardIntent):
       super()._perform(PAUSE_LATERAL)
       return
     self.pause_lateral = False
+    if self.red_alarm:  # this press answers the alarm. It must not switch the steering on: the next one does
+      return
     if self.settings.enabled and self._driver_eligible and not self._fault_inhibit:
       # Same re-arm as a MAIN cycle; the panda separately requires its own fresh LKA-switch gesture.
       self._main_cycle_required = False

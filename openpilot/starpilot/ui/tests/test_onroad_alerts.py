@@ -57,6 +57,22 @@ def test_unrelated_alert_text_is_preserved():
   assert fonts.draw.call_args_list[0].args[0] == "take control"
 
 
+@pytest.mark.parametrize('event, second_line', [('driverDistracted3', True), ('driverUnresponsive3', True), ('processNotRunning', False)])
+def test_the_red_driver_alarm_shows_its_second_line_on_the_small_screen(event, second_line):
+  """Ram HD: it says what ends the alarm."""
+  fonts = Mock(profile=Profile.COMPACT)
+  fonts.measure.side_effect = lambda text, role, size, **kwargs: NS(width=len(text) * size * .5, height=size * 1.2)
+  renderer = onroad_alerts.AlertRenderer(fonts)
+  with patch.object(rl, "draw_rectangle"), patch.object(rl, "draw_rectangle_gradient_v"):
+    renderer.render(rl.Rectangle(0, 0, 476, 240),
+                    OnroadAlert(AlertSize.FULL, "DISENGAGE IMMEDIATELY", "Press Brake or Cancel", True, alert_type=event + "/permanent"))
+  drawn = [call.args for call in fonts.draw.call_args_list]
+  assert [args[0] for args in drawn] == ["disengage", "immediately"] + ["press brake or cancel"] * second_line
+  for text, _role, size, x, y, _color in drawn:
+    assert x + len(text) * size * .5 <= 476 and y + size * 1.2 <= 240
+  assert [args[4] for args in drawn] == sorted(args[4] for args in drawn)
+
+
 @pytest.mark.parametrize('direction', [-1, 1])
 @pytest.mark.parametrize('event', ['preLaneChangeLeft', 'preLaneChangeRight', 'laneChange', 'laneChangeBlocked'])
 def test_guidance_uses_whole_native_alert_owner(direction, event):

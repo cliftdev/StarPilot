@@ -583,6 +583,7 @@ class Car:
         self.aol_transport_feedback = TransportPauseFeedback(self.CP)
       if getattr(self, 'aol_dm_takeover', None) is not None:  # Ram HD, from the first onroadEvents on
         self.aol_dm_takeover.observe(CS, self.aol_card_intent.pause_lateral)
+        self.aol_card_intent.red_alarm = self.aol_dm_takeover.alarm
       cancel_source_ns = self.aol_cancel_source(CS, now_ns)
       brake_source_ns = self.aol_honda_brake_source(CS, now_ns)
       gm_withdrawal_source_ns = self.aol_gm_withdrawal_source(CS, now_ns)

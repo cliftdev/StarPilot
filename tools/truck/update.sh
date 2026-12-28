@@ -19,7 +19,7 @@ cancel_stale_staged_update() {
   fi
 }
 way_back() {
-  # The way back from the comma's own screen (truck off: settings, software, "restore previous version"), also without internet.
+  # The way back from the comma's own screen (parked, key on: settings, "Force Off-road", then software, "restore previous version"), also without internet.
   # That button refuses a version whose build receipt (prebuilt.json) doesn't match, so the branch ram-hd-previous holds the
   # version that was installed before this one, with a fresh receipt. Pressing it again goes forward to this version.
   local old=$1 previous=$1

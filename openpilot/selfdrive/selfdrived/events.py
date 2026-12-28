@@ -13,6 +13,7 @@ from openpilot.common.git import get_short_branch
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.locationd.calibrationd import MIN_SPEED_FILTER
 from openpilot.common.hardware import HARDWARE
+from openpilot.starpilot.car.chrysler.stock_acc import keeps_stock_acc
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -272,6 +273,17 @@ def too_distracted_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
     red_alarm = sm['driverMonitoringState'].alertLevel == log.DriverMonitoringState.AlertLevel.three
     return NoEntryAlert("Too Distracted", f"{mins_left} minute{'s' if mins_left != 1 else ''} Left", priority=Priority.MID if red_alarm else Priority.HIGH)
   return NoEntryAlert("Pay Attention to Engage", priority=Priority.HIGH)
+
+
+def red_driver_alert(reason: str):
+  def alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+    # cliftdev/ram-hd: there only the driver ends this alarm, also when the steering is already gone. So it says how
+    return Alert(
+      "DISENGAGE IMMEDIATELY",
+      "Press Brake or Cancel" if keeps_stock_acc(CP) else reason,
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningImmediate, .1)
+  return alert
 
 
 # *** debug alerts ***
@@ -538,11 +550,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.driverDistracted3: {
-    ET.PERMANENT: Alert(
-      "DISENGAGE IMMEDIATELY",
-      "Driver Distracted",
-      AlertStatus.critical, AlertSize.full,
-      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningImmediate, .1),
+    ET.PERMANENT: red_driver_alert("Driver Distracted"),
   },
 
   EventName.driverUnresponsive1: {
@@ -562,11 +570,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.driverUnresponsive3: {
-    ET.PERMANENT: Alert(
-      "DISENGAGE IMMEDIATELY",
-      "Driver Unresponsive",
-      AlertStatus.critical, AlertSize.full,
-      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningImmediate, .1),
+    ET.PERMANENT: red_driver_alert("Driver Unresponsive"),
   },
 
   EventName.manualRestart: {

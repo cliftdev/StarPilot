@@ -187,6 +187,10 @@ class AlertRenderer:
       for line in lines:
         self.fonts.draw(line, FontRole.DISPLAY, font_size, text_x, y, title_color, spacing=spacing)
         y += self.fonts.measure(line, FontRole.DISPLAY, font_size, spacing=spacing).height * 0.86 * 0.9
+      if subtitle and event_name in ('driverDistracted3', 'driverUnresponsive3'):
+        # cliftdev/ram-hd: the red driver alarm says what ends it. Other full alerts show only their title here
+        size = self._fit_size(subtitle, FontRole.ROMAN, 42, available_width - 18, 0.025)
+        self.fonts.draw(subtitle, FontRole.ROMAN, size, text_x, y + 14, title_color, spacing=size * 0.025)
       return
     title_y = animated_y + 12
     lines = [text]
