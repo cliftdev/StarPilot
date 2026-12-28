@@ -8,7 +8,7 @@ from opendbc.car.chrysler import chryslercan
 from opendbc.car.chrysler.aol_contract import qualified as aol_qualified
 from opendbc.car.chrysler.brake_hold import brake_hold_supported, create_das_3_command
 from opendbc.car.chrysler.ram_hd_long import RamHdLongController, das_3_values, stock_allows
-from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, CarControllerParams, ChryslerFlags, ram_hd_long
+from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, RAM_DT, RAM_HD, CarControllerParams, ChryslerFlags, ram_hd_long
 from opendbc.car.structs import CarState, CarControl
 
 LongCtrlState = CarControl.Actuators.LongControlState
@@ -58,8 +58,9 @@ class CarController(CarControllerBase):
         self.last_button_frame = self.frame
         can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, cancel=True))
 
-      # ACC resume from standstill
-      elif (CC.cruiseControl.resume and not pause_stock_acc and
+      # ACC resume from standstill. Never on the Ram HD: there only the driver drives on (gas or RES). While the truck stands, openpilot can take
+      # a car that stands ahead for one that drives off: for 16 s at a red light at night, in one of 258 recorded stops (2026-12-28).
+      elif (CC.cruiseControl.resume and self.CP.carFingerprint not in RAM_HD and not pause_stock_acc and
             (not aol_qualified(self.CP, marked_only=True) or CS.out.cruiseState.enabled)):
         self.last_button_frame = self.frame
         can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, resume=True))

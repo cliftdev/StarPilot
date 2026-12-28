@@ -193,6 +193,20 @@ def main():
   assert keeps_stock_acc(cp) and not cancel_stock_acc(cp, True, False)
   assert not keeps_stock_acc(cp15) and cancel_stock_acc(cp15, True, False)
   print("stock ACC kept while openpilot is disengaged, HD only: OK")
+  # RES: openpilot never presses it by itself (HD only), also when the truck reports a stop and the plan wants to drive on
+  def presses_res(params):
+    from opendbc.car.structs import CarControl
+    ci, control = CarInterface(params), CarControl(enabled=True, orientationNED=[0.0, 0.0, 0.0])
+    ci.update([])
+    control.cruiseControl.resume = True
+    ci.CS.out.cruiseState.enabled = ci.CS.out.cruiseState.standstill = ci.CS.out.canValid = True
+    pressed = 0
+    for frame in range(30):
+      ci.CC.frame = frame
+      pressed += sum(message[0] in (0x23A, 0xB1) for message in ci.CC.update(control.as_reader(), ci.CS, frame * 10_000_000)[1])
+    return pressed > 0
+  assert not presses_res(cp) and presses_res(cp15)
+  print("openpilot never presses RES by itself, HD only: OK")
   # always-on lateral (AOL): panda param 2, the dash LKA switch, and a DM lockout withdrawing steering (HD only)
   from opendbc.car import Bus
   from opendbc.can.dbc import DBC as DBCFile
