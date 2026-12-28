@@ -32,6 +32,7 @@ CASES = {
   'ACC on, Always On Lateral switched off': dict(aol=False, steers=True),
   'ACC on, steering paused with the LKA switch': dict(pause=True, steers=False),
   'ACC on, steering box refuses (drive 1b1)': dict(fault=True, steers=False),
+  'ACC on, and the camera goes on saying so when he brakes': dict(steers=True, hangs=True),
   # 1 s into the alarm: dmonitoringd gets no more camera frames and says nothing, or it can't use its inputs and repeats its last state
   'ACC on, the face model dies': dict(steers=True, dies='camera'),
   'ACC on, the driving model dies': dict(steers=True, dies='input'),
@@ -103,7 +104,7 @@ class MonitoringLoop:
 
 @pytest.mark.parametrize('case', CASES, ids=str)
 def test_alarm_lasts_until_the_driver_responds(case):
-  c = {'acc': True, 'aol': True, 'pause': False, 'fault': False, 'late': False, 'dies': None, 'lost': False, **CASES[case]}
+  c = {'acc': True, 'aol': True, 'pause': False, 'fault': False, 'late': False, 'dies': None, 'lost': False, 'hangs': False, **CASES[case]}
   acc = c['acc']
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -130,15 +131,16 @@ def test_alarm_lasts_until_the_driver_responds(case):
     cleanup.enter_context(mock.patch.object(sd, 'update_events', side_effect=update_events))
 
     red_at, silent, end = None, 0, 1950  # red after 13 s, 5 s later it counts as "no response"
-    for tick in range(end + (160 if c['dies'] else 60)):
-      driving = acc and not end <= tick < end + 60  # the driver brakes: ACC goes off; if monitoring is dead he sets it again
+    for tick in range(end + (160 if c['dies'] or c['hangs'] else 60)):
+      brakes = end <= tick < end + 60
+      driving = acc and (c['hangs'] or not brakes)  # the driver brakes: ACC goes off; if monitoring is dead he sets it again
       dead = c['dies'] and red_at is not None and tick >= red_at + 100
       old_packet = dead and (c['dies'] == 'input' or tick >= red_at + 150)
       cs = car_state()
       cs.cruiseState.available, cs.cruiseState.enabled, cs.vEgo = True, driving, 31.0
       lost = c['lost'] and red_at is not None and tick >= red_at + 100
-      cs.steerFaultTemporary, cs.brakePressed = c['fault'] or lost, end <= tick < end + 60
-      axis, ss, cc = step(tick, observed_state=cs, native_request_long=False, panda_controls_allowed=driving,
+      cs.steerFaultTemporary, cs.brakePressed = c['fault'] or lost, brakes
+      axis, ss, cc = step(tick, observed_state=cs, native_request_long=False, panda_controls_allowed=driving and not brakes,
                           latched=c['aol'] and tick < end, pause=c['pause'])
       steering = bool(axis.lateralActive and cc.latActive)
       if red_at is None and str(packet[0].alertLevel) == 'three':

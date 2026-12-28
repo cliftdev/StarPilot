@@ -6,7 +6,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.selfdrive.monitoring.policy import AlertLevel, DriverMonitoring
 from openpilot.starpilot.aol.runtime import monitoring_lateral_engaged
-from openpilot.starpilot.car.chrysler.stock_acc import RedAlarmHold, keeps_stock_acc
+from openpilot.starpilot.car.chrysler.stock_acc import RedAlarmHold, acc_drives, keeps_stock_acc
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 
 
@@ -54,7 +54,7 @@ def dmonitoringd_thread():
     valid = sm.all_checks(required)
     aol_engaged = aol_replay and monitoring_lateral_engaged(sm, now_ns=time.monotonic_ns())
     if acc_stays_on:
-      aol_engaged |= red_alarm_hold.update(DM.alert_level == AlertLevel.three, aol_engaged or sm['carState'].cruiseState.enabled)
+      aol_engaged |= red_alarm_hold.update(DM.alert_level == AlertLevel.three, aol_engaged or acc_drives(sm['carState']))
     if demo_mode and sm.valid['driverStateV2']:
       DM.run_step(sm, demo=True)
     elif valid:

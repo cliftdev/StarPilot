@@ -59,6 +59,7 @@ class RedAlarm:
 
   def update(self, sd, CS, red: bool) -> bool:
     from opendbc.car.structs import car
+    from openpilot.starpilot.car.chrysler.stock_acc import acc_drives
     Button = car.CarState.ButtonEvent.Type
     dm, intent = ['driverMonitoringState'], sd.aol_last_intent
     lives = sd.sm.all_alive(dm) and sd.sm.all_valid(dm)
@@ -84,7 +85,7 @@ class RedAlarm:
     elif says_red:
       self.frames = 0
     elif self.frames < self.OFF:
-      if CS.cruiseState.enabled or not over:
+      if acc_drives(CS) or not over:
         self.frames = 1
       else:  # (if driver monitoring has ended the alarm itself, it's over at once)
         self.frames = self.OFF if lives and self.frames == 0 else self.frames + 1

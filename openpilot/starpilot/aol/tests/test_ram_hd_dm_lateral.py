@@ -470,6 +470,19 @@ def test_hd_red_alarm_goes_on_while_the_cruise_drives_whatever_he_does():
     assert alarm_on(d, 100) == {False}
 
 
+def test_hd_the_brake_ends_the_red_alarm_also_when_the_last_word_about_the_cruise_was_on():
+  """The camera is gone, or only its message about the cruise, and driver monitoring can't use the car state any more."""
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5, cruise=True)
+    d.dm.update(level='three')
+    assert alarm_on(d, 100, cruise=True) == {True}
+    d.dm.update(dead='valid')
+    assert alarm_on(d, 200, cruise=True) == {True}, 'nobody has reacted'
+    d.run(18, cruise=True, brakePressed=True)
+    assert alarm_on(d, 100, cruise=True) == {False}
+
+
 def test_hd_steering_does_not_come_back_by_itself_when_he_brakes_just_as_driver_monitoring_stops():
   with ExitStack() as cleanup:
     d = Drive(cleanup)

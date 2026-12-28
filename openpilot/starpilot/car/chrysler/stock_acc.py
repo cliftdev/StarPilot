@@ -20,6 +20,12 @@ def keeps_stock_acc(CP) -> bool:
           not bool(CP.openpilotLongitudinalControl))
 
 
+def acc_drives(CS) -> bool:
+  """The truck's own ACC drives. Never with the driver's foot on the brake (9 presses in 178 recorded minutes: off within 0.14 s each time).
+  But it's the camera that says so, and if that message hangs at "on", or the camera is gone, the brake must still end the red alarm."""
+  return bool(CS.cruiseState.enabled and not CS.brakePressed)
+
+
 class RedAlarmHold:
   """dmonitoringd: the red driver alarm ("DISENGAGE IMMEDIATELY") lasts as long as the truck's own ACC drives or openpilot steers.
 
