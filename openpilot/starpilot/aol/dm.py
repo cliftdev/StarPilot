@@ -42,8 +42,12 @@ class RedAlarm:
   """Ram HD, in selfdrived: once the red alarm is on, only the driver ends it, or the truck when it stands. While the cruise drives, it goes on.
 
   Driver monitoring itself ends it as soon as nothing drives any more, also when the steering was lost by itself. And if driver monitoring,
-  its camera or a model it needs dies, its last message says "red" until the next start, and upstream sounds the alarm until then."""
+  its camera or a model it needs dies, its last message says "red" until the next start, and upstream sounds the alarm until then.
+
+  Only when there is no news from the truck any more does it end by itself: nobody could see the driver react, and a dead card or a
+  panda process that hangs isn't started again before the next drive."""
   OFF = 15  # frames at 100 Hz: the cruise off or the truck standing for a moment is no reason to end it (the card's first message says 0 mph)
+  BLIND = 1500  # frames: 15 s when the CAN bus is silent, 30 s without the card or the panda's process (every frame then waits 20 ms)
 
   def __init__(self):
     from openpilot.starpilot.car.chrysler.aol import DmTakeover
@@ -51,6 +55,7 @@ class RedAlarm:
     self.frames = self.OFF  # since there was a reason for the alarm
     self.red = False  # driver monitoring's last word
     self.reacted = self.switched_on = False  # during this alarm: the driver; the cruise or the always-on steering
+    self.blind = self.can_errors = 0  # frames since the last news from the truck; the card's count of passes without a CAN message
 
   def update(self, sd, CS, red: bool) -> bool:
     from opendbc.car.structs import car
@@ -70,8 +75,13 @@ class RedAlarm:
     states = (CS, *(state for state, _ in getattr(sd, 'car_state_samples', ())))
     self.reacted |= self.brake.brakes() or any(be.type in (Button.cancel, Button.mainCruise, Button.lkas) for state in states for be in state.buttonEvents)
 
+    # (when the panda's process hangs, the card goes on publishing its last values as if they were new; only this count goes up)
+    news = getattr(sd, 'car_state_samples', True) and not CS.canTimeout and CS.canErrorCounter == self.can_errors
+    self.blind, self.can_errors = 0 if news else self.blind + 1, CS.canErrorCounter
     over = self.reacted or CS.standstill or lives and not self.switched_on
-    if says_red:
+    if self.blind > self.BLIND:
+      self.frames = self.OFF
+    elif says_red:
       self.frames = 0
     elif self.frames < self.OFF:
       if CS.cruiseState.enabled or not over:

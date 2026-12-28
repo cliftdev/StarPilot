@@ -504,6 +504,32 @@ def test_hd_refused_engagement_does_not_cover_a_red_alarm_that_waits_for_the_dri
     assert d.sd.AM.alerts['tooDistracted/noEntry'].alert.priority == Priority.HIGH
 
 
+@pytest.mark.parametrize('gone', ['the card', 'the CAN bus', "the panda's process"])
+def test_hd_red_alarm_ends_by_itself_only_without_news_from_the_truck(gone):
+  """Then nobody sees the driver react, and the card isn't started again before the next drive: the alarm went on until the truck was off."""
+  from types import SimpleNamespace
+  from openpilot.starpilot.aol.dm import RedAlarm
+  alarm, CS = RedAlarm(), car_state()
+  CS.cruiseState.available = CS.cruiseState.enabled = True
+  news = ((CS, True),)
+  sd = SimpleNamespace(sm=mock.Mock(), aol_last_intent=SimpleNamespace(allowedLatch=True, pauseLateral=False), car_state_samples=news)
+
+  def on(frames, news_comes=True):
+    sd.car_state_samples = () if gone == 'the card' and not news_comes else news
+    CS.canTimeout = gone == 'the CAN bus' and not news_comes
+    out = []
+    for _ in range(frames):
+      CS.canErrorCounter += gone == "the panda's process" and not news_comes
+      out.append(alarm.update(sd, CS, True))
+    return out
+  assert all(on(6000)), 'the truck drives and nobody reacts'
+  sd.sm.all_valid.return_value = False  # driver monitoring needs the car state too
+  assert all(on(1400, False) + on(1) + on(1500, False)), 'back in time'
+  assert not any(on(3000, False))
+  sd.sm.all_valid.return_value = True
+  assert all(on(500)), 'everything is back, and driver monitoring still says red'
+
+
 def test_hd_red_alarm_without_always_on_lateral():
   from types import SimpleNamespace
   from openpilot.starpilot.aol.dm import RedAlarm

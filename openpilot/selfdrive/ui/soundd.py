@@ -70,8 +70,12 @@ ALERT_VOLUME_KEYS = {
   AudibleAlert.warningImmediate: "WarningImmediateVolume",
 }
 
+def selfdrive_missing(sm) -> float:
+  return time.monotonic() - sm.recv_time['selfdriveState']
+
+
 def check_selfdrive_timeout_alert(sm):
-  ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
+  ss_missing = selfdrive_missing(sm)
 
   if ss_missing > SELFDRIVE_STATE_TIMEOUT:
     if sm['selfdriveState'].enabled and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < 10:
@@ -234,7 +238,8 @@ class Soundd:
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)
       self.selfdrive_timeout_alert = True
-    elif self.selfdrive_timeout_alert:
+    elif self.selfdrive_timeout_alert or self.current_alert != AudibleAlert.none and selfdrive_missing(sm) >= SELFDRIVE_STATE_TIMEOUT + 10:
+      # (selfdrived isn't started again before the next drive: with openpilot disengaged its last sound went on until then)
       self.update_alert(AudibleAlert.none)
       self.selfdrive_timeout_alert = False
 

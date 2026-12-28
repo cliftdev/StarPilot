@@ -57,4 +57,25 @@ class TestSoundd(OpenpilotTestCase):
     clock.return_value = SELFDRIVE_STATE_TIMEOUT + 10
     assert not check_selfdrive_timeout_alert(sm)
 
+  def test_the_last_sound_of_a_dead_selfdrived_ends(self, mocker):
+    """Disengaged, the alert above doesn't come, and the last sound went on until the next drive"""
+    soundd = Soundd.__new__(Soundd)
+    soundd.selfdrive_timeout_alert = False
+    update_alert = mocker.patch.object(soundd, "update_alert")
+    clock = mocker.patch("openpilot.selfdrive.ui.soundd.time.monotonic")
+    sm = SubMaster(['selfdriveState'])
+    sm.recv_time['selfdriveState'], sm.updated['selfdriveState'] = 100.0, False
+    for sound in (AudibleAlert.warningImmediate, AudibleAlert.promptRepeat):
+      soundd.current_alert = sound
+      for clock.return_value in (100.1, 106.0, 114.9):
+        soundd.get_audible_alert(sm)
+      update_alert.assert_not_called()
+      clock.return_value = 115.0
+      soundd.get_audible_alert(sm)
+      update_alert.assert_called_once_with(AudibleAlert.none)
+      update_alert.reset_mock()
+    soundd.current_alert = AudibleAlert.none
+    soundd.get_audible_alert(sm)
+    update_alert.assert_not_called()
+
   # TODO: add test with micd for checking that soundd actually outputs sounds
