@@ -258,6 +258,8 @@ class SelfdriveD:
     self.recalibrating_seen = False
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
+    from openpilot.starpilot.aol.dm import RedAlarm
+    self.red_alarm = RedAlarm()
     self.state_machine = StateMachine()
     self.legacy_2025_green_wheel_active = False
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -474,12 +476,13 @@ class SelfdriveD:
         self.events.add(EventName.tooDistracted)
       # Alerts
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
-      if self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
+      red = self.sm['driverMonitoringState'].alertLevel == AlertLevel.three
+      if self.red_alarm.update(self, CS, red) if keeps_stock_acc(self.CP) else red:
+        self.events.add(EventName.driverDistracted3 if vision_dm else EventName.driverUnresponsive3)
+      elif self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
         self.events.add(EventName.driverDistracted1 if vision_dm else EventName.driverUnresponsive1)
       elif self.sm['driverMonitoringState'].alertLevel == AlertLevel.two:
         self.events.add(EventName.driverDistracted2 if vision_dm else EventName.driverUnresponsive2)
-      elif self.sm['driverMonitoringState'].alertLevel == AlertLevel.three:
-        self.events.add(EventName.driverDistracted3 if vision_dm else EventName.driverUnresponsive3)
       # Warn consistent DM uncertainty
       if self.sm['driverMonitoringState'].visionPolicyState.uncertainOffroadAlertPercent >= 100 and not self.dm_uncertain_alerted:
         set_offroad_alert("Offroad_DriverMonitoringUncertain", True)
@@ -1182,6 +1185,10 @@ class SelfdriveD:
       soft_disable_time = int(SOFT_DISABLE_TIME / DT_CTRL)
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 soft_disable_time, pers])
+    if keeps_stock_acc(self.CP) and self.red_alarm.frames < self.red_alarm.OFF:
+      for alert in alerts:  # a refused engagement doesn't cover the red alarm, also when driver monitoring itself has ended it
+        if alert.alert_type == 'tooDistracted/noEntry':
+          alert.priority = AlertPriority.MID
     if getattr(self, 'aol_lag_takeover_alert', False) and not self.events.contains(ET.IMMEDIATE_DISABLE):
       lag = Events(self.events.event_rules)
       lag.add(EventName.selfdrivedLagging)

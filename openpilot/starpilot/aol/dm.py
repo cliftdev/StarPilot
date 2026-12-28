@@ -38,6 +38,49 @@ def always_on_lockout(self) -> bool:
   return not (steers and dm_withdraws_lateral(self.CP))
 
 
+class RedAlarm:
+  """Ram HD, in selfdrived: once the red alarm is on, only the driver ends it, or the truck when it stands. While the cruise drives, it goes on.
+
+  Driver monitoring itself ends it as soon as nothing drives any more, also when the steering was lost by itself. And if driver monitoring,
+  its camera or a model it needs dies, its last message says "red" until the next start, and upstream sounds the alarm until then."""
+  OFF = 15  # frames at 100 Hz: the cruise off or the truck standing for a moment is no reason to end it (the card's first message says 0 mph)
+
+  def __init__(self):
+    from openpilot.starpilot.car.chrysler.aol import DmTakeover
+    self.brake = DmTakeover()  # which press on the brake counts: the same as in the card, which switches the steering off with it
+    self.frames = self.OFF  # since there was a reason for the alarm
+    self.red = False  # driver monitoring's last word
+    self.reacted = self.switched_on = False  # during this alarm: the driver; the cruise or the always-on steering
+
+  def update(self, sd, CS, red: bool) -> bool:
+    from opendbc.car.structs import car
+    Button = car.CarState.ButtonEvent.Type
+    dm, intent = ['driverMonitoringState'], sd.aol_last_intent
+    lives = sd.sm.all_alive(dm) and sd.sm.all_valid(dm)
+    says_red = red and (lives or not self.red)  # its first red word counts even if it comes late
+    self.red = red
+
+    self.brake.alarm = self.frames < self.OFF
+    if not self.brake.alarm:
+      self.reacted = self.switched_on = False
+    self.switched_on |= CS.cruiseState.enabled or intent is not None and intent.allowedLatch and not intent.pauseLateral
+    # Letting go of the button counts too, in case the message with the press was lost. That the steering or the cruise is off says nothing
+    # about him: the card switches the steering off by itself, too, e.g. after a fault or in neutral.
+    self.brake.observe(CS, False)
+    states = (CS, *(state for state, _ in getattr(sd, 'car_state_samples', ())))
+    self.reacted |= self.brake.brakes() or any(be.type in (Button.cancel, Button.mainCruise, Button.lkas) for state in states for be in state.buttonEvents)
+
+    over = self.reacted or CS.standstill or lives and not self.switched_on
+    if says_red:
+      self.frames = 0
+    elif self.frames < self.OFF:
+      if CS.cruiseState.enabled or not over:
+        self.frames = 1
+      else:  # (if driver monitoring has ended the alarm itself, it's over at once)
+        self.frames = self.OFF if lives and self.frames == 0 else self.frames + 1
+    return self.frames < self.OFF
+
+
 def plain_openpilot(self) -> bool:
   """Ram HD with Always On Lateral switched off: like plain openpilot, it stays engaged and steering with the red alarm
   on until the driver disengages. (The LKA switch's pause keeps this runtime going with the setting off.)"""

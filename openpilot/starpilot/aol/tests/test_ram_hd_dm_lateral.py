@@ -45,7 +45,7 @@ def chrysler_callers(cleanup, candidate):
   card.aol_card_intent.update(physical, now_ns=BASE - 10_000_000)
   assert card.aol_card_intent.allowed_latch, 'MAIN-following AOL did not arm'
 
-  dm = {'level': 'none', 'lockout': False, 'always': False}
+  dm = {'level': 'none', 'lockout': False, 'always': False, 'dead': None}
   original = sd.update_events
 
   def dm_events(state):
@@ -55,6 +55,8 @@ def chrysler_callers(cleanup, candidate):
     message.lockout = dm['lockout']
     message.alwaysOnLockout = dm['always']
     sd.sm.data['driverMonitoringState'] = message.as_reader()
+    if dm['dead']:
+      getattr(sd.sm, dm['dead'])['driverMonitoringState'] = False
     return original(state)
 
   cleanup.enter_context(mock.patch.object(sd, 'update_events', side_effect=dm_events))
@@ -114,11 +116,15 @@ class Drive:
     self.sd, self.card, self.dm, self.drive, self.receive = chrysler_callers(cleanup, candidate)
     self.tick = 1
 
-  def step(self, panda_steers=True, **driver):
-    """-> (steering, latch) after one 10 ms pass. panda_steers: what the panda reports, 10 times a second in the truck"""
+  def step(self, panda_steers=True, cruise=False, lost=False, **driver):
+    """-> (steering, latch) after one 10 ms pass. panda_steers: what the panda reports, 10 times a second in the truck.
+    lost: selfdrived never gets the message with this button press"""
     self.tick += 1
     state = car_state()
+    state.cruiseState.enabled = cruise
     latch = self.receive(self.tick, state=state, **driver)
+    if lost:
+      state.buttonEvents = []
     return bool(self.drive(self.tick, observed_state=state, steering=state.steeringPressed, gas=state.gasPressed,
                            native_request_lat=panda_steers, allowed=panda_steers)), latch
 
@@ -275,6 +281,240 @@ def test_hd_dm_lockout_withdraws_steering_until_a_fresh_lkas_press():
     assert not d.sd.aol_dm_lateral_inhibit
     d.press_lkas()
     assert d.run(5)[-1] == STEERS, 'a fresh LKA-switch press re-arms'
+
+
+@pytest.mark.parametrize('level, dead', [('three', 'alive'), ('three', 'valid'), ('two', 'alive')])  # no new message, or its inputs are too old
+@pytest.mark.parametrize('candidate', [CAR.RAM_HD_5TH_GEN, CAR.RAM_1500_5TH_GEN])
+def test_red_alarm_of_dead_driver_monitoring_ends_with_the_cruise(candidate, level, dead):
+  """Its last message says "red" until the next start. On the HD the driver can end the alarm, once and for all. On other cars, and for the
+  earlier warnings, it stays as upstream."""
+  with ExitStack() as cleanup:
+    d = Drive(cleanup, candidate)
+    alert = EventName.driverDistracted3 if level == 'three' else EventName.driverDistracted2
+
+    def on(ticks, cruise):
+      return {alert in d.sd.events.names for _ in range(ticks) if d.step(cruise=cruise)}
+
+    d.press_lkas()  # only the cruise is on
+    d.dm.update(level=level, dead=dead)
+    assert on(200, cruise=True) == {True}, 'the truck drives and nobody has reacted'
+    assert not d.sd.aol_axis_decision.lateral_active, 'nothing steers without driver monitoring'
+    assert on(10, cruise=False) == on(100, cruise=True) == {True}, 'the cruise is only off for a moment'
+    d.run(20, cruise=False, brakePressed=True)
+    stays = candidate != CAR.RAM_HD_5TH_GEN or level != 'three'
+    assert on(50, cruise=False) == on(200, cruise=True) == {stays}, 'the driver has ended it, and sets the cruise again'
+    d.dm.update(dead=None)
+    d.run(5)  # its next message
+    assert on(50, cruise=False) == {True}, 'driver monitoring is back'
+
+
+def alarm_on(d, ticks, **driver):
+  """Was the red alarm on in these passes?"""
+  return {EventName.driverDistracted3 in d.sd.events.names for _ in range(ticks) if d.step(**driver)}
+
+
+Button = car.CarState.ButtonEvent.Type
+BUTTONS = {'LKA switch': Button.lkas, 'Cancel': Button.cancel, 'ACC on/off': Button.mainCruise}
+
+
+def react(d, reaction, **driver):
+  if reaction == 'brake':
+    d.run(3, brakePressed=True, **driver)
+  elif reaction == 'none, the truck stands':
+    d.run(15, standstill=True, **driver)
+  else:
+    d.step(buttonEvents=[car.CarState.ButtonEvent(type=BUTTONS[reaction], pressed=True)], **driver)
+
+
+LOST = {
+  'driver monitoring dies': (dict(dead='alive'), {}),
+  # driver monitoring lives, and ends its alarm as soon as nothing has driven for three of its frames
+  'the steering box refuses': (dict(level='none'), dict(steerFaultTemporary=True, panda_steers=False)),
+  'a fault that switches the steering off in the card': (dict(level='none'), dict(steerFaultPermanent=True, panda_steers=False)),
+  'neutral': (dict(level='none'), dict(gearShifter='neutral', panda_steers=False)),
+}
+
+
+@pytest.mark.parametrize('reaction', ['brake', *BUTTONS, 'none, the truck stands'])
+@pytest.mark.parametrize('lost', LOST)
+def test_hd_red_alarm_waits_for_the_driver_when_the_steering_alone_is_lost_by_itself(lost, reaction):
+  """Nothing drives any more, but he may not know it."""
+  after, fault = LOST[lost]
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(135, brakePressed=True)  # a foot that has rested on the brake for long is no reaction
+    d.dm.update(level='three')
+    assert set(d.run(100, brakePressed=True)) == {STEERS}
+    assert alarm_on(d, 12, brakePressed=True, **fault) == {True}
+    d.dm.update(**after)
+    assert alarm_on(d, 150, brakePressed=True, **fault) == alarm_on(d, 150, **fault) == {True}
+    assert alarm_on(d, 10, standstill=True, **fault) == {True}, "the card's first message after a start says 0 mph"
+    assert not d.sd.aol_axis_decision.lateral_active
+    react(d, reaction, **fault)
+    d.run(15, **fault)
+    assert alarm_on(d, 100, **fault) == alarm_on(d, 100, cruise=True, **fault) == {False}, 'he has reacted, and sets the cruise later'
+    if reaction == 'brake':
+      assert not d.card.aol_card_intent.allowed_latch, 'the steering does not come back by itself either'
+
+
+@pytest.mark.parametrize('reaction', ['brake', *BUTTONS])
+def test_hd_red_alarm_waits_for_the_driver_when_the_cruise_alone_drops_out_by_itself(reaction):
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.press_lkas(cruise=True)  # the steering is paused
+    d.run(120, cruise=True)
+    d.dm.update(level='three')
+    assert alarm_on(d, 100, cruise=True) == alarm_on(d, 12) == {True}
+    d.dm.update(level='none')
+    assert alarm_on(d, 300) == {True}
+    react(d, reaction)
+    d.run(15)
+    assert alarm_on(d, 100) == {False}
+
+
+@pytest.mark.parametrize('reaction', BUTTONS)
+@pytest.mark.parametrize('cruise', [False, True])
+def test_hd_reaction_counts_when_the_message_with_the_press_is_lost(cruise, reaction):
+  """selfdrived never gets it, the card has seen it. The message when he lets go of the button is enough."""
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5, cruise=cruise)
+    d.dm.update(level='three')
+    assert alarm_on(d, 100, cruise=cruise) == {True}
+    react(d, reaction, cruise=cruise, lost=True)
+    assert alarm_on(d, 12) == {True}
+    d.dm.update(level='none')
+    assert alarm_on(d, 50) == {True}
+    d.step(buttonEvents=[car.CarState.ButtonEvent(type=BUTTONS[reaction], pressed=False)])
+    d.run(15)
+    assert alarm_on(d, 100) == {False}
+
+
+@pytest.mark.parametrize('button', BUTTONS)
+@pytest.mark.parametrize('together', [False, True])
+def test_hd_reaction_counts_in_the_last_message_and_in_one_that_came_together_with_it(together, button):
+  from types import SimpleNamespace
+  from openpilot.starpilot.aol.dm import RedAlarm
+  sd = SimpleNamespace(sm=mock.Mock(), aol_last_intent=SimpleNamespace(allowedLatch=True, pauseLateral=False), car_state_samples=())
+  alarm, press, CS = RedAlarm(), car_state(), car_state()
+  assert all(alarm.update(sd, CS, True) for _ in range(50))
+  assert all(alarm.update(sd, CS, False) for _ in range(50))
+  press.buttonEvents = [car.CarState.ButtonEvent(type=BUTTONS[button], pressed=True)]
+  if together:
+    sd.car_state_samples = ((press, True), (CS, True))
+  assert alarm.update(sd, CS if together else press, False)
+  sd.car_state_samples = ()
+  assert [alarm.update(sd, CS, False) for _ in range(15)] == [True] * 12 + [False] * 3
+
+
+def test_hd_red_alarm_goes_on_while_the_cruise_drives_whatever_he_does():
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5, cruise=True)
+    d.dm.update(level='three')
+    assert alarm_on(d, 100, cruise=True) == {True}
+    d.dm.update(dead='alive')
+    react(d, 'LKA switch', cruise=True)
+    assert alarm_on(d, 100, cruise=True) == alarm_on(d, 50, cruise=True, standstill=True) == alarm_on(d, 50, cruise=True) == {True}
+    d.run(15)
+    assert alarm_on(d, 100) == {False}
+
+
+def test_hd_steering_does_not_come_back_by_itself_when_he_brakes_just_as_driver_monitoring_stops():
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5)
+    d.dm.update(level='three')
+    assert set(d.run(100)) == {STEERS}
+    d.dm.update(dead='alive')
+    d.run(20, brakePressed=True)
+    d.dm.update(level='none', dead=None)  # its next message
+    assert not any(steers or latch for steers, latch in d.run(100))
+
+
+def test_hd_red_alarm_goes_on_when_the_cruise_and_the_steering_are_lost_together():
+  """That can be his Cancel, but also a fault. The card has seen no press."""
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5, cruise=True)
+    d.dm.update(level='three')
+    assert alarm_on(d, 50, cruise=True) == {True}
+    d.card.aol_card_intent.allowed_latch = False
+    assert alarm_on(d, 12) == {True}
+    d.dm.update(level='none')
+    assert alarm_on(d, 200) == {True}
+    react(d, 'brake')
+    d.run(15)
+    assert alarm_on(d, 100) == {False}
+
+
+@pytest.mark.parametrize('passes', [0, 1, 2, 5, 12])
+def test_hd_red_alarm_does_not_wait_when_the_driver_switched_the_steering_off_just_before(passes):
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.run(5)
+    d.step(lkas=True)
+    d.run(passes)
+    d.dm.update(level='three')
+    assert alarm_on(d, 12 - passes // 2) == {True}
+    d.dm.update(level='none')
+    d.step()
+    assert alarm_on(d, 100) == {False}
+
+
+def test_hd_red_alarm_of_the_always_on_monitor_ends_with_it_when_nothing_was_switched_on():
+  with ExitStack() as cleanup:
+    d = Drive(cleanup)
+    d.dm.update(level='three')
+    assert alarm_on(d, 50) == {True}
+    d.run(3, brakePressed=True)  # his reaction to an alarm with the steering on switches it off
+    d.dm.update(level='none')
+    d.run(120)
+    d.dm.update(level='three')
+    assert alarm_on(d, 200) == {True}
+    d.dm.update(level='none')
+    d.step()
+    assert alarm_on(d, 100) == {False}
+    # and if driver monitoring dies then, he can end it
+    d.dm.update(level='three')
+    d.run(100)
+    d.dm.update(dead='alive')
+    assert alarm_on(d, 200) == {True}
+    d.run(18, brakePressed=True)
+    assert alarm_on(d, 100) == {False}
+
+
+def test_hd_refused_engagement_does_not_cover_a_red_alarm_that_waits_for_the_driver():
+  with ExitStack() as cleanup:
+    from openpilot.selfdrive.selfdrived.events import Priority
+    d = Drive(cleanup)
+    fault = dict(steerFaultTemporary=True, panda_steers=False)
+    d.dm.update(level='three', lockout=True)
+    d.run(50)
+    d.run(12, **fault)
+    d.dm.update(level='none')
+    d.run(450, **fault)  # "TAKE CONTROL IMMEDIATELY" is over
+    shown = {str(d.sd.pm.messages['selfdriveState'].selfdriveState.alertType) for _ in range(100) if d.step(cruise=True, **fault)}
+    assert EventName.tooDistracted in d.sd.events.names
+    assert shown == {'driverDistracted3/permanent'}
+    # once he has ended the alarm, it's as loud as ever
+    d.run(18, brakePressed=True, **fault)
+    d.run(300)
+    d.step(cruise=True)
+    assert d.sd.AM.alerts['tooDistracted/noEntry'].alert.priority == Priority.HIGH
+
+
+def test_hd_red_alarm_without_always_on_lateral():
+  from types import SimpleNamespace
+  from openpilot.starpilot.aol.dm import RedAlarm
+  sd = SimpleNamespace(sm=mock.Mock(), aol_last_intent=None)
+  driving, off, brake = car_state(), car_state(), car_state(brake=True)
+  driving.cruiseState.enabled = driving.cruiseState.available = off.cruiseState.available = brake.cruiseState.available = True
+  alarm = RedAlarm()
+  assert all(alarm.update(sd, driving, True) for _ in range(50))
+  sd.sm.all_alive.return_value = False
+  assert all(alarm.update(sd, state, True) for state in [driving] * 50 + [off] * 50)
+  assert [alarm.update(sd, brake, True) for _ in range(16)] == [True] * 13 + [False] * 3
 
 
 def test_hd_stale_armed_intent_cannot_steer_after_dm_clears():

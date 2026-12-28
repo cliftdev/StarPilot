@@ -31,6 +31,11 @@ CASES = {
   'ACC on, Always On Lateral switched off': dict(aol=False, steers=True),
   'ACC on, steering paused with the LKA switch': dict(pause=True, steers=False),
   'ACC on, steering box refuses (drive 1b1)': dict(fault=True, steers=False),
+  # 1 s into the alarm: dmonitoringd gets no more camera frames and says nothing, or it can't use its inputs and repeats its last state
+  'ACC on, the face model dies': dict(steers=True, dies='camera'),
+  'ACC on, the driving model dies': dict(steers=True, dies='input'),
+  'always-on steering only, the face model dies': dict(acc=False, steers=True, dies='camera'),
+  'always-on steering only, the steering box gives up': dict(acc=False, steers=True, lost=True),
 }
 
 
@@ -41,6 +46,7 @@ class MonitoringLoop:
 
   def __init__(self, cleanup):
     self.frames, self.packets = queue.Queue(), queue.Queue()
+    self.inputs_ok = True
     loop = self
 
     class Sub:
@@ -58,7 +64,7 @@ class MonitoringLoop:
         return self.data[service]
 
       def all_checks(self, services=None):
-        return True
+        return loop.inputs_ok
 
     class Pub:
       def __init__(self, services):
@@ -96,7 +102,7 @@ class MonitoringLoop:
 
 @pytest.mark.parametrize('case', CASES, ids=str)
 def test_alarm_lasts_until_the_driver_responds(case):
-  c = {'acc': True, 'aol': True, 'pause': False, 'fault': False, 'late': False, **CASES[case]}
+  c = {'acc': True, 'aol': True, 'pause': False, 'fault': False, 'late': False, 'dies': None, 'lost': False, **CASES[case]}
   acc = c['acc']
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -113,19 +119,24 @@ def test_alarm_lasts_until_the_driver_responds(case):
     monitor = MonitoringLoop(cleanup)
     packet = [monitor.frame(car_state(), False, False)]  # it starts before the car is known
     Params().put('CarParams', sd.CP.as_builder().to_bytes(), block=True)
-    real = type(sd).update_events
+    real, old_packet = type(sd).update_events, False
 
     def update_events(state):
       sd.sm.data['driverMonitoringState'] = controls.sm.data['driverMonitoringState'] = packet[0]
+      if old_packet:
+        (sd.sm.alive if c['dies'] == 'camera' else sd.sm.valid)['driverMonitoringState'] = False
       return real(sd, state)
     cleanup.enter_context(mock.patch.object(sd, 'update_events', side_effect=update_events))
 
     red_at, silent, end = None, 0, 1950  # red after 13 s, 5 s later it counts as "no response"
-    for tick in range(end + 60):
-      driving = acc and tick < end  # then the driver brakes: ACC goes off
+    for tick in range(end + (160 if c['dies'] else 60)):
+      driving = acc and not end <= tick < end + 60  # the driver brakes: ACC goes off; if monitoring is dead he sets it again
+      dead = c['dies'] and red_at is not None and tick >= red_at + 100
+      old_packet = dead and (c['dies'] == 'input' or tick >= red_at + 150)
       cs = car_state()
       cs.cruiseState.available, cs.cruiseState.enabled, cs.vEgo = True, driving, 31.0
-      cs.steerFaultTemporary, cs.brakePressed = c['fault'], tick >= end
+      lost = c['lost'] and red_at is not None and tick >= red_at + 100
+      cs.steerFaultTemporary, cs.brakePressed = c['fault'] or lost, end <= tick < end + 60
       axis, ss, cc = step(tick, observed_state=cs, native_request_long=False, panda_controls_allowed=driving,
                           latched=c['aol'] and tick < end, pause=c['pause'])
       steering = bool(axis.lateralActive and cc.latActive)
@@ -133,15 +144,21 @@ def test_alarm_lasts_until_the_driver_responds(case):
         red_at = tick
       if red_at is not None and red_at + 1 < tick < end:
         silent += str(ss.alertSound) != 'warningImmediate'
-        assert steering == c['steers'], tick
+        assert steering == (c['steers'] and not old_packet and not lost), tick
         # below 36 mph this truck can't be steered: openpilot must not slow it down there with nobody reacting
         assert not controls.pm.messages['controlsState'].controlsState.forceDecel, tick
-      if tick % 5 == 0:  # dmonitoringd runs at 20 Hz
+      if tick >= end + 20:
+        assert not steering and str(ss.alertSound) != 'warningImmediate', "the brake ends both for good"
+      monitor.inputs_ok = not dead
+      if tick % 5 == 0 and not (dead and c['dies'] == 'camera'):  # dmonitoringd runs at 20 Hz
         late = c['late'] and red_at is not None and red_at + 100 <= tick < red_at + 110
         packet[0] = monitor.frame(cs, bool(ss.enabled), steering and not late)
-    assert red_at is not None and packet[0].alert3Count == packet[0].noResponseCount == 1
+    assert red_at is not None and packet[0].alert3Count == 1 and packet[0].noResponseCount == (not c['dies'] and not c['lost'])
     assert silent == 0, f"alarm silent for {silent * 10} ms after level three"
-    assert not steering and str(packet[0].alertLevel) == 'none' and str(ss.alertSound) == 'none', "the brake ends both"
+    if c['dies']:
+      assert str(packet[0].alertLevel) == 'three', "the last message still says so"
+    else:
+      assert not steering and str(packet[0].alertLevel) == 'none' and str(ss.alertSound) == 'none', "the brake ends both"
 
 
 def test_red_alarm_hold():
