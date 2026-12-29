@@ -175,6 +175,7 @@ class OnroadAppearance:
   driver_camera_on_reverse: bool = False
   hide_personality_alerts: bool = False
   wheel_pedal_feedback: bool = False
+  calm_notices: bool = False
 
 
 def onroad_appearance(params: Any) -> OnroadAppearance:

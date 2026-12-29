@@ -31,6 +31,7 @@ class NavigationCard:
     self.fonts = fonts
     self.clock = clock or (lambda: datetime.now().astimezone())
     self.collapsed = False
+    self.covered = None  # the comma four's small notices are drawn in this place
     self._key = None
     self._press = None
     self._textures = OrderedDict()
@@ -45,7 +46,8 @@ class NavigationCard:
       self._key, self.collapsed, self._total = state.navigation.key, False, 0.
     rect = self._placed(state)
     # A live SLC decision keeps its touch priority only where its buttons actually sit on the card.
-    if rect is not None and _overlaps_slc_actions(rect, self.fonts.profile, state):
+    if rect is not None and (_overlaps_slc_actions(rect, self.fonts.profile, state) or
+                             self.covered is not None and self.covered(rect.x, rect.y, rect.width, rect.height)):
       return None
     return rect
 

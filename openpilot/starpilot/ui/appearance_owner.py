@@ -12,6 +12,7 @@ from openpilot.starpilot.ui.appearance_preferences import (CAMERA_LABELS, DEFAUL
                                                           RETIRED_DISPLAY_KEYS, read_camera_view, read_lead_info, read_visibility)
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest, FeatureSettingsState
 from openpilot.starpilot.ui.presentation import Profile
+from openpilot.starpilot.ui.calm_notices import calm_notices_on, read_choice, write_choice
 
 
 # Widget visibility, the stopped timer and Rainbow Road live in the onroad customization document.
@@ -29,9 +30,10 @@ LABELS = {
 
 
 class AppearanceOwner:
-  def __init__(self, params, parked: Callable[[], bool]):
+  def __init__(self, params, parked: Callable[[], bool], car_params: Callable[[], object] | None = None):
     self.params = params
     self.parked = parked
+    self.car_params = car_params
 
   def snapshot(self, profile: Profile, *, include_large: bool = False) -> FeatureSettingsState:
     parked = self.parked()
@@ -96,6 +98,14 @@ class AppearanceOwner:
                           source=raw, choices=("Off", "On"), available=parked and document is not None, default_value="On",
                           reason="On the comma screen only; StarPort has its own layout" if document is not None else
                                  "Repair the saved layout in Colors & Layout"),)
+    # Only the comma's own settings page passes the car: neither the phone page nor the usage statistics show this row.
+    if profile == Profile.COMPACT and self.car_params is not None:
+      choice, readable = read_choice(self.params)
+      rows += (FeatureRow("CalmNotices", "Small notices", "On" if calm_notices_on(choice, readable, self.car_params()) else "Off",
+                          source=choice, choices=("Off", "On"), available=parked and readable,
+                          default_value="On" if calm_notices_on(None, True, self.car_params()) else "Off",
+                          reason="Lane changes, reverse and start-up as a small sign; warnings stay full size" if readable else
+                                 "Saved choice cannot be read"),)
     if profile == Profile.LARGE:
       rows += (FeatureRow('ReduceMotion', 'Reduce Quick Select motion',
                           ('On' if document.get('reduceMotion') else 'Off') if document is not None else 'Unavailable', source=raw,
@@ -147,6 +157,8 @@ class AppearanceOwner:
                             raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
                             authorized=self.parked, temp_prefix='.appearance-')
       return result.committed and result.verified
+    if request.key == "CalmNotices":
+      return request.value in ("Off", "On") and write_choice(self.params, request.value == "On", request.expected, self.parked)
     if request.key == 'ReduceMotion':
       raw, document = self._motion_source()
       if document is None or request.expected != raw or request.value not in ('Off', 'On'):

@@ -7,6 +7,7 @@ LICENSE, while the application owns all state and action transport.
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 import hashlib
@@ -25,6 +26,7 @@ from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.onroad_alerts import AlertRenderer
 from openpilot.starpilot.ui.onroad_border import render_compact_half_borders, render_large_half_borders
 from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets
+from openpilot.starpilot.ui.calm_notices import CalmNotices
 from openpilot.starpilot.ui.onroad_personality import PersonalityWidget
 from openpilot.starpilot.ui.onroad_curve import GlowPhase, controlling as curve_controlling, glow_color, intensity, render_glow, status_label
 from openpilot.starpilot.ui.onroad_conditional import stop_active
@@ -169,6 +171,8 @@ class OnroadView:
     else:
       self.compact_hud = CompactHudRenderer(fonts, asset_directory)
       self.compact_sidebar = MiciSidebarWidgets(fonts)
+      self.calm_notices = CalmNotices(fonts)
+      self.navigation.covered = self.calm_notices.covers
       self.personality = self.compact_sidebar.personality
       self._fade_path = asset_directory / "icons_mici/onroad/onroad_fade.png"
       self._fade: rl.Texture | None = None
@@ -189,6 +193,10 @@ class OnroadView:
         uniden.render_border(state, *(self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
+
+  def _under_notice(self, x: float, y: float, width: float, height: float) -> bool:
+    calm = getattr(self, "calm_notices", None)
+    return calm is not None and calm.covers(x, y, width, height)
 
   def _slc_actions(self, state: OnroadState) -> None:
     sign = self.unified_speed.sign if self.fonts.profile == Profile.LARGE else self.compact_hud._speed_limit_widget
@@ -232,6 +240,8 @@ class OnroadView:
       return
     width, height = widget_size(state.customization, profile, MODE_WIDGET)
     x, y = position["x"] + center_shift, position["y"]
+    if self._under_notice(x, y, width, height):
+      return
     if slc_action_occludes(profile, state, (x, y, x + width, y + height)):
       return
     size = 40 if profile == Profile.LARGE else 18
@@ -485,6 +495,9 @@ class OnroadView:
     self._preview_badge(state)
 
   def _compact(self, state: OnroadState) -> None:
+    calm = getattr(self, "calm_notices", None)
+    alert, notice = calm.take(state) if calm is not None else (state.alert, None)
+    state = replace(state, alert=alert) if notice is not None else state
     frame = rl.Rectangle(0, 0, 476, 240)
     driver_camera = state.appearance.camera_view == CameraViewChoice.DRIVER or state.reverse_driver_camera
     stock_layer = getattr(self, "stock_confidence_layer", None)
@@ -553,6 +566,8 @@ class OnroadView:
          (pip_layer := self._legacy_pip_layer(state)) is not None:
         pip_layer(frame, state)
       self.alert.render(frame, state.alert, signal_direction=direction)
+      if calm is not None:
+        calm.render(state, notice)
     finally:
       clip.end_scissor_mode()
     self._preview_badge(state)
@@ -576,6 +591,8 @@ class OnroadView:
     if position is None or not position["enabled"]:
       return
     width, height = timer_size(profile)
+    if self._under_notice(position["x"], position["y"], width, height):
+      return
     if slc_action_occludes(self.fonts.profile, state, (position['x'], position['y'], position['x'] + width, position['y'] + height)):
       return
     scale = height / 112
