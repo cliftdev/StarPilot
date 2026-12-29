@@ -125,6 +125,70 @@ class TestProcessRecovery(unittest.TestCase):
     self.assertIsNot(p.proc, old)
     self.assertTrue(old.joined)
 
+  def galaxy(self):
+    from openpilot.system.manager.process_config import managed_processes
+    configured = managed_processes["galaxy"]
+    assert isinstance(configured, process.PythonProcess)
+    return process.PythonProcess(configured.name, configured.module, configured.should_run, restart_on_exit=configured.restart_on_exit,
+                                 max_restart_wait=configured.max_restart_wait, max_drive_restarts=configured.max_drive_restarts)
+
+  def run_for(self, p, seconds, lives, started=True, exitcode=1):
+    """The manager looks twice a second; each start of p lives that long, then ends. Returns the times of the starts."""
+    starts, begin, born = [], self.now, self.now
+    seen = p.proc
+    while self.now < begin + seconds:
+      self.step(p, started)
+      if p.proc is not None and p.proc is not seen:
+        seen, born = p.proc, self.now
+        starts.append(self.now - begin)
+      if p.proc is not None and self.now - born >= lives:
+        p.proc.exitcode = exitcode
+      self.now += 0.5
+    return starts
+
+  def test_dead_galaxy_page_comes_back_while_driving(self):
+    for exitcode in (1, 0, -9):  # crash, quiet end, killed for memory
+      starts = self.run_for(self.galaxy(), 300, lives=100, exitcode=exitcode)
+      self.assertEqual(len(starts), 3)
+      self.assertLessEqual(starts[1] - 100, 2)
+
+  def test_galaxy_page_that_keeps_crashing_is_started_less_and_less(self):
+    starts = self.run_for(self.galaxy(), 7200, lives=0)
+    waits = [later - earlier for earlier, later in zip(starts, starts[1:], strict=False)]
+    self.assertGreaterEqual(waits[0], 1)
+    self.assertEqual(waits, sorted(waits))
+    self.assertLessEqual(len([t for t in starts if t < 60]), 6)
+    self.assertLessEqual(waits[-1], 302)
+    self.assertGreater(starts[-1], 20 * 60)  # keeps trying for a good while
+
+  def test_galaxy_page_has_a_fixed_number_of_starts_in_one_drive(self):
+    # Every start keeps a reader's place in the message queues, also one that ran for more than the minute that resets the waits.
+    for lives in (0, 5, 59, 61, 600):
+      with self.subTest(lives=lives):
+        p = self.galaxy()
+        self.assertEqual(len(self.run_for(p, 12 * 3600, lives)), 1 + 12)
+        self.assertFalse(p.proc.is_alive())  # stays off, and the manager still reports it
+
+  def test_parked_galaxy_page_starts_afresh(self):
+    p = self.galaxy()
+    self.run_for(p, 3 * 3600, lives=0)
+    parked = self.run_for(p, 3600, lives=0, started=False)
+    self.assertLessEqual(parked[0], 2)
+    self.assertLessEqual(parked[1] - parked[0], 4)  # and the waits begin small again
+    self.assertGreater(len(self.run_for(p, 6 * 3600, lives=0, started=False)), 12)  # no limit while parked
+    self.assertEqual(len(self.run_for(p, 12 * 3600, lives=61)), 12)  # the next drive has its own count
+
+  def test_only_galaxy_has_a_limit(self):
+    from openpilot.system.manager.process_config import procs
+    self.assertEqual([p.name for p in procs if getattr(p, "max_drive_restarts", None) is not None], ["galaxy"])
+    p = self.make_process()
+    self.assertGreater(len(self.run_for(p, 3600, lives=0)), 100)
+    self.step(p)
+    waiting = p.restart_at
+    p.should_run = lambda *_: True
+    self.step(p, started=False)
+    self.assertEqual((p.restart_at, p.restart_failures > 5), (waiting, True))  # parking changes nothing for the others
+
   def test_learner_recovers_with_backoff_onroad_and_parked(self):
     from openpilot.system.manager.process_config import managed_processes
     configured = managed_processes["steerlearnerd"]

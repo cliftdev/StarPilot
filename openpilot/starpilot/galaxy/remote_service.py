@@ -1,14 +1,26 @@
 """Supervise the original Galaxy FRPC route only while a private pairing exists."""
 
+import ctypes
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 
 from openpilot.starpilot.galaxy.remote import RemotePairing
 from openpilot.starpilot.galaxy.frpc_asset import bundled_frpc_path
+
+PR_SET_PDEATHSIG = 1
+_prctl = ctypes.CDLL(None).prctl if sys.platform == 'linux' else None
+
+
+def _end_with_galaxy() -> None:
+  # A killed Galaxy can't stop its tunnel, and every restart would leave one more behind.
+  if _prctl is not None:
+    _prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
 def frpc_binary() -> str | None:
@@ -46,7 +58,7 @@ def supervise_tunnel(stop: threading.Event, pairing: RemotePairing, *, remote_po
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
           stream.write(pairing.frpc_config(slug, remote_port, auth_port))
         process = subprocess.Popen([binary, '-c', config_path], stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_end_with_galaxy)
         active_slug = slug
   finally:
     if process is not None and process.poll() is None:

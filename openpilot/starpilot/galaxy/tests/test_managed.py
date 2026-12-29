@@ -261,6 +261,48 @@ class ManagedGalaxyTest(unittest.TestCase):
             child.kill()
             child.communicate(timeout=2)
 
+  def test_killed_galaxy_leaves_no_tunnel_behind(self):
+    code = '''
+import sys, threading
+from pathlib import Path
+from openpilot.starpilot.galaxy.remote import RemotePairing
+from openpilot.starpilot.galaxy.remote_service import supervise_tunnel
+pairing = RemotePairing(Path(sys.argv[1]) / 'pairing')
+assert pairing.pair('0' * 64)
+worker = threading.Thread(target=supervise_tunnel, args=(threading.Event(), pairing))
+worker.start()
+worker.join()
+'''
+    with tempfile.TemporaryDirectory() as directory:
+      tunnel = Path(directory, 'frpc')
+      tunnel.write_text(f'#!/bin/sh\necho $$ > {directory}/pid.tmp && mv {directory}/pid.tmp {directory}/pid\nexec sleep 60\n')
+      tunnel.chmod(0o755)
+      child = subprocess.Popen([sys.executable, '-c', code, directory], env={**os.environ, 'STARPILOT_FRPC_BIN': str(tunnel)})
+      pid = None
+      try:
+        deadline = time.monotonic() + 20
+        while not Path(directory, 'pid').exists() and child.poll() is None and time.monotonic() < deadline:
+          time.sleep(0.01)
+        pid = int(Path(directory, 'pid').read_text())
+        os.kill(pid, 0)
+        child.kill()
+        child.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+          try:
+            os.kill(pid, 0)
+          except ProcessLookupError:
+            pid = None
+            break
+          time.sleep(0.01)
+        self.assertIsNone(pid, 'The tunnel outlived Galaxy')
+      finally:
+        if child.poll() is None:
+          child.kill()
+          child.wait(timeout=5)
+        if pid is not None:
+          os.kill(pid, signal.SIGKILL)
+
 
 if __name__ == '__main__':
   unittest.main()

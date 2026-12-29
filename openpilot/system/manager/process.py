@@ -1,4 +1,5 @@
 import importlib
+import math
 import os
 import signal
 import time
@@ -161,7 +162,8 @@ class NativeProcess(ManagerProcess):
 
 
 class PythonProcess(ManagerProcess):
-  def __init__(self, name, module, should_run, enabled=True, sigkill=False, restart_on_exit=False):
+  def __init__(self, name, module, should_run, enabled=True, sigkill=False, restart_on_exit=False, max_restart_wait=30,
+               max_drive_restarts=None):
     self.name = name
     self.module = module
     self.should_run = should_run
@@ -169,11 +171,17 @@ class PythonProcess(ManagerProcess):
     self.sigkill = sigkill
     self.launcher = launcher
     self.restart_on_exit = restart_on_exit
+    self.max_restart_wait = max_restart_wait
+    self.max_drive_restarts = max_drive_restarts
+    self.drive_restarts = 0
     self.restart_failures = 0
     self.restart_at = 0.0
     self.started_at = 0.0
 
-  def recover(self) -> bool:
+  def recover(self, started: bool = False) -> bool:
+    if not started and self.drive_restarts:  # parked: start afresh
+      self.drive_restarts = self.restart_failures = 0
+      self.restart_at = 0.0
     if not self.restart_on_exit or self.proc is None or self.shutting_down:
       return True
     now = time.monotonic()
@@ -181,15 +189,22 @@ class PythonProcess(ManagerProcess):
       if now - self.started_at >= 60.0:
         self.restart_failures = 0
       return True
+    if self.max_drive_restarts is not None and self.drive_restarts >= self.max_drive_restarts:
+      if self.restart_at != math.inf:
+        cloudlog.error(f"{self.name} exited with {self.proc.exitcode}; ended {self.drive_restarts + 1} times in this drive, not restarted until parked")
+        self.restart_at = math.inf
+      return False
     if self.restart_at == 0.0:
-      self.restart_failures = min(self.restart_failures + 1, 6)
-      self.restart_at = now + min(2 ** (self.restart_failures - 1), 30)
+      self.restart_failures = min(self.restart_failures + 1, 10)
+      self.restart_at = now + min(2 ** (self.restart_failures - 1), self.max_restart_wait)
       cloudlog.warning(f"{self.name} exited with {self.proc.exitcode}; restarting in {self.restart_at - now:.0f}s")
     if now < self.restart_at:
       return False
     self.proc.join()
     self.proc = None
     self.restart_at = 0.0
+    if started and self.max_drive_restarts is not None:
+      self.drive_restarts += 1
     return True
 
   def stop(self, retry=True, block=True, sig=None):
@@ -268,7 +283,7 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
       p.stop(block=False)
 
   for p in running:
-    if isinstance(p, PythonProcess) and not p.recover():
+    if isinstance(p, PythonProcess) and not p.recover(started):
       continue
     p.start()
 

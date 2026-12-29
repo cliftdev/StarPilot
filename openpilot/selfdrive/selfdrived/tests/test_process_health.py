@@ -5,6 +5,8 @@ from openpilot.cereal import log, messaging
 from openpilot.selfdrive.selfdrived.events import ET, EventName, Events
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.selfdrive.selfdrived.state import StateMachine
+from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.process_health import ANCILLARY_PROCESSES
 
 
 def process_health(processes):
@@ -25,7 +27,11 @@ def process_health(processes):
   return drive
 
 
-@pytest.mark.parametrize('name', ['starportd', 'galaxy_hotspot', 'jetlinkd', 'ui'])
+SIDE_PROCESSES = {'galaxy', 'galaxy_phone', 'companion_uplink', 'navtilesd', 'usage_stats'}
+OPTIONAL = {'starportd', 'galaxy_hotspot', 'jetlinkd', 'netwatchd', 'ui'} | SIDE_PROCESSES
+
+
+@pytest.mark.parametrize('name', sorted(OPTIONAL))
 @pytest.mark.parametrize('running,requested', [(False, False), (False, True), (True, True)])
 def test_optional_lifecycle_does_not_block_engagement(name, running, requested):
   drive = process_health([(name, running, requested)])
@@ -60,6 +66,34 @@ def test_optional_failure_does_not_soft_disable_existing_drive():
   state.state = log.SelfdriveState.OpenpilotState.enabled
   state.update(drive.events)
   assert state.state == log.SelfdriveState.OpenpilotState.enabled
+
+
+def test_every_other_process_still_switches_openpilot_off():
+  # Taking a process off the driving check needs a reason: this list only changes together with process_health.py.
+  assert ANCILLARY_PROCESSES == OPTIONAL - {'ui'}
+  assert OPTIONAL <= set(managed_processes)
+  for name in set(managed_processes) - OPTIONAL:
+    drive = process_health([(name, False, True)])
+    assert drive.update_process_health(), name
+    assert drive.events.contains(ET.SOFT_DISABLE) and drive.events.contains(ET.NO_ENTRY), name
+
+
+def test_all_side_processes_dead_at_once_keep_openpilot_on():
+  drive = process_health([(name, False, True) for name in sorted(SIDE_PROCESSES)] + [('controlsd', True, True)])
+  assert not drive.update_process_health()
+  assert not len(drive.events)
+  state = StateMachine()
+  state.state = log.SelfdriveState.OpenpilotState.enabled
+  state.update(drive.events)
+  assert state.state == log.SelfdriveState.OpenpilotState.enabled
+
+
+@pytest.mark.parametrize('critical', ['dmonitoringd', 'dmonitoringmodeld', 'soundd', 'camerad', 'controlsd', 'pandad'])
+def test_dead_galaxy_does_not_hide_a_needed_process(critical):
+  drive = process_health([('galaxy', False, True), (critical, False, True)])
+  assert drive.update_process_health()
+  assert drive.not_running_prev == {critical}
+  assert drive.events.contains(ET.SOFT_DISABLE)
 
 
 def test_missing_starport_service_does_not_block_engagement():

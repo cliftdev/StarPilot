@@ -176,7 +176,9 @@ procs = [
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
   PythonProcess("navtilesd", "openpilot.starpilot.navigation.navtilesd", always_run, enabled=platform.system() == "Linux"),
-  PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local),
+  # Each start takes about 2 s of processor time and each crash sends a report, so one that keeps crashing waits ever longer. Each start also takes
+  # one of the 64 readers' places in ten message queues for good; at 64 every reader of the queue is thrown out once. So: 12 restarts in a drive.
+  PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local, restart_on_exit=True, max_restart_wait=300, max_drive_restarts=12),
   PythonProcess(
     "galaxy_phone",
     "openpilot.starpilot.galaxy_bluetooth.bootstrap",
