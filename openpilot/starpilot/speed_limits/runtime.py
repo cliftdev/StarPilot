@@ -19,6 +19,7 @@ from openpilot.starpilot.speed_limits import speed_domain as sd
 from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, Settings
 from openpilot.starpilot.speed_limits.map_observation import MapSource, copy_frame
 from openpilot.starpilot.speed_limits.map_display_hold import MapDisplayHold
+from openpilot.starpilot.speed_limits import old_limit
 from openpilot.starpilot.speed_limits.advance import Advance
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns, vision_observation
 
@@ -147,6 +148,7 @@ class Runtime:
       self.state = comp.new_session(session_id)
     self.history_limit = self.state.acceptance.accepted
     self.ledger = arb.new_ledger(session_id)
+    self.old_limit = old_limit.OldLimit()
     self.map_source = MapSource()
     self.map_hold = MapDisplayHold()
     self.advance = Advance()
@@ -370,6 +372,11 @@ class Runtime:
         values[sel.Source.MAP] = self.map_source.step(frame, received=received,
           now_boot_ns=pair[1], transport_alive=bool(sm.alive.get('mapdOut', False)),
           drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
+        if old_limit.applies(CP, not self.settings.enabled):
+          moving = _fresh(sm, 'carState', now_ns) and _fresh(sm, 'controlsState', now_ns)
+          self.old_limit.step(values[sel.Source.MAP], no_limit=self.map_source.way_id > 0, now_ns=now_ns,
+                              speed_mps=float(sm['carState'].vEgo) if moving else math.nan,
+                              curvature=float(sm['controlsState'].curvature) if moving else math.nan)
         values[sel.Source.MAP] = self.map_hold.step(values[sel.Source.MAP], now_boot_ns=pair[1],
                                                     display_only=not self.settings.enabled)
       else:
@@ -785,6 +792,8 @@ class Runtime:
     shown = result.state.acceptance.presentation
     ego = frame.ego_pair
     ego_delta = ego.delta_mps if ego.status is sd.DomainStatus.VALID else 0.0
+    if self.old_limit.gone and current_selection.observation.candidate is None:
+      self.last_received = None
     if self.last_received is not None:
       state.lastReceivedSpeedLimit = self.last_received.speed_mps
       state.lastReceivedSource = self.last_received.source

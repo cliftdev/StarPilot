@@ -60,7 +60,7 @@ from openpilot.starpilot.ui.shell import ShellMode, ShellSnapshot
 from openpilot.starpilot.ui.software_state import DownloadLabel, SoftwareRequest, SoftwareState
 from openpilot.starpilot.ui.toggles_state import Personality, ToggleKey, TogglesState
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.speed_limits import offset_document
+from openpilot.starpilot.speed_limits import offset_document, old_limit
 
 
 SLC_SIGN_HOLD_NS = 150_000_000
@@ -684,6 +684,8 @@ class RuntimeSnapshotAdapter:
     # openpilot/starpilot/ui/old_starpilot_route_shim.py.
     observation = speed_limit_fallback(ui, observation, now_ns, cruise_kph=cruise,
                                       car=display_car if display_car_valid else None, read_message=display_message)
+    if show_slc and old_limit.applies(cp, slc.displayOnly) and retaining_limit(observation):
+      observation = replace(observation, old=True)
     experimental = bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else _flag(params, "ExperimentalMode")
     observed_experimental = bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else False
     try:

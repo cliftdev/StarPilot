@@ -36,6 +36,12 @@ SET_HEADING_ROW, SET_NUMBER_ROW = SHARED_NUMBER_ROW - (NUMBER_ROW - HEADING_ROW)
 SET_STATUS_ROW = SHARED_NUMBER_ROW + 40
 
 
+# An old number (the map has no answer now) is grey and its border almost gone: that shows at night too, when there is no
+# bright sign to compare it with. It dims slowly, so that the many gaps of a second or two are hardly visible.
+OLD_INK, OLD_BORDER_ALPHA = rl.Color(138, 144, 143, 255), 60
+DIM_S, BACK_S = 3.0, 0.5
+SKIPPED_S = 0.5  # the sign wasn't drawn for this long (an alert, another screen): an old number doesn't start bright again
+
 # A soft shade around large text keeps it readable over bright or busy camera views.
 HALO = tuple((4 * math.cos(k * math.pi / 4), 4 * math.sin(k * math.pi / 4)) for k in range(8))
 
@@ -123,6 +129,8 @@ class SpeedLimitWidget:
     self.scale = LARGE_SIGN_SCALE if profile == Profile.LARGE else 1
     self.text_scale = self.scale * Profile.COMPACT.font_scale / profile.font_scale
     self.pulse = SpeedLimitPulse()
+    self.old = 0.0  # 0 current, 1 fully dimmed
+    self._old_at = -math.inf
     self.shapes = SpeedLimitShapes(self.scale, headless_context=getattr(fonts, '_headless_context', False))
 
   def close(self):
@@ -260,7 +268,21 @@ class SpeedLimitWidget:
     else:
       text('Tap to review', 22, width / 2, row_origin + hint_row, secondary)
 
+  def _dim(self, old: bool, now: float) -> None:
+    dt, self._old_at = now - self._old_at, now
+    if not 0 <= dt <= SKIPPED_S:  # also a clock that jumped back, in a replay
+      self.old = float(old)
+    else:
+      self.old = min(1., self.old + dt / DIM_S) if old else max(0., self.old - dt / BACK_S)
+
+  def _aged(self, color: rl.Color, alpha: int = OLD_INK.a) -> rl.Color:
+    if not self.old:
+      return color
+    return rl.Color(*(round(a + (b - a) * self.old) for a, b in zip((color.r, color.g, color.b, color.a),
+                                                                    (OLD_INK.r, OLD_INK.g, OLD_INK.b, alpha), strict=True)))
+
   def _sign(self, state: OnroadState, bounds, now: float) -> None:
+    self._dim(state.speed_limit.old, now)
     shown, obs = resolve_unified_speed(state), state.speed_limit
     heading = SOURCE_LABELS.get(shown.source, 'SPEED')
     x, top = bounds[0] + 12, bounds[1] + SIGN_PADDING[self.profile][0]
@@ -273,7 +295,8 @@ class SpeedLimitWidget:
     if target is not None and state.speed_mps is not None and target != state.speed_mps:
       arrow_direction = -1 if target > state.speed_mps else 1
     white = self.pulse.color(rl.Color(244, 247, 245, 255), now)
-    secondary = self.pulse.color(rl.Color(223, 232, 227, 255), now)
+    white, border = self._aged(white), self._aged(white, OLD_BORDER_ALPHA)
+    secondary = self._aged(self.pulse.color(rl.Color(223, 232, 227, 255), now))
 
     def ink(text, role, size):
       return tuple(value / scale for value in (*self.fonts.horizontal_ink(text, role, size * text_scale),
@@ -324,7 +347,7 @@ class SpeedLimitWidget:
         top = card_top + (SHARED_NUMBER_ROW - number_center) * scale
         outline_row = outline_row if offset_text else 54.5
       draw = self.shapes.thick_outline if shown.limit_in_use else self.shapes.outline
-      draw(x + center_x * scale, top + outline_row * scale, IN_USE if shown.limit_in_use else white,
+      draw(x + center_x * scale, top + outline_row * scale, IN_USE if shown.limit_in_use else border,
            scale=scale * sign_scale, width_scale=SIGN_HEIGHT * 4 / 5 / SIGN_WIDTH)
 
     heading_size = HEADING_SIZE if not vienna else 18

@@ -66,7 +66,7 @@ class SpeedLimitShapes:
   def _outlined(self, name, x, y, color, *, scale=None, width_scale=1):
     radius = self.scale if scale is None else scale
     for dx, dy in ((-radius, 0), (radius, 0), (0, -radius), (0, radius)):
-      self._draw(name, x + dx, y + dy, rl.Color(6, 14, 10, 230), scale=scale, width_scale=width_scale)
+      self._draw(name, x + dx, y + dy, rl.Color(6, 14, 10, 230 * color.a ** 2 // 255 ** 2), scale=scale, width_scale=width_scale)
     self._draw(name, x, y, color, scale=scale, width_scale=width_scale)
 
   def outline(self, x, y, color, *, scale=None, width_scale=1):
