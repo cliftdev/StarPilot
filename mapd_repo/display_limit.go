@@ -13,7 +13,8 @@ import (
 // The limit for a sign that only shows it (--display-limit). GetCurrentWay stays silent as soon as a second road is near, because its
 // answer may drive a speed control: on a Ram 2500's drives that was 60% of the driving. A sign needs the number, not the road, so this
 //   - leaves out roads that cross the truck's heading,
-//   - answers when all the roads that are left have the same limit, or none has one.
+//   - answers when all the roads that are left have the same limit, or none has one,
+//   - stays with its last number while a road with that limit fits best, without a break.
 //
 // It is never a match: roadStatus, wayId, names, previews and curves don't know about it.
 //
@@ -23,7 +24,9 @@ import (
 const (
 	displayCrossingDeg = 45
 	displayAlongDeg    = 15
-	displayHeadingMps  = 2.2 // below 5 mph the GPS heading wanders: keep the last one
+	displayNearerM     = 3.0           // stay: the nearest road with another limit is at least this much (10 feet) farther away
+	displayStayNs      = 1_000_000_000 // stay: only while the number has fitted without a break
+	displayHeadingMps  = 2.2           // below 5 mph the GPS heading wanders: keep the last one
 	displaySameMps     = 0.1
 )
 
@@ -35,11 +38,14 @@ type DisplayLimit struct {
 type displayMatcher struct {
 	heading    float64 // degrees
 	hasHeading bool
+	limit      float64 // the last number, 0 none
+	limitAt    uint64
 }
 
 type displayRoad struct {
-	limit float64 // in the truck's direction, 0 none
-	fits  bool    // close enough for a match, and along the heading
+	limit    float64 // in the truck's direction, 0 none
+	distance float32
+	fits     bool // close enough for a match, and along the heading
 }
 
 func (s *State) clearDisplayLimit() {
@@ -83,28 +89,29 @@ func (d *displayMatcher) roads(tile *maps.Offline, location log.GpsLocationData)
 			continue
 		}
 		road := CurrentWay{Way: way, OnWay: maps.OnWayResult{IsForward: along >= 0}}
-		roads = append(roads, displayRoad{limit: road.EffectiveMaxSpeed(),
+		roads = append(roads, displayRoad{limit: road.EffectiveMaxSpeed(), distance: on.Distance,
 			fits: math.Abs(along) >= math.Cos(displayAlongDeg*ms.TO_RADIANS) &&
 				on.Distance < maps.MatchDistance(location, way.Width(), way.DistanceMultiplier())})
 	}
 	return roads
 }
 
-func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData) DisplayLimit {
+func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData, fixMono uint64) DisplayLimit {
 	if location.Speed() >= displayHeadingMps || !d.hasHeading {
 		d.heading, d.hasHeading = float64(location.BearingDeg()), true
 	}
-	limit, known := limitOf(d.roads(tile, location))
+	limit, known := d.limitOf(d.roads(tile, location), fixMono)
 	if !known || math.IsNaN(limit) || limit < 0 || limit > math.MaxFloat32 {
 		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_unknown}
 	}
 	if limit == 0 {
 		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_noLimit}
 	}
+	d.limit, d.limitAt = limit, fixMono
 	return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_limit, Mps: float32(limit)}
 }
 
-func limitOf(roads []displayRoad) (limit float64, known bool) {
+func (d *displayMatcher) limitOf(roads []displayRoad, fixMono uint64) (limit float64, known bool) {
 	if len(roads) == 0 {
 		return 0, false
 	}
@@ -116,7 +123,18 @@ func limitOf(roads []displayRoad) (limit float64, known bool) {
 	if same {
 		return roads[0].limit, fits
 	}
-	return 0, false
+	if d.limit <= 0 || fixMono < d.limitAt || fixMono-d.limitAt > displayStayNs {
+		return 0, false
+	}
+	own, other := float32(math.MaxFloat32), float32(math.MaxFloat32)
+	for _, road := range roads {
+		if !sameLimit(road.limit, d.limit) {
+			other = min(other, road.distance)
+		} else if road.fits {
+			own = min(own, road.distance)
+		}
+	}
+	return d.limit, own < math.MaxFloat32 && other-own >= displayNearerM
 }
 
 func sameLimit(a, b float64) bool { return math.Abs(a-b) < displaySameMps }

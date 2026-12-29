@@ -208,3 +208,48 @@ func TestDisplaySameLimitOnEveryRoad(t *testing.T) {
 		})
 	}
 }
+
+func TestDisplayStaysWithItsNumber(t *testing.T) {
+	own := road(1, 20, 0, 0, false)
+	beside := func(meters float64) syntheticWay { return road(2, 11, 0, meters, false) }
+	d := newTruck(t, true)
+	d.fix(0, 20, own, beside(10))
+	d.expect("never sure yet", noAnswer, 0)
+	d.fix(0, 20, own)
+	for range 600 {
+		d.fix(0, 20, own, beside(10))
+		d.expect("a minute beside another road", hasLimit, 20)
+	}
+	d.fix(0, 20, road(1, 20, 0, 0, false), beside(2))
+	d.expect("too close to tell", noAnswer, 0)
+	d.fix(0, 20, own, beside(10))
+	d.expect("clear again within a second", hasLimit, 20)
+	d.fix(0, 20, road(1, 20, 0, 10, false), beside(0))
+	d.expect("nearer to the other road", noAnswer, 0)
+	for range 11 {
+		d.fix(0, 20, road(1, 20, 0, 5, false), beside(4))
+	}
+	d.fix(0, 20, own, beside(10))
+	d.expect("a second without it", noAnswer, 0)
+	d.fix(0, 20, beside(0))
+	d.expect("the other road alone", hasLimit, 11)
+	d.fix(0, 20, own, beside(10))
+	d.expect("its number is the last one now", noAnswer, 0)
+}
+
+func TestDisplayStayNeedsTheHeadingAndTheSameSource(t *testing.T) {
+	own, beside := road(1, 20, 0, 0, false), road(2, 11, 0, 10, false)
+	d := newTruck(t, true)
+	d.fix(0, 20, own)
+	d.fix(20, 20, own, beside)
+	d.expect("turning off", noAnswer, 0)
+	d.fix(0, 20, own, beside)
+	d.expect("back", hasLimit, 20)
+	d.mono += 100_000_000
+	d.boot = d.mono + 50_000_000
+	sample := d.sample(0, 20)
+	sample.SourceChanged = true
+	tile := packedRoadTile(t, []syntheticWay{own, beside})
+	d.s.ProcessGps(sample, true, func(m.Position) (maps.Offline, error) { return tile, nil }, time.Unix(0, 0))
+	d.expect("another GPS", noAnswer, 0)
+}
