@@ -13,7 +13,7 @@ import (
 // The limit for a sign that only shows it (--display-limit). GetCurrentWay stays silent as soon as a second road is near, because its
 // answer may drive a speed control: on a Ram 2500's drives that was 60% of the driving. A sign needs the number, not the road, so this
 //   - leaves out roads that cross the truck's heading,
-//   - answers when one road is left.
+//   - answers when all the roads that are left have the same limit, or none has one.
 //
 // It is never a match: roadStatus, wayId, names, previews and curves don't know about it.
 //
@@ -24,6 +24,7 @@ const (
 	displayCrossingDeg = 45
 	displayAlongDeg    = 15
 	displayHeadingMps  = 2.2 // below 5 mph the GPS heading wanders: keep the last one
+	displaySameMps     = 0.1
 )
 
 type DisplayLimit struct {
@@ -104,8 +105,18 @@ func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData)
 }
 
 func limitOf(roads []displayRoad) (limit float64, known bool) {
-	if len(roads) != 1 {
+	if len(roads) == 0 {
 		return 0, false
 	}
-	return roads[0].limit, roads[0].fits
+	same, fits := true, false
+	for _, road := range roads {
+		same = same && sameLimit(road.limit, roads[0].limit)
+		fits = fits || road.fits
+	}
+	if same {
+		return roads[0].limit, fits
+	}
+	return 0, false
 }
+
+func sameLimit(a, b float64) bool { return math.Abs(a-b) < displaySameMps }

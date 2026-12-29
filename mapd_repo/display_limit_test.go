@@ -181,3 +181,30 @@ func TestDisplayFlag(t *testing.T) {
 		t.Fatal("an unknown argument passed")
 	}
 }
+
+func TestDisplaySameLimitOnEveryRoad(t *testing.T) {
+	own := road(1, 20, 0, 0, false)
+	for _, tc := range []struct {
+		name   string
+		ways   []syntheticWay
+		status custom.MapdOut_DisplayLimitStatus
+		mps    float32
+	}{
+		{"both sides of a divided road", []syntheticWay{own, road(2, 20, 0, 10, false)}, hasLimit, 20},
+		{"three, and one across", []syntheticWay{own, road(2, 20, 5, 4, false), road(3, 20, 30, 8, false), road(4, 11, 80, 0, false)}, hasLimit, 20},
+		{"none has one", []syntheticWay{road(1, 0, 0, 0, false), road(2, 0, 0, 10, false)}, noLimit, 0},
+		{"one has none", []syntheticWay{own, road(2, 0, 0, 10, false)}, noAnswer, 0},
+		{"5 mph apart", []syntheticWay{own, road(2, 22.2, 0, 10, false)}, noAnswer, 0},
+		{"none runs along", []syntheticWay{road(1, 20, 25, 0, false), road(2, 20, -25, 0, false)}, noAnswer, 0},
+		{"none close enough", []syntheticWay{road(1, 20, 0, 18, false), road(2, 20, 0, -18, false)}, noAnswer, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTruck(t, true)
+			event, out := d.fix(0, 20, tc.ways...)
+			d.expect(tc.name, tc.status, tc.mps)
+			if event.Valid() || out.WayId() != 0 || out.SpeedLimit() != 0 {
+				t.Fatal("the road must stay unknown")
+			}
+		})
+	}
+}
