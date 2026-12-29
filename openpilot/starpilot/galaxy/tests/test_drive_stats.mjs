@@ -28,6 +28,12 @@ assert.equal(validDriveStats({ ...aolFixture, lastDrive: { ...aolRoute, aolPerce
 assert.equal(validDriveStats({ ...aolFixture, totals: { ...aolFixture.totals, aolDrives: 2 } }), false)
 assert.equal(validDriveStats({ ...aolFixture, totals: { ...aolFixture.totals, aolDurationSeconds: 500 } }), false)
 assert.equal(validDriveStats({ ...aolFixture, lastDrive: { ...aolRoute, aolSeconds: null, aolPercent: null } }), true)
+const shareRoute = { ...route, steeringSeconds: 900, steeringPercent: 25, cruiseSeconds: 1800, cruisePercent: 50, takeovers: 2 }
+assert.equal(validDriveStats({ ...fixture, lastDrive: shareRoute }), true)
+assert.equal(validDriveStats({ ...fixture, lastDrive: { ...shareRoute, steeringSeconds: null, steeringPercent: null, takeovers: null } }), true)
+for (const wrong of [{ steeringSeconds: 3601 }, { cruisePercent: 101 }, { cruisePercent: null }, { steeringSeconds: null }, { takeovers: 1.5 }, { takeovers: -1 }]) {
+  assert.equal(validDriveStats({ ...fixture, lastDrive: { ...shareRoute, ...wrong } }), false, JSON.stringify(wrong))
+}
 assert.equal(validDriveStats({ ...fixture, isMetric: null }), false)
 assert.equal(validDriveStats({ ...fixture, week: { ...fixture.week, days: [] } }), false)
 assert.equal(validDriveStats({ ...fixture, recentDrives: [{ ...route, ignored: "no" }] }), false)

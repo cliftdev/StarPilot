@@ -14,6 +14,7 @@ import time
 
 from openpilot.starpilot.flm.local_logs import DIR_FLAGS, FILE_FLAGS, MAX_COMPRESSED_BYTES, LocalLogUnavailable
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_segment
+from openpilot.starpilot.galaxy.drive_shares import SHARE_KEYS, DriveShares
 from openpilot.starpilot.galaxy.lateral_stats import ControlSamples, aol_statistics
 from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES, MAX_SEGMENT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE, SEGMENT_NAME
 from openpilot.starpilot.models.catalog import model_entries
@@ -27,7 +28,7 @@ MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
 MAX_ROUTE_COMPRESSED_BYTES = 1024 * 1024 * 1024
-ANALYSIS_VERSION = 7
+ANALYSIS_VERSION = 8
 MAX_MODEL_METADATA_SECONDS = 4.0
 DISTRACTED_EVENT = 'driverDistracted2'
 UNRESPONSIVE_EVENT = 'driverUnresponsive3'
@@ -321,6 +322,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             'engagedSeconds': None, 'engagedPercent': None, 'aolSeconds': None, 'aolPercent': None, 'model': None,
             'distractedMoments': None, 'unresponsiveMoments': None,
             'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
+  result.update(dict.fromkeys(SHARE_KEYS))
   segment_count = len(route.get('segments', [])) if isinstance(route, dict) else 0
   deadline = time.monotonic() + min(120.0, max(60.0, segment_count * 14.0))
   def allowed() -> bool:
@@ -358,6 +360,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     first_car = last_car = first_state = last_state = None
     previous_car = previous_state = None
     control_samples = ControlSamples()
+    shares = DriveShares()
     distance = engaged = 0.0
     car_pairs = state_pairs = 0
     coverage_gap = False
@@ -405,7 +408,9 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           control_samples.append(stamp, bool(event.valid), bool(event.carControl.latActive and not event.carControl.enabled))
         if stamp <= 0 or not event.valid:
           continue
-        if kind == 'clocks':
+        if kind == 'carControl':
+          shares.add_control(stamp, event.carControl.latActive)
+        elif kind == 'clocks':
           wall = int(event.clocks.wallTimeNanos)
           if 946684800 * 1_000_000_000 <= wall <= (datetime.now(UTC).timestamp() + 86400) * 1_000_000_000:
             offset = (wall - stamp) / 1e9
@@ -437,6 +442,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             previous_car = None
             continue
           speed = max(0.0, speed)
+          shares.add_car(stamp, event.carState.cruiseState.enabled, speed)
           if previous_car is not None:
             delta = (stamp - previous_car[0]) / 1e9
             if delta > MAX_PAIR_SECONDS:
@@ -516,6 +522,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       result['engagedSeconds'] = round(min(engaged, duration), 3)
       result['engagedPercent'] = round(min(engaged, duration) / duration * 100, 1)
     result.update(aol_statistics(control_samples, first, last, max_pair_seconds=MAX_PAIR_SECONDS))
+    result.update(shares.result(first, last, max_pair_seconds=MAX_PAIR_SECONDS))
     if not end_of_route and not allow_partial:
       raise _Incomplete('End of route was not recorded')
     if not car_pairs or not state_pairs or coverage_gap or \

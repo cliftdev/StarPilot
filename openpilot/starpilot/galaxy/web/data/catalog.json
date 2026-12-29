@@ -180,6 +180,13 @@
           "availability": "local-only"
         }
       ]
+    },
+    {
+      "name": "Truck",
+      "path": "/truck",
+      "icon": "bi-truck",
+      "description": "Live gauges of the Ram 2500 HD and its last drives",
+      "availability": "local-only"
     }
   ]
 }

@@ -101,7 +101,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None,
+                replay_client=None, replay_root=None, truck=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
@@ -272,6 +272,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   model_manager_source = model_manager
   plot_source = plots
   plots_lock = threading.Lock()
+  truck_source = truck
   bluetooth_lock = threading.Lock()
   bluetooth_source = bluetooth
   uniden_source = None
@@ -498,6 +499,20 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         plot_source = Plots()
         server.plots_source = plot_source
     return plot_source.snapshot()
+
+  def truck_status():
+    nonlocal truck_source
+    with plots_lock:
+      if truck_source is None:
+        from openpilot.common.params import Params
+        from openpilot.starpilot.galaxy.truck_live import TruckLive
+        authority = context_source(Params())
+        def fingerprint():
+          vehicle, _ = authority.runtime_vehicle()
+          return str(vehicle.carFingerprint) if vehicle is not None else None
+        truck_source = TruckLive(fingerprint)
+        server.truck_source = truck_source
+    return truck_source.snapshot()
 
   def local_media():
     nonlocal recording_media_source
@@ -1565,6 +1580,17 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Live plots are unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path == '/api/truck/live':
+        if not self.require_session():
+          return
+        try:
+          result = truck_status()
+        except (OSError, ValueError, RuntimeError):
+          if self.require_session():
+            self.json(503, {'error': 'Truck values are unavailable'})
         else:
           if self.require_session():
             self.json(200, result)
@@ -3327,6 +3353,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.model_source = model_source
   if plot_source is not None:
     server.plots_source = plot_source
+  if truck_source is not None:
+    server.truck_source = truck_source
   if settings_gateway is not None:
     server.settings_source = settings_gateway
   if toyota_source is not None:

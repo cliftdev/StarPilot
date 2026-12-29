@@ -16,6 +16,7 @@ import time
 
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
 from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, recording_inventory
+from openpilot.starpilot.galaxy.drive_shares import SHARE_KEYS, valid_shares
 from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
@@ -74,6 +75,8 @@ def _valid_record(value: object) -> bool:
   if (value.get('aolSeconds') is None) != (value.get('aolPercent') is None):
     return False
   if value.get('aolSeconds') is not None and (value.get('durationSeconds') is None or value['aolSeconds'] > value['durationSeconds']):
+    return False
+  if not valid_shares(value):
     return False
   if type(value.get('sourceSignature')) is not str or len(value['sourceSignature']) > 128:
     return False
@@ -451,7 +454,7 @@ class DriveStatsOwner:
             break  # A drive starting or shutdown is not an unreadable recording.
           record = {key: result.get(key) for key in ('routeId', 'startTime', 'endTime', 'distanceMeters',
                     'durationSeconds', 'engagedSeconds', 'engagedPercent', 'aolSeconds', 'aolPercent', 'model',
-                    'distractedMoments', 'unresponsiveMoments', 'complete', 'reason', 'segmentCount')}
+                    'distractedMoments', 'unresponsiveMoments', 'complete', 'reason', 'segmentCount', *SHARE_KEYS)}
           record['partial'] = result.get('partial', False)
           record['ignored'] = bool(existing and existing.get('ignored'))
           record['analysisVersion'] = result.get('analysisVersion', ANALYSIS_VERSION)
@@ -467,8 +470,9 @@ class DriveStatsOwner:
             prior_failure = self._failures.get(route_id)
             prior_truncated = self._truncated
             record['ignored'] = bool(current and current.get('ignored'))
-            refreshing_complete = (current and current.get('complete') and current.get('sourceSignature') == signature)
-            if record['complete'] or not refreshing_complete:
+            refreshing = current is not None and current.get('sourceSignature') == signature
+            # A newer analysis of the same recording never takes away what an older one already read from it.
+            if record['complete'] or not refreshing or not current.get('complete') and (_has_stats(record) or not _has_stats(current)):
               self._records[route_id] = record
             if _has_stats(record):
               self._failures.pop(route_id, None)

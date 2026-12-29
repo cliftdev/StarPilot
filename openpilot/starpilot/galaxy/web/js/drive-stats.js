@@ -17,6 +17,14 @@ const validAol = (value, aggregate = false) => {
     (!aggregate || (number(duration) && integer(value.aolDrives) && value.aolDrives <= value.drives))
 }
 
+const validShares = (drive) => {
+  const missing = (value) => value === undefined || value === null
+  return [["steeringSeconds", "steeringPercent"], ["cruiseSeconds", "cruisePercent"]].every(([seconds, percent]) =>
+    missing(drive[seconds]) ? missing(drive[percent]) :
+      [drive[seconds], drive[percent], drive.durationSeconds].every(number) && drive[seconds] <= drive.durationSeconds && drive[percent] <= 100) &&
+    (missing(drive.takeovers) || integer(drive.takeovers))
+}
+
 const validDrive = (drive) => drive && ROUTE.test(drive.routeId) &&
   [drive.startTime, drive.endTime].every((value) => value === null || number(value)) &&
   [drive.distanceMeters, drive.durationSeconds, drive.engagedSeconds, drive.engagedPercent,
@@ -25,7 +33,7 @@ const validDrive = (drive) => drive && ROUTE.test(drive.routeId) &&
   typeof drive.complete === "boolean" && typeof drive.ignored === "boolean" &&
   (drive.partial === undefined || (typeof drive.partial === "boolean" && !(drive.partial && drive.complete))) &&
   integer(drive.segmentCount) && drive.segmentCount <= 10000 &&
-  (drive.engagedPercent === null || drive.engagedPercent <= 100) && validAol(drive)
+  (drive.engagedPercent === null || drive.engagedPercent <= 100) && validAol(drive) && validShares(drive)
 
 export function validDriveStats(value) {
   if (value?.schemaVersion !== 1 || typeof value.isMetric !== "boolean" || !value.analysis || !value.totals || !value.week ||

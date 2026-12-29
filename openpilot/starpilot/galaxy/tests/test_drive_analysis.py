@@ -302,6 +302,25 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertEqual((result['engagedSeconds'], result['engagedPercent']), (.5, 25.0))
     self.assertEqual(result['distanceMeters'], 20)
 
+  def shares(self, cruise, steering, speed=10, step=500_000_000):
+    events = []
+    for index, (on, active) in enumerate(zip(cruise, steering, strict=True)):
+      stamp = BASE + index * step
+      events += [event('carState', stamp, vEgo=speed, cruiseState={'enabled': on}), event('selfdriveState', stamp, enabled=False),
+                 event('onroadEvents', stamp, onroadEvents=[]), event('carControl', stamp, latActive=active)]
+    events.append(event('sentinel', BASE + (len(cruise) - 1) * step, type='endOfRoute'))
+    result = analyze_route(self.root, selection(write(self.root, 0, events)), permitted=lambda: True)
+    return tuple(result[key] for key in ('steeringPercent', 'cruisePercent', 'takeovers'))
+
+  def test_steering_and_cruise_shares_and_takeovers(self):
+    self.assertEqual(self.shares([True, True, False, True, False], [True, False, False, False, False]), (25.0, 75.0, 2))
+
+  def test_cruise_that_ends_at_a_standstill_is_no_takeover(self):
+    self.assertEqual(self.shares([True, True, False, False, False], [False] * 5, speed=0)[2], 0)
+
+  def test_gapped_samples_leave_the_shares_unknown(self):
+    self.assertEqual(self.shares([True, False, True], [True] * 3, step=2_000_000_000), (None, None, None))
+
   def test_gapped_control_does_not_invalidate_existing_statistics(self):
     events = [item for index in range(5) for item in self.sample(BASE + index * 500_000_000, 10, True)]
     events += [event('carControl', BASE, enabled=False, latActive=True),

@@ -243,6 +243,20 @@ class DriveStatsTest(unittest.TestCase):
       with self.subTest(fields=fields):
         self.assertFalse(drive_stats._valid_record({**record, **fields}))
 
+  def test_steering_and_cruise_shares_are_kept_checked_and_optional(self):
+    shares = {'steeringSeconds': 15.0, 'steeringPercent': 25.0, 'cruiseSeconds': 30.0, 'cruisePercent': 50.0, 'takeovers': 2}
+    owner = self.owner(analyzer=lambda root, selected, permitted: {**analyzed(root, selected, permitted), **shares})
+    owner._start()
+    drive = self.completed(owner)['lastDrive']
+    self.assertEqual({key: drive[key] for key in shares}, shares)
+    record = json.loads(self.store.read_text())['routes']['abc']
+    self.assertTrue(drive_stats._valid_record(record))
+    self.assertTrue(drive_stats._valid_record({key: value for key, value in record.items() if key not in shares}))
+    for fields in ({'steeringSeconds': 61}, {'cruisePercent': 101}, {'cruisePercent': None}, {'steeringSeconds': float('nan')},
+                   {'takeovers': -1}, {'takeovers': True}, {'takeovers': 1.5}):
+      with self.subTest(fields=fields):
+        self.assertFalse(drive_stats._valid_record({**record, **fields}))
+
   def test_complete_aggregation_week_models_and_exclusion_persist(self):
     owner = self.owner()
     owner._start()
@@ -695,6 +709,35 @@ class DriveStatsTest(unittest.TestCase):
     result = self.owner(permitted=lambda: False).snapshot()
     self.assertEqual(result['analysis']['state'], 'waitingParked')
     self.assertFalse(result['analysis']['running'])
+
+  def test_an_analysis_upgrade_that_fails_keeps_what_was_read_from_a_drive_that_ended_with_the_key(self):
+    """The comma in the truck loses its power with the key, so nearly every drive is saved without its last seconds."""
+    partial = dict(analyzed(self.root, route('abc'), lambda: True), complete=False, partial=True,
+                   reason='End of route was not recorded')
+    owner = self.owner(analyzer=lambda *_, **__: partial)
+    owner._start()
+    self.completed(owner)
+    owner._records['abc']['analysisVersion'] -= 1  # as saved by the version before
+    owner._save()
+
+    calls = mock.Mock(return_value=dict(partial, partial=False, reason='Analysis cancelled', distanceMeters=None))
+    upgraded = self.owner(analyzer=calls)
+    upgraded._start()
+    result = self.completed(upgraded)
+    self.assertEqual(calls.call_count, 1)
+    self.assertEqual((result['totals']['drives'], result['totals']['distanceMeters']), (1, partial['distanceMeters']))
+    self.assertTrue(json.loads(self.store.read_text())['routes']['abc']['partial'])
+    upgraded._next_scan = 0
+    upgraded._start()
+    self.completed(upgraded)
+    self.assertEqual(calls.call_count, 1)  # tried again later, not at every scan
+
+    calls.return_value = partial
+    upgraded._failures.clear()
+    upgraded._next_scan = 0
+    upgraded._start()
+    self.completed(upgraded)
+    self.assertEqual(json.loads(self.store.read_text())['routes']['abc']['analysisVersion'], drive_stats.ANALYSIS_VERSION)
 
   def test_byte_limit_evicts_oldest_with_partial_coverage(self):
     owner = self.owner()
