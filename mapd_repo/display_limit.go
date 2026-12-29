@@ -29,6 +29,9 @@ const (
 	displayStayNs      = 1_000_000_000 // stay: only while the number has fitted without a break
 	displayHeadingMps  = 2.2           // below 5 mph the GPS heading wanders: keep the last one
 	displaySameMps     = 0.1
+	// 125 mph. The highest limits on roads are 160 km/h and 85 mph, and "none" on an Autobahn is no number. What is above it is a typing
+	// error (OpenStreetMap has "351 mph" and "2525 mph").
+	displayMostMps = 56
 )
 
 type DisplayLimit struct {
@@ -117,7 +120,7 @@ func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData,
 		d.heading, d.hasHeading = float64(location.BearingDeg()), true
 	}
 	limit, known := d.limitOf(d.roads(tile, location), fixMono)
-	if !known || math.IsNaN(limit) || limit < 0 || limit > math.MaxFloat32 {
+	if !known || !possibleLimit(limit) {
 		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_unknown}
 	}
 	if limit == 0 {
@@ -152,5 +155,7 @@ func (d *displayMatcher) limitOf(roads []displayRoad, fixMono uint64) (limit flo
 	}
 	return d.limit, own < math.MaxFloat32 && other-own >= displayNearerM
 }
+
+func possibleLimit(mps float64) bool { return mps >= 0 && mps <= displayMostMps } // false for NaN
 
 func sameLimit(a, b float64) bool { return math.Abs(a-b) < displaySameMps }

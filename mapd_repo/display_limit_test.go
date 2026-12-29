@@ -13,6 +13,7 @@ import (
 	"pfeifer.dev/mapd/cereal/log"
 	"pfeifer.dev/mapd/maps"
 	m "pfeifer.dev/mapd/math"
+	ms "pfeifer.dev/mapd/settings"
 )
 
 const (
@@ -288,5 +289,26 @@ func TestDisplayErrorKeepsTheStrictAnswer(t *testing.T) {
 	}
 	if calls != 1 || strings.Count(logged.String(), "\n") != 1 || !strings.Contains(logged.String(), "display limit failed") {
 		t.Fatalf("%d calls, log: %s", calls, logged.String())
+	}
+}
+
+func TestDisplayLeavesOutWhatCannotBeALimit(t *testing.T) {
+	kph, mph := ms.KPH_TO_MS, ms.MPH_TO_MS
+	for _, limit := range []float64{160 * kph, 85 * mph, 200 * kph, 125 * mph} {
+		d := newTruck(t, true)
+		d.fix(0, 20, road(1, limit, 0, 0, false))
+		d.expect("the highest there are", hasLimit, float32(limit))
+	}
+	for _, limit := range []float64{126 * mph, 351 * mph, 900 * mph, 5050 * mph} {
+		plain, d := newTruck(t, false), newTruck(t, true)
+		_, strict := plain.fix(0, 20, road(1, limit, 0, 0, false))
+		_, out := d.fix(0, 20, road(1, limit, 0, 0, false))
+		d.expect("not a limit", noAnswer, 0)
+		if out.RoadStatus() != strict.RoadStatus() || out.SpeedLimit() != strict.SpeedLimit() {
+			t.Fatalf("%v: the strict answer changed", limit)
+		}
+		d.fix(0, 20, road(2, 20, 0, 0, false))
+		d.fix(0, 20, road(1, limit, 0, 0, false))
+		d.expect("after a real one", noAnswer, 0)
 	}
 }

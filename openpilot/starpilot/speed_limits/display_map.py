@@ -15,6 +15,7 @@ from openpilot.starpilot.speed_limits import old_limit
 from openpilot.starpilot.speed_limits.map_observation import repair_legacy_map_speed
 
 NOT_COMPUTED = 'notComputed'  # mapd runs without the flag, or its display matching failed
+MOST_MPS = 56.0  # 125 mph, as displayMostMps in display_limit.go: above it is a typing error on the map
 
 
 def vehicle(params, CP):
@@ -49,10 +50,10 @@ def willing_frame(road, frame: ms.MapFrame) -> tuple[ms.MapFrame, bool]:
   """The message as if the willing answer were its match, for MapTracker's checks of order and age; and whether there is one."""
   status = str(road.displayLimitStatus)
   known = {'limit': 'matchedLimit', 'noLimit': 'matchedNoLimit'}.get(status)
-  if known is None:
+  speed = float(road.displayLimit) if known == 'matchedLimit' else 0.0
+  if known is None or not speed <= MOST_MPS:
     lost = frame.status if frame.status in ms.LOSSES else 'noMatch'
     return replace(frame, event_valid=False, status=lost, speed_mps=0.0, tile_loaded=False, way_id=0), status != NOT_COMPUTED
-  speed = float(road.displayLimit) if known == 'matchedLimit' else 0.0
   # way_id 1 stands for "some road": which one isn't known, and it leaves this file nowhere.
   return replace(frame, event_valid=True, status=known, speed_mps=speed, tile_loaded=True, way_id=1, way_selection='current'), True
 
@@ -74,7 +75,7 @@ class DisplayMap:
     evidence = self.tracker.step(frame, received=received, now_boot_ns=now_boot_ns, transport_alive=transport_alive)
     if not self.willing:
       self.no_limit = strict_no_limit
-      return strict
+      return strict if strict.candidate is None or strict.candidate.speed_mps <= MOST_MPS else ms.UNKNOWN
     self.no_limit = evidence.kind == 'matched_no_limit_unqualified'
     if evidence.kind != 'matched_limit_unqualified':
       return evidence.observation

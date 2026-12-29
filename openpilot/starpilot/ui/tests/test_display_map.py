@@ -48,6 +48,19 @@ def test_mapd_loses_the_willing_answer_during_a_drive(tmp_path):
   assert truck.drive(3, 40) == (40, False) and truck.drive(9, **UNSURE) == (40, False) and truck.drive(3, **UNSURE) == (40, True)
 
 
+@pytest.mark.parametrize('mps', [160 / 3.6, 85 * MPH, 200 / 3.6])
+def test_the_highest_limits_there_are_count(tmp_path, mps):
+  assert Truck(tmp_path / 'a').drive(2, **UNSURE | {'displayLimitStatus': 'limit', 'displayLimit': mps}) == (round(mps / MPH), False)
+  assert Truck(tmp_path / 'b').drive(2, speedLimit=mps) == (round(mps / MPH), False)
+
+
+@pytest.mark.parametrize('mph', [126, 351, 900, 2525])
+def test_what_cannot_be_a_limit_is_no_answer(tmp_path, mph):
+  truck = Truck(tmp_path)
+  assert truck.drive(2, **willing(mph)) == (None, False) and truck.drive(2, mph) == (None, False), 'with and without the flag'
+  assert truck.drive(2, **willing(40)) == (40, False) and truck.drive(5, **willing(mph)) == (40, False), 'a gap like any other'
+
+
 def test_the_willing_answer_alone_decides(tmp_path):
   """Turning into a driveway mapd still matches the street: that made up all wrong numbers it gave on this truck's drives."""
   truck = Truck(tmp_path)
