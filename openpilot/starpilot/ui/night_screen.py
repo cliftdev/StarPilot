@@ -33,6 +33,12 @@ DIM_FAST_ABOVE = 40.0
 
 # These only confirm what the driver just did or show a state; everything else on the screen counts as a warning.
 INFORMATION = frozenset(("laneChange", "reverseGear", "selfdriveInitializing", "userBookmark", "userBookmarkNotPaired", "personalityChanged"))
+# Before an automatic lane change selfdrived writes "Steer Left" (0.05 s in all 15 recorded ones) and "Automatic Lane Change Pending"
+# (about a second). They need nothing from the driver, and the screen shouldn't flash before every lane change. So these wordings are
+# information too, but only while a small sign stands for them: calm_notices.py keeps this up to date, picture by picture. At full
+# size, and with any other wording, they are as bright as before.
+LANE_CHANGE_AHEAD = frozenset(("preLaneChangeLeft", "preLaneChangeRight"))
+small_wordings: frozenset[str] = frozenset()
 
 
 def daylight_level(exposure: float, floor: float) -> float:
@@ -53,7 +59,8 @@ def needs_light(alert) -> bool:
   if str(alert.alertSize) == "none":
     return False
   name = alert.alertType.split("/", 1)[0]
-  return not (name in INFORMATION and str(alert.alertStatus) == "normal" and str(alert.alertSound) == "none")
+  information = name in INFORMATION or name in LANE_CHANGE_AHEAD and alert.alertText1 in small_wordings
+  return not (information and str(alert.alertStatus) == "normal" and str(alert.alertSound) == "none")
 
 
 def asks_to_steer(alert, model, control) -> bool:

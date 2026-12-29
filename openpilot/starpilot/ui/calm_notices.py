@@ -7,9 +7,9 @@ looks as before: warnings, driver monitoring, faults, "take control", and any al
 matters: selfdrived also writes "Car Detected in Blindspot" and "Automatic Change Unavailable" into the "steer left" alert.
 
 "Steer Left" is information only while it passes: an automatic lane change starts with it for one frame of the driving model
-(0.05 s in all 11 recorded ones). When it stays, the truck waits for the driver's push and won't change lanes by itself, for
-example with cruise off. Then it is shown at full size as before. "Automatic Lane Change Pending" is one constant below; at night
-the screen is bright for it either way (night_screen.py).
+(0.05 s in all 15 recorded ones). When it stays, the truck waits for the driver's push and won't change lanes by itself, for
+example with cruise off. Then it is shown at full size as before. "Automatic Lane Change Pending" is one constant below. With a car
+beside the truck on that side both are at full size at once. At night the screen stays dark for them only while they are small.
 
 An error in here must not cost an alert or the screen: the first one switches the signs off until the display starts again.
 
@@ -27,6 +27,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.ui import night_screen
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, manual_slc_confirmation
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 from openpilot.starpilot.ui.raylib import rl
@@ -35,7 +36,7 @@ DEFAULT_ON_CAR = "RAM_HD_5TH_GEN"
 _KEY = "CalmNotices"
 
 # "Automatic Lane Change Pending / Check surroundings; steer to confirm now": the second (up to 5 s, as set) before an automatic lane
-# change. False: a small arrow with "check". True: the full-size notice, as before.
+# change. False: a small arrow with "check", and at night the screen stays dark. True: the full-size notice, bright, as before.
 PENDING_FULL_SIZE = False
 PENDING = "Automatic Lane Change Pending"
 
@@ -49,6 +50,7 @@ NOTICES = {
   ("reverseGear/permanent", "Reverse"): ("reverse", 0),
   ("selfdriveInitializing/permanent", "System Initializing"): ("starting", 0),
 }
+STEER_OR_PENDING = frozenset(("Steer Left", "Steer Right", PENDING))
 ASKS = "steer"
 ASKS_AFTER_NS = 300_000_000
 BOOKMARK = "userBookmark/permanent"
@@ -117,8 +119,10 @@ def notice_for(alert: OnroadAlert, state: OnroadState) -> Notice | None:
   if (known := NOTICES.get((alert.alert_type, alert.text1))) is None or PENDING_FULL_SIZE and alert.text1 == PENDING:
     return None
   word, direction = known
+  signals = state.border_signals
+  if alert.text1 in STEER_OR_PENDING and signals is not None and (signals.left_blindspot if direction < 0 else signals.right_blindspot):
+    return None  # selfdrived is about to say so
   if direction is None:
-    signals = state.border_signals
     direction = 0 if signals is None else int(signals.right_blinker) - int(signals.left_blinker)
   return Notice(word, direction)
 
@@ -139,12 +143,13 @@ class CalmNotices:
       return step(*args)
     except Exception:
       self._failed = True
+      night_screen.small_wordings = frozenset()
       cloudlog.exception("small notices failed, every alert at full size")
       return otherwise
 
   def take(self, state: OnroadState) -> tuple[OnroadAlert, Notice | None]:
     """The alert left to draw at full size, and the notice to draw small instead."""
-    return self._guarded(self._take, (state.alert, None), state)
+    return self._guarded(self._take_and_tell, (state.alert, None), state)
 
   def covers(self, x: float, y: float, width: float, height: float) -> bool:
     """Widgets that sit where the sign is drawn step aside for it, as they do for every alert."""
@@ -153,6 +158,13 @@ class CalmNotices:
   def render(self, state: OnroadState, notice: Notice | None) -> bool:
     """False: it could not be drawn, and the alert it stands for has to be shown."""
     return self._guarded(self._render, False, state, notice)
+
+  def _take_and_tell(self, state: OnroadState) -> tuple[OnroadAlert, Notice | None]:
+    """Also tells the night screen what is drawn small, already before it comes: the brightness of a picture is set before drawing it."""
+    alert, notice = self._take(state)
+    small = STEER_OR_PENDING if state.appearance.calm_notices and not PENDING_FULL_SIZE else frozenset()
+    night_screen.small_wordings = small if notice is not None else small - {state.alert.text1}
+    return alert, notice
 
   def _take(self, state: OnroadState) -> tuple[OnroadAlert, Notice | None]:
     self._covers = self._notice is not None and state.alert.size == AlertSize.NONE  # still fading out

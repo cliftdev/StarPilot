@@ -9,8 +9,11 @@ from openpilot.cereal import log, messaging
 from openpilot.cereal.services import SERVICE_LIST
 from opendbc.car.structs import CarParams, CarState
 from openpilot.selfdrive.selfdrived import events
-from openpilot.starpilot.ui import night_screen
+from openpilot.starpilot.ui import calm_notices, night_screen
+from openpilot.starpilot.ui.appearance_preferences import OnroadAppearance
+from openpilot.starpilot.ui.calm_notices import STEER_OR_PENDING
 from openpilot.starpilot.ui.night_screen import NightScreen, daylight_level, needs_light, target_level
+from openpilot.starpilot.ui.onroad_state import AlertSize, BorderSignals, OnroadAlert, OnroadState, SpeedLimitObservation
 
 NAMES = {value: name for name, value in log.OnroadEvent.EventName.schema.enumerants.items()}
 NIGHT = 15.0  # % exposure of the wide camera, median behind this truck's headlights with the sun 12 degrees down
@@ -116,6 +119,34 @@ def test_needs_light(alert, expected):
   assert needs_light(alert) is expected
 
 
+@pytest.fixture(autouse=True)
+def small_signs(monkeypatch):
+  """No small signs, until a test or the real calm_notices.py says so."""
+  monkeypatch.setattr(night_screen, "small_wordings", frozenset())
+
+
+@pytest.mark.parametrize("kind, text, expected", [
+  ("preLaneChangeLeft/warning", "Automatic Lane Change Pending", False),
+  ("preLaneChangeRight/warning", "Automatic Lane Change Pending", False),
+  ("preLaneChangeLeft/warning", "Steer Left", False),
+  ("preLaneChangeRight/warning", "Steer Right", False),
+  ("preLaneChangeLeft/warning", "Car Detected in Blindspot", True),
+  ("preLaneChangeLeft/warning", "Automatic Change Unavailable", True),
+  ("preLaneChangeLeft/warning", "Lane Change Pending", True),
+  ("preLaneChangeLeft/warning", "Automatic Lane Change Pending!", True),
+  ("preLaneChangeLeft/warning", "automatic lane change pending", True),
+  ("preLaneChangeLeft/warning", "Steer Left to Start Lane Change Once Safe", True),
+  ("preLaneChangeLeft/warning", "", True),
+  ("laneChangeBlocked/warning", "Automatic Lane Change Pending", True),
+  ("somethingNew/warning", "Automatic Lane Change Pending", True),
+])
+def test_only_these_exact_wordings_are_information_and_only_while_small(monkeypatch, kind, text, expected):
+  assert needs_light(message(kind, "mid", text=text)) is True  # full size
+  monkeypatch.setattr(night_screen, "small_wordings", STEER_OR_PENDING)
+  assert needs_light(message(kind, "mid", text=text)) is expected
+  assert needs_light(message(kind, "mid", status="userPrompt", text=text)) and needs_light(message(kind, "mid", sound="prompt", text=text))
+
+
 BRIGHT = round(daylight_level(NIGHT, 30.0))  # what openpilot shows without a night mode
 
 
@@ -200,6 +231,88 @@ def test_steer_left_or_right_lights_the_screen_at_once(screen, enabled, alert, m
   assert screen.run(5)[0] == 30  # nothing is steering, so nothing is asked
 
 
+CARS = {None: (False, False), "left": (True, False), "right": (False, True)}
+
+
+def pictures(screen, calm, text, seconds, beside=None, kind=None, on=True):
+  """What the driver sees, picture by picture, from the real brightness and the real small signs, in the screen's own order."""
+  kind = kind or ("laneChange/warning" if text == "Changing Lanes" else "preLaneChangeLeft/warning")
+  screen.state.sm['selfdriveState'] = message(kind, "mid", text=text) if text else message()
+  screen.state.sm['modelV2'] = lane_change("laneChangeStarting" if text == "Changing Lanes" else "preLaneChange" if text else "off", "left")
+  screen.state.sm['carState'] = car(*CARS[beside], signal="left")
+  seen = []
+  for _ in range(round(seconds * 60)):
+    brightness = screen.run(1 / 60)
+    alert = OnroadAlert(AlertSize.MID, text, alert_type=kind) if text else OnroadAlert()
+    view = OnroadState(True, True, 30.0, 112.0, SpeedLimitObservation(), appearance=OnroadAppearance(calm_notices=on), alert=alert,
+                       observed_ns=int(screen.clock.now * 1e9), border_signals=BorderSignals(True, False, *CARS[beside]))
+    seen.append((brightness, "small" if calm.take(view)[1] is not None else "full" if text else ""))
+  return seen
+
+
+AUTOMATIC = (("Steer Left", .05), ("Automatic Lane Change Pending", .95), ("Changing Lanes", 5.0), ("", 1.0))
+
+
+def test_the_screen_stays_dark_through_an_automatic_lane_change(screen):
+  calm = calm_notices.CalmNotices(Mock())
+  dark = screen.run(300)
+  pictures(screen, calm, "", .1)
+  for _ in range(3):
+    seen = [picture for text, seconds in AUTOMATIC for picture in pictures(screen, calm, text, seconds)]
+    assert {brightness for brightness, _ in seen} == {dark}
+    assert "full" not in {size for _, size in seen}
+
+
+@pytest.mark.parametrize("full_size, on", [(True, True), (False, False)])
+def test_at_full_size_the_lane_change_notices_are_as_bright_as_before(screen, monkeypatch, full_size, on):
+  monkeypatch.setattr(calm_notices, "PENDING_FULL_SIZE", full_size)
+  calm = calm_notices.CalmNotices(Mock())
+  screen.run(300)
+  pictures(screen, calm, "", .1, on=on)
+  for text, seconds in AUTOMATIC[:2]:
+    seen = pictures(screen, calm, text, seconds, on=on)
+    assert {brightness for brightness, _ in seen} == {(BRIGHT, 0)}
+  assert {size for _, size in seen} == {"full"}
+
+
+def test_a_steer_that_waits_is_bright_as_soon_as_it_is_at_full_size(screen):
+  calm = calm_notices.CalmNotices(Mock())
+  dark = screen.run(300)
+  pictures(screen, calm, "", .1)
+  seen = pictures(screen, calm, "Steer Left", 5)
+  full = [size for _, size in seen].index("full")
+  assert full <= 20 and {size for _, size in seen[full:]} == {"full"}
+  assert {brightness for brightness, _ in seen[:full]} == {dark}
+  assert {brightness for brightness, _ in seen[full + 1:]} == {(BRIGHT, 0)}  # the brightness of a picture is set before it is drawn
+
+
+@pytest.mark.parametrize("before", ["Steer Left", "Automatic Lane Change Pending"])
+def test_a_car_that_appears_in_the_last_second_is_bright_and_full_size_in_the_first_picture(screen, before):
+  calm = calm_notices.CalmNotices(Mock())
+  dark = screen.run(300)
+  pictures(screen, calm, "", .1)
+  assert set(pictures(screen, calm, before, .1)) == {(dark, "small")}
+  assert set(pictures(screen, calm, before, .1, beside="right")) == {(dark, "small")}  # the other side is no reason
+  assert set(pictures(screen, calm, before, .1, beside="left")) == {((BRIGHT, 0), "full")}  # the old words still stand
+  for kind, text in (("laneChangeBlocked/warning", "Car in Blindspot"), (None, "Car Detected in Blindspot"), (None, "Automatic Change Unavailable"),
+                     (None, "Lane Change Pending"), (None, "something new")):
+    for beside in ("left", None):
+      pictures(screen, calm, before, .05)
+      assert set(pictures(screen, calm, text, .5, beside=beside, kind=kind)) == {((BRIGHT, 0), "full")}
+  pictures(screen, calm, "Automatic Lane Change Pending", 1 / 60)
+  assert set(pictures(screen, calm, "Automatic Lane Change Pending", .5)) == {(dark, "small")}  # gone again
+
+
+def test_an_error_in_the_small_signs_brings_the_light_back(screen):
+  calm = calm_notices.CalmNotices(Mock())
+  screen.run(300)
+  pictures(screen, calm, "Automatic Lane Change Pending", .2)
+  with patch.object(calm_notices, "notice_for", side_effect=RuntimeError("broken")):
+    seen = pictures(screen, calm, "Automatic Lane Change Pending", .2)
+  assert {size for _, size in seen} == {"full"} and {brightness for brightness, _ in seen[1:]} == {(BRIGHT, 0)}
+  assert set(pictures(screen, calm, "Automatic Lane Change Pending", .2)) == {((BRIGHT, 0), "full")}
+
+
 def test_a_silent_selfdrived_lights_the_screen(screen):
   screen.run(300)
   screen.state.sm.alive['selfdriveState'] = False
@@ -270,15 +383,16 @@ def comma_four_alerts():
 def warnings():
   """Every alert that isn't plain information, with selfdrived's own wordings and what the screen shows by itself."""
   for name, alert in comma_four_alerts():
-    if name.split("/")[0] not in night_screen.INFORMATION:
+    if name.split("/")[0] not in night_screen.INFORMATION and alert.alert_text_1 not in STEER_OR_PENDING:
       yield name, {'selfdriveState': message(name, alert.alert_size, alert.alert_status, alert.audible_alert, alert.alert_text_1)}
-  for text in ("Car Detected in Blindspot", "Automatic Change Unavailable", "Lane Change Pending", "Automatic Lane Change Pending", "other words"):
+  for text in ("Car Detected in Blindspot", "Automatic Change Unavailable", "Lane Change Pending", "other words"):
     yield text, {'selfdriveState': message("preLaneChangeLeft/warning", "mid", text=text)}
   yield "steer left, only the steering on", {'selfdriveState': message(enabled=False), 'modelV2': lane_change("preLaneChange", "left")}
   yield "red edge", {'carState': car(left=True, signal="left")}
 
 
-def test_no_warning_is_darker_than_before_from_the_first_picture_on(screen):
+def test_no_warning_is_darker_than_before_from_the_first_picture_on(screen, monkeypatch):
+  monkeypatch.setattr(night_screen, "small_wordings", STEER_OR_PENDING)
   before = Before()
   for _ in range(300 * 60):
     before.update(screen.state.light_sensor)

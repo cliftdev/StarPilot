@@ -13,7 +13,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import CarParams
 from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_status_wire import Phase, alert_wording
-from openpilot.starpilot.ui import calm_notices
+from openpilot.starpilot.ui import calm_notices, night_screen
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance
 from openpilot.starpilot.ui.calm_notices import NOTICES, CalmNotices, Notice, calm_notices_on, current_choice, notice_for, read_choice, write_choice
@@ -44,6 +44,11 @@ def comma_four_events():
   with patch.object(type(events.HARDWARE), "get_device_type", return_value="mici"):
     spec.loader.exec_module(module)
   return module
+
+
+@pytest.fixture(autouse=True)
+def small_signs(monkeypatch):
+  monkeypatch.setattr(night_screen, "small_wordings", frozenset())
 
 
 def state(alert=None, **values):
@@ -275,6 +280,15 @@ def test_an_unreadable_choice_gives_full_size_alerts():
   for broken in ("read_choice", "calm_notices_on"):
     with patch.object(calm_notices, broken, side_effect=RuntimeError("broken")):
       assert current_choice(None, RAM) is False
+
+
+@pytest.mark.parametrize("text", ["Steer {}", "Automatic Lane Change Pending"])
+@pytest.mark.parametrize("side", ["Left", "Right"])
+def test_a_car_on_that_side_brings_the_full_size_at_once(text, side):
+  notice = shown(f"preLaneChange{side}/warning", text.format(side), AlertSize.MID)
+  for left, right in ((False, False), (True, False), (False, True), (True, True)):
+    current = state(notice, border_signals=BorderSignals(side == "Left", side == "Right", left, right))
+    assert (notice_for(notice, current) is None) == (left if side == "Left" else right)
 
 
 @pytest.mark.parametrize("full_size", [False, True])
