@@ -164,6 +164,12 @@ for (const [status, body] of [[401, {}], [503, { code: "setup_required" }]]) {
   delete globalThis.document
 }
 
+// The page itself marks old values and leads to the trip log: both came from different changes to the same lines.
+assert.equal(TruckPage.data().live.old, false)
+assert.equal(TruckPage.props.go.required, true)
+assert.match(TruckPage.template, /@click="go\('\/truck\/trips'\)"/)
+assert.match(readFileSync(new URL("../web/js/app.js", import.meta.url), "utf8"), /<TruckPage [^>]*:go="go"/)
+
 // The page only shows: no button, no handler, and nothing in it can send anything.
 const source = readFileSync(new URL("../web/js/truck.js", import.meta.url), "utf8")
 assert.doesNotMatch(TruckView.template, /<button|<input|@click|Unlock<|Not yet/)

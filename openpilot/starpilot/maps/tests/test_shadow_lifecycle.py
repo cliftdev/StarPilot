@@ -294,6 +294,12 @@ class TestShadowLifecycle(unittest.TestCase):
     self.assertTrue((output / 'manifest.json').is_file())
     self.assertEqual(manifest, json.loads((output / 'manifest.json').read_text()))
 
+  def test_the_installed_program_is_built_from_the_source_beside_it(self):
+    # On the comma preflight() asks the same and starts nothing if it isn't: then there is no map limit at all.
+    manifest = json.loads(shadow.PROVIDER_MANIFEST.read_text())
+    self.assertEqual(manifest['sourceDigest'], source_digest(Path(BASEDIR) / 'mapd_repo'))
+    self.assertEqual(manifest['binarySha256'], hashlib.sha256(shadow.PROVIDER_BINARY.read_bytes()).hexdigest())
+
 
 if __name__ == '__main__':
   unittest.main()
