@@ -203,7 +203,7 @@ export const TruckView = {
 export const TruckPage = {
   name: "TruckPage",
   components: { GxState, TruckView },
-  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
+  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
   data: () => ({ live: { state: "waiting", values: null, old: false }, stats: null }),
   created() {
     this.feed = new TruckFeed({ publish: live => { this.live = live }, unauthorized: this.unauthorized })
@@ -232,7 +232,7 @@ export const TruckPage = {
   },
   template: `
     <div class="gx-view">
-      <header class="gx-settings__header gx-page-header"><div><h2>Truck</h2></div></header>
+      <header class="gx-settings__header gx-page-header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
       <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" :drives-note="drivesNote" />
     </div>`,

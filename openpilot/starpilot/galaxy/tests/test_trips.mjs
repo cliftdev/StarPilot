@@ -1,0 +1,130 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { TripFeed, TripsPage, TripsView, duration, facts, headline, linePaths, missed, periodName, periodTick, scale, tripName, validTrips } from "../web/js/trips.js"
+
+const amounts = { miles: 123.4, seconds: 14520, gallons: 8.81, mpg: 14, idleSeconds: 3240, idleGallons: .52, towMiles: 19.9, towSeconds: 3840, exhaustBrakeMiles: 0,
+  exhaustBrakeSeconds: 0, steeringPercent: 16, cruisePercent: 22, takeovers: 31, coolantMaxF: 207, boostMaxPsi: 25, horsepowerMax: 351, torqueMaxLbFt: 790,
+  outsideMinF: -4, outsideMaxF: 49, unrecordedMiles: 11.7, tiresPsi: [60, 60.5, 56, 56] }
+const nothing = Object.fromEntries(Object.keys(amounts).map(key => [key, key === "unrecordedMiles" ? 0 : null]))
+const week = (start, end, changes = {}) => ({ start, end, drives: 2, ...amounts, ...changes })
+const empty = (start, end) => ({ start, end, drives: 0, ...nothing })
+const weeks = [week("2026-11-30", "2026-12-06"), week("2026-12-07", "2026-12-13", { mpg: null, tiresPsi: null }), week("2026-12-14", "2026-12-20"), empty("2026-12-21", "2026-12-27"), empty("2026-12-28", "2027-01-03")]
+const months = [empty("2026-11-01", "2026-11-30"), week("2026-12-01", "2026-12-31")]
+const drive = (id, day, changes = {}) => ({ id, day, time: "20:22", ...amounts, ...changes })
+const drives = [...Array(7)].map((_, index) => drive(`d${index}`, "2026-12-17")).concat(drive("old", "2026-12-01"))
+const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, drivesLeftOut: 0, weeks, months, drives, ...changes })
+
+// Only a complete, plausible answer reaches the page.
+assert.ok(validTrips(answer()))
+assert.ok(validTrips(answer({ drives: [], state: "reading", pending: 3 })))
+for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?" }), answer({ pending: "1" }), answer({ weeks: [] }), answer({ months: null }), answer({ drives: null }),
+  answer({ weeks: [week("Dec 14", "2026-12-20")] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { miles: "9" })] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { mpg: undefined })] }),
+  answer({ drives: [drive("a", "2026-12-17", { tiresPsi: [60, 60] })] }), answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] })]) {
+  assert.ok(!validTrips(wrong), JSON.stringify(wrong)?.slice(0, 80))
+}
+
+assert.deepEqual([0, 29, 31, 3569, 3571, 7200, 14520].map(duration), ["0 min", "0 min", "1 min", "59 min", "1 h 0 min", "2 h 0 min", "4 h 2 min"])
+assert.deepEqual(headline(week()).map(item => `${item.value} ${item.unit}`.trim()), ["123 mi", "4 h 2 min", "14.0 mpg", "8.8 gal"])
+assert.equal(headline(week("", "", { miles: 99.94 }))[0].value, "99.9")
+assert.equal(headline(week("", "", { miles: 99.96 }))[0].value, "100")
+assert.deepEqual(headline(empty()).map(item => item.value), ["0", "0 min", "—", "—"])
+assert.equal(periodName(weeks[2], "weeks").replace(/\s/g, " "), "Dec 14 – 20")
+assert.match(periodName(weeks[4], "weeks"), /Dec 28.*Jan 3/)
+assert.equal(periodName(months[1], "months"), "December 2026")
+assert.deepEqual([periodTick(weeks[2], "weeks"), periodTick(months[1], "months")], ["Dec 14", "Dec"])
+assert.deepEqual(tripName({ day: "2026-12-17", time: null }), { day: "Thu, Dec 17", time: "" })
+// Day and time come from one source, so they stay together in whatever time zone the browser is.
+for (const zone of ["UTC", "America/Boise", "Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+  process.env.TZ = zone
+  const { day, time } = tripName(drive("a", "2026-12-17"))
+  assert.deepEqual([day, time.replace(/\s/g, " ")], ["Thu, Dec 17", "8:22 PM"], zone)
+}
+
+// A fact is there or it isn't: nothing unknown, and no line about a switch that was never used.
+const fact = (id, changes = {}) => facts({ ...amounts, ...changes }).find(item => item.id === id)
+assert.deepEqual(facts(amounts).map(item => item.id), ["power", "coolant", "outside", "idle", "tow", "steering", "cruise"])
+assert.deepEqual(facts(nothing), [])
+assert.equal(fact("power").note, "790 lb-ft, 25 psi boost")
+assert.equal(fact("power", { torqueMaxLbFt: null, boostMaxPsi: null }).note, "")
+assert.deepEqual([fact("outside").value, fact("outside", { outsideMinF: 49 }).value], ["-4 to 49", "49"])
+assert.deepEqual([fact("idle").note, fact("idle", { idleGallons: .01 }).note, fact("idle", { idleGallons: null }).note], ["0.5 gal", "", ""])
+assert.deepEqual([fact("exhaust", { exhaustBrakeMiles: 20.4, exhaustBrakeSeconds: 4020 }).value, fact("exhaust", { exhaustBrakeMiles: 20.4, exhaustBrakeSeconds: 4020 }).note], ["20.4", "1 h 7 min"])
+assert.deepEqual([31, 1, 0, null].map(takeovers => fact("cruise", { takeovers }).note), ["You took over 31 times", "You took over 1 time", "You took over 0 times", ""])
+assert.equal(fact("cruise", { cruisePercent: 0 }).note, "")
+assert.deepEqual([missed({ unrecordedMiles: .9 }), missed(amounts)], ["", "11.7 more miles were driven without a recording."])
+
+// Charts: whole steps around the data, gaps stay gaps.
+assert.equal(scale([null, null], 1), null)
+assert.deepEqual(scale([14.2, null, 16.1], 1), { low: 14, high: 17, ticks: [14, 15, 16, 17] })
+assert.deepEqual(scale([60, 60], 2).ticks, [58, 60, 62])
+for (const values of [[53, 63], [8, 31], [59.5, 60.5], [0, 80]]) {
+  const { low, high, ticks } = scale(values, 2)
+  assert.ok(low <= values[0] && high >= values[1] && ticks.length <= 5 && ticks.length >= 2 && ticks.at(-1) === high, JSON.stringify([values, ticks]))
+}
+const line = linePaths([14, null, 15, 16, null], { low: 14, high: 16 })
+assert.deepEqual(line.paths, ["M10 100", "M50 50L70 0"])
+assert.deepEqual(line.points.map(point => point.index), [0, 2, 3])
+assert.deepEqual(linePaths([null], { low: 0, high: 1 }), { points: [], paths: [] })
+
+// The view without a browser: its own state, computed values and choices.
+function mount(data) {
+  const view = { data, ...TripsView.data() }
+  for (const [name, get] of Object.entries(TripsView.computed)) Object.defineProperty(view, name, { get })
+  return Object.assign(view, TripsView.methods)
+}
+const view = mount(answer())
+assert.deepEqual([view.name.replace(/\s/g, " "), view.ago, view.selected], ["Dec 14 – 20", "2 weeks ago", 2])  // the newest period with drives, not an empty one
+assert.deepEqual([view.drives.length, view.listed.length], [7, 5])
+view.all = true
+assert.equal(view.listed.length, 7)
+view.select(0)
+assert.deepEqual([view.selected, view.all, view.drives.map(item => item.id)], [0, false, ["old"]])
+view.select(-1)
+view.select(99)
+assert.equal(view.selected, 0)
+assert.deepEqual(view.bars.map(bar => Math.round(bar.height)), [100, 100, 100, 0, 0])
+assert.match(view.bars[3].name, /: 0 miles$/)
+assert.deepEqual(view.tires.map(tire => tire.value), [60, 61, 56, 56])
+view.select(1)
+assert.deepEqual(view.tires.map(tire => tire.value), ["—", "—", "—", "—"])
+view.show("months")
+assert.deepEqual([view.name, view.ago, view.ticks], ["December 2026", "This month", ["Nov", "Dec"]])
+const silent = mount(answer({ weeks: weeks.map(item => ({ ...item, mpg: null, tiresPsi: null })) }))
+assert.deepEqual([silent.hasMpg, silent.hasTires], [false, false])
+assert.equal(mount(answer({ weeks: weeks.slice(3) })).selected, 0)
+assert.deepEqual(mount(answer({ weeks: Array.from({ length: 10 }, () => weeks[0]) })).ticks.filter(Boolean).length, 4)
+
+// The feed asks for the viewer's own calendar, and a lost answer keeps the last one on the page.
+const states = [], requests = []
+let reply = answer(), unauthorized = 0
+const feed = new TripFeed({ publish: state => states.push(state), unauthorized: () => unauthorized++, later: () => 1, cancelTimer: () => {},
+  fetcher: async url => { requests.push(url); if (reply instanceof Error) throw reply; return { ok: reply.status === undefined, status: reply.status ?? 200, json: async () => reply } } })
+await feed.start()
+assert.equal(states.at(-1).status, "ready")
+assert.match(requests[0], /^\.\/api\/truck\/trips\?timezone=[A-Za-z_%0-9+-]+$/)
+reply = { ...answer(), weeks: null }
+await feed.load()
+assert.deepEqual([states.at(-1).status, states.at(-1).data], ["unavailable", null])
+const page = { ...TripsPage.data(), unauthorized: () => {} }
+TripsPage.created.call(page)
+page.source.publish({ status: "ready", data: answer(), error: "" })
+page.source.publish({ status: "unavailable", data: null, error: "gone" })
+assert.deepEqual([page.feed.data.drives.length, page.feed.error], [8, "gone"])
+reply = { status: 401 }
+await feed.load()
+assert.equal(unauthorized, 1)
+
+const note = data => TripsPage.computed.note.call({ feed: { data } })
+assert.equal(note(answer({ state: "reading", pending: 1 })), "Reading 1 drive…")
+assert.equal(note(answer({ state: "reading", pending: 3 })), "Reading 3 drives…")
+assert.match(note(answer()), /truck is off/)
+assert.equal(TripsPage.computed.empty.call({ feed: { data: answer({ weeks: weeks.slice(3), months: months.slice(0, 1) }) } }), true)
+
+// The page exists, is reachable, and stays quiet: it only reads.
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8")
+const app = read("../web/js/app.js"), source = read("../web/js/trips.js")
+assert.match(app, /route\.path === '\/truck\/trips'/)
+assert.match(read("../web/js/truck.js"), /go\('\/truck\/trips'\)/)
+assert.match(read("../web/index.html"), /css\/trips\.css/)
+assert.deepEqual(JSON.parse(read("../web/data/catalog.json")).tools.find(tool => tool.path === "/truck").children.map(child => child.path), ["/truck/trips"])
+assert.doesNotMatch(source, /Audio|vibrate|Notification|alert\(|method:|POST/)

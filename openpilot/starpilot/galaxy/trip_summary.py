@@ -1,0 +1,255 @@
+"""One recorded drive of the Ram 2500 HD in a few numbers, read from its full logs while the truck is off.
+
+Everything comes from what the truck said on its own bus. The rounded values (temperatures, boost, power, modes)
+use the Truck page's decoder, so both pages always agree. Only messages that were checked against a second source on
+recorded drives are used, see SIGNALS. A value that was never seen stays None. No position is read or kept.
+"""
+
+from collections import deque
+from collections.abc import Callable
+from pathlib import Path
+
+import zstandard
+
+from openpilot.cereal import log
+from openpilot.starpilot.flm.log_decode import (CHUNK_BYTES, EVENT_TRAVERSAL_WORDS, MAX_FULL_RLOG_BYTES, LogDecodeCancelled, LogDecodeError,
+                                                decode_full_rlog_segment)
+from openpilot.starpilot.galaxy.drive_analysis import _Incomplete, _closed_source
+from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
+from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, KM_PER_MILE, LITERS_PER_GALLON, OUTSIDE, SOURCES,
+                                                   SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS, VALUE_MAX_AGE_S, _word, decode)
+
+
+# Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
+TRIP_VERSION = 1
+FUEL_FLOW, DISTANCE = 0x2a0, 0x3ac
+FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
+# Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
+SIGNALS = {
+  (TRUCK_BUS, SPEED): ('speed, bytes 4-5', "the truck's distance counter: within 0.15 miles on each of 79 whole drives"),
+  (TRUCK_BUS, DISTANCE): ('distance, bytes 2-4, tenths of a mile, never resets, also counts miles nobody recorded', 'the speed above'),
+  (TRUCK_BUS, FUEL_FLOW): ('fuel, bytes 4-5, liters per hour in 1/128, ten times a second, zero while the truck pushes the engine. Our own decoding',
+                           "the dash's average economy (DASH_FITS) and the tank gauge (GAUGE_FELL_FASTER)"),
+  (TRUCK_BUS, ENGINE): ('engine speed and torque', 'see truck_live. The peaks end at 372 hp and 849 lb-ft, the engine is rated 370 and 850'),
+  (TRUCK_BUS, TRANSMISSION): ('tow/haul', 'see truck_live'),
+  (TRUCK_BUS, BOOST): ('boost and the exhaust brake switch, not whether it is braking', 'see truck_live'),
+  (TRUCK_BUS, TEMPERATURES): ('coolant', 'see truck_live'),
+  (TRUCK_BUS, OUTSIDE): ('outside temperature', 'see truck_live. Too warm until the truck has moved, see below'),
+  (TRUCK_BUS, TIRES): ('four pressures, bytes 3-6. Which wheel is which is unknown', 'see truck_live'),
+  (CAMERA_BUS, CRUISE): ('cruise on', "openpilot's own cruise state: the same seconds on every drive"),
+}
+# The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).
+DASH_FITS = ((301, 7.78), (93, 7.84), (75, 7.91))
+DASH_TOLERANCE = .02
+# Over almost a full tank the gauge fell this much faster than the engine's count. The gauge moves in steps and unevenly:
+# over two shorter stretches it was 14% faster and 1% slower. So the count can be low, and the page says so.
+GAUGE_FELL_FASTER = .09
+DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
+WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {(TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5}
+ADDRESSES = frozenset(address for _, address in WANTED)
+
+SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
+MAX_STEP_S = 1.0  # a longer hole in the log is a gap and never bridged
+MAX_AGE_S = 1.0  # speed, fuel, engine and modes; the slow messages come once a second
+STANDING_MPH = 0.5
+RUNNING_RPM = 400
+# The outside sensor sits in the engine's heat while the truck stands. It has settled after a mile and only at some speed.
+OUTSIDE_AFTER_MILES, OUTSIDE_FROM_MPH = 1.0, 15.0
+MPS_PER_MPH = KM_PER_MILE / 3.6
+RETAIN = frozenset(('can', 'carControl', 'carParams', 'clocks'))
+MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
+
+SUMS = ('miles', 'seconds', 'gallons', 'idleSeconds', 'idleGallons', 'towMiles', 'towSeconds', 'exhaustBrakeMiles', 'exhaustBrakeSeconds',
+        'steeringSeconds', 'cruiseSeconds', 'takeovers')
+HIGHEST = ('coolantMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt', 'outsideMaxF')
+LOWEST = ('outsideMinF',)
+SUMMARY_KEYS = (*SUMS, *HIGHEST, *LOWEST, 'coolantStartF', 'tiresPsi', 'counterStart', 'counterEnd')
+
+
+class OtherVehicle(Exception):
+  pass
+
+
+class TripSummary:
+  """Fed with events in log order; result() at the end."""
+
+  def __init__(self):
+    self.sums = dict.fromkeys(SUMS, 0.0) | {'takeovers': 0}
+    self.seen: set[str] = set()
+    self.extremes: dict[str, float] = {}
+    self.power: deque[tuple[float, float]] = deque(maxlen=10)
+    self.latest: dict = {}
+    self.steering = (0, False)
+    self.first = self.last = None
+    self.wall_offset_ns = None
+    self.vehicle = False
+    self.coolant_start = self.tires = self.counter_start = self.counter_end = None
+    self.cruise_on = False
+
+  def add(self, event):
+    kind, stamp = event.which(), int(event.logMonoTime)
+    if kind == 'can':
+      for frame in event.can:
+        if frame.address in ADDRESSES and (key := (frame.src, frame.address)) in WANTED:
+          self.latest[key] = stamp, bytes(frame.dat)  # a copy: the frame itself would keep the whole log in memory
+      if self.last is None or stamp - self.last >= SAMPLE_NS:
+        self._sample(stamp)
+    elif kind == 'carControl' and event.valid:
+      self.steering = stamp, bool(event.carControl.latActive)
+    elif kind == 'clocks':
+      # Not valid until the comma knows the time. The last one counts for the whole drive.
+      if event.valid and MIN_WALL_NS <= event.clocks.wallTimeNanos <= MAX_WALL_NS:
+        self.wall_offset_ns = int(event.clocks.wallTimeNanos) - stamp
+    elif kind == 'carParams' and event.valid:
+      if str(event.carParams.carFingerprint) != FINGERPRINT:
+        raise OtherVehicle
+      self.vehicle = True
+
+  def _frame(self, stamp, key, max_age_s=MAX_AGE_S):
+    received, data = self.latest.get(key, (None, b''))
+    return data if len(data) >= WANTED[key] and 0 <= stamp - received <= max_age_s * 1e9 else None
+
+  def _sum(self, **amounts):
+    for name, amount in amounts.items():
+      self.sums[name] += amount
+      self.seen.add(name)
+
+  def _extreme(self, name, value, pick):
+    if value is not None:
+      self.extremes[name] = pick(value, self.extremes.get(name, value))
+
+  def _sample(self, stamp):
+    frames = {key: data for key in DECODED if (data := self._frame(stamp, key, VALUE_MAX_AGE_S if key[1] == OUTSIDE else MAX_AGE_S)) is not None}
+    raw_speed, flow = self._frame(stamp, (TRUCK_BUS, SPEED)), self._frame(stamp, (TRUCK_BUS, FUEL_FLOW))
+    if self.first is None:
+      if raw_speed is None:
+        return  # The log starts a moment before the truck's messages do.
+      self.first = self.last = stamp
+    step = (stamp - self.last) / 1e9
+    self.last = stamp
+    if step > MAX_STEP_S:
+      step = 0.0
+      self.power.clear()
+      self.cruise_on = False
+    values = decode(frames)
+    speed = _word(raw_speed, 4) * .0078125 / KM_PER_MILE if raw_speed is not None else None
+    if speed is not None and speed > 130:
+      speed = None
+    hours = step / 3600
+    self._sum(seconds=step)
+    gallons = _word(flow, 4) * FUEL_FLOW_LITERS_PER_HOUR / LITERS_PER_GALLON * hours if flow is not None else None
+    if gallons is not None:
+      self._sum(gallons=gallons)
+    steering_at, steering = self.steering
+    if abs(stamp - steering_at) <= MAX_AGE_S * 1e9:  # another process writes these, so one can come a moment early
+      self._sum(steeringSeconds=step * steering)
+    if speed is not None:
+      self._sum(miles=speed * hours)
+      if values['engineRpm'] is not None:
+        idling = values['engineRpm'] >= RUNNING_RPM and speed < STANDING_MPH
+        self._sum(idleSeconds=step * idling)
+        if gallons is not None:
+          self._sum(idleGallons=gallons * idling)
+      for name, on in (('tow', values['towHaul']), ('exhaustBrake', values['exhaustBrake'])):
+        if on is not None:
+          self._sum(**{f'{name}Miles': speed * hours * on, f'{name}Seconds': step * on})
+      if self.sums['miles'] >= OUTSIDE_AFTER_MILES and speed >= OUTSIDE_FROM_MPH:
+        self._extreme('outsideMinF', values['outsideF'], min)
+        self._extreme('outsideMaxF', values['outsideF'], max)
+    if values['cruise'] is not None:
+      active = values['cruise'] == 'active'
+      # The same rule as on the Truck page: cruise that ends in a standstill is not somebody taking over.
+      ended = self.cruise_on and not active and speed is not None and speed * MPS_PER_MPH > MIN_TAKEOVER_SPEED_MPS
+      self._sum(cruiseSeconds=step * active, takeovers=int(ended))
+      self.cruise_on = active
+
+    self._extreme('coolantMaxF', values['coolantF'], max)
+    self._extreme('boostMaxPsi', values['boostPsi'], max)
+    if self.coolant_start is None:
+      self.coolant_start = values['coolantF']
+    if values['horsepower'] is not None:
+      # Averaged over a second: a gear change makes the torque jump for a few hundredths of one.
+      self.power.append((values['horsepower'], values['torqueLbFt']))
+      if len(self.power) == self.power.maxlen:
+        for name, column in (('horsepowerMax', 0), ('torqueMaxLbFt', 1)):
+          self._extreme(name, max(0, round(sum(pair[column] for pair in self.power) / len(self.power))), max)
+    if (tires := self._frame(stamp, (TRUCK_BUS, TIRES), VALUE_MAX_AGE_S)) is not None and all(5 <= pressure <= 120 for pressure in tires[3:7]):
+      # The lowest per tire: a sensor that has not reported yet still shows the warm value from before. The truck's own order is kept.
+      self.tires = [min(pair) for pair in zip(tires[3:7], self.tires or tires[3:7], strict=True)]
+    if (counter := self._frame(stamp, (TRUCK_BUS, DISTANCE), VALUE_MAX_AGE_S)) is not None:
+      self.counter_end = counter[2] << 16 | counter[3] << 8 | counter[4]
+      self.counter_start = self.counter_end if self.counter_start is None else self.counter_start
+
+  def result(self) -> dict:
+    digits = {'miles': 3, 'gallons': 4, 'idleGallons': 4, 'towMiles': 3, 'exhaustBrakeMiles': 3, 'takeovers': None}
+    summary = {name: round(self.sums[name], digits.get(name, 1)) if name in self.seen else None for name in SUMS}
+    summary |= {name: self.extremes.get(name) for name in (*HIGHEST, *LOWEST)}
+    start = (self.first + self.wall_offset_ns) / 1e9 if self.first is not None and self.wall_offset_ns is not None else None
+    return summary | {'startTime': start and round(start, 1), 'coolantStartF': self.coolant_start, 'tiresPsi': self.tires,
+                      'counterStart': self.counter_start, 'counterEnd': self.counter_end}
+
+
+def _until_the_key_went_off(compressed: bytes, codec: str, permitted: Callable[[], bool]) -> list:
+  """The comma loses its power with the key, so the last log of nearly every drive is cut off, sometimes the last two.
+
+  What was written before that is intact. Without it every drive would lose its end: 1% of the miles and more of the fuel.
+  """
+  data, events = bytearray(), []
+  try:
+    with zstandard.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES).stream_reader(compressed) as reader:
+      while codec == 'zst' and len(data) < MAX_FULL_RLOG_BYTES and permitted() and (chunk := reader.read(CHUNK_BYTES)):
+        data += chunk
+  except zstandard.ZstdError:
+    pass
+  try:
+    for index, event in enumerate(log.Event.read_multiple_bytes(bytes(data), traversal_limit_in_words=EVENT_TRAVERSAL_WORDS)):
+      if index % 512 == 0 and not permitted():
+        break
+      if event.which() in RETAIN:
+        events.append(event)
+  except Exception:
+    pass  # the message that was being written
+  if not permitted():
+    raise LogDecodeCancelled('Trip reading cancelled')
+  return events
+
+
+def read_trip(root: Path, route: dict, *, permitted: Callable[[], bool]) -> dict | None:
+  """Summary of every full log that can be read, None if the drive holds nothing for this page. Raises if permission ends.
+
+  The first minutes of a drive can be missing. What is there still counts; the distance counter tells how much is not.
+  """
+  trip, read = TripSummary(), 0
+  try:
+    for segment in route['segments']:
+      if not permitted():
+        raise LogDecodeCancelled('Trip reading cancelled')
+      if segment['files'].get('rlog') is not True:
+        continue
+      try:
+        with _closed_source(root, segment['segmentName'], segment['files'], permitted, prefer_rlog=True) as (compressed, codec, _, _):
+          pass
+      except _Incomplete:
+        if not permitted():
+          raise LogDecodeCancelled('Trip reading cancelled') from None
+        continue
+      try:
+        events = decode_full_rlog_segment(compressed, codec, cancelled=lambda: not permitted(), retain=RETAIN)
+      except LogDecodeCancelled:
+        raise
+      except LogDecodeError:
+        if not (events := _until_the_key_went_off(compressed, codec, permitted)):
+          continue
+      for index, event in enumerate(events):
+        if index % 512 == 0 and not permitted():
+          raise LogDecodeCancelled('Trip reading cancelled')
+        trip.add(event)
+      read += 1
+      compressed = events = event = None  # or two logs would be in memory at once
+      if not trip.vehicle:
+        return None  # The car's name is in every segment. Without it nothing here can be trusted.
+  except OtherVehicle:
+    return None
+  if trip.first is None:
+    return None
+  return trip.result() | {'segmentsRead': read}

@@ -186,7 +186,16 @@
       "path": "/truck",
       "icon": "bi-truck",
       "description": "Live gauges of the Ram 2500 HD and its last drives",
-      "availability": "local-only"
+      "availability": "local-only",
+      "children": [
+        {
+          "name": "Trip log",
+          "path": "/truck/trips",
+          "icon": "bi-journal-text",
+          "description": "Miles, fuel and cold tire pressure by week and month, and every drive",
+          "availability": "local-only"
+        }
+      ]
     }
   ]
 }

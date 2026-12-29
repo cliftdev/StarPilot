@@ -101,7 +101,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None, truck=None,
+                replay_client=None, replay_root=None, truck=None, trips=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
@@ -273,6 +273,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   plot_source = plots
   plots_lock = threading.Lock()
   truck_source = truck
+  trips_source = trips
+  trips_lock = threading.Lock()
   bluetooth_lock = threading.Lock()
   bluetooth_source = bluetooth
   uniden_source = None
@@ -500,19 +502,32 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         server.plots_source = plot_source
     return plot_source.snapshot()
 
+  def truck_fingerprint():
+    from openpilot.common.params import Params
+    authority = context_source(Params())
+    def fingerprint():
+      vehicle, _ = authority.runtime_vehicle()
+      return str(vehicle.carFingerprint) if vehicle is not None else None
+    return fingerprint
+
   def truck_status():
     nonlocal truck_source
     with plots_lock:
       if truck_source is None:
-        from openpilot.common.params import Params
         from openpilot.starpilot.galaxy.truck_live import TruckLive
-        authority = context_source(Params())
-        def fingerprint():
-          vehicle, _ = authority.runtime_vehicle()
-          return str(vehicle.carFingerprint) if vehicle is not None else None
-        truck_source = TruckLive(fingerprint)
+        truck_source = TruckLive(truck_fingerprint())
         server.truck_source = truck_source
     return truck_source.snapshot()
+
+  def trips_owner():
+    nonlocal trips_source
+    with trips_lock:
+      if trips_source is None:
+        from openpilot.starpilot.galaxy.trip_log import TripLog
+        # The same rule as for the drive statistics: the truck is off, or the comma was put offroad by hand.
+        trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root)
+      server.trips_source = trips_source
+      return trips_source
 
   def local_media():
     nonlocal recording_media_source
@@ -1591,6 +1606,23 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path == '/api/truck/trips':
+        if not self.require_session():
+          return
+        try:
+          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=1)
+          if query and set(query) != {'timezone'}:
+            raise ValueError('Invalid timezone query')
+          result = trips_owner().snapshot(**{key: values[0] for key, values in query.items()})
+        except ValueError:
+          if self.require_session():
+            self.json(400, {'error': 'Invalid timezone'})
+        except (OSError, RuntimeError):
+          if self.require_session():
+            self.json(503, {'error': 'The trip log is unavailable'})
         else:
           if self.require_session():
             self.json(200, result)
@@ -3355,6 +3387,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.plots_source = plot_source
   if truck_source is not None:
     server.truck_source = truck_source
+  if trips_source is not None:
+    server.trips_source = trips_source
   if settings_gateway is not None:
     server.settings_source = settings_gateway
   if toyota_source is not None:
@@ -3375,7 +3409,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       from openpilot.starpilot.galaxy.starport_setup import remove_legacy_google_files
       remove_legacy_google_files()
   server.maintain_starport = maintain_starport
-  server.start_drive_history = lambda: statistics_owner().start()
+  def start_drive_history():
+    statistics_owner().start()
+    trips_owner().start()
+  server.start_drive_history = start_drive_history
   return server
 
 
