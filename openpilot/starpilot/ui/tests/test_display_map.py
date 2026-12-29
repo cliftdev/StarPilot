@@ -77,6 +77,17 @@ def test_an_old_or_repeated_message_is_no_answer():
   assert step(source, road, copied, boot + 2 * S, alive=False).candidate is None
 
 
+@pytest.mark.parametrize('broken', ['display_map', 'old_limit'])
+def test_an_error_in_the_sign_never_stops_the_planner(tmp_path, broken):
+  truck = Truck(tmp_path)
+  assert truck.drive(2, **willing(40)) == (40, False)
+  getattr(truck.runtime, broken).step = lambda *_, **__: 1 / 0
+  assert truck.drive(1, 35, displayLimitStatus='limit', displayLimit=70 * MPH) == (35, False), 'the strict answer goes on'
+  assert truck.runtime.sign_failed and truck.drive(9)[0] == 35 and truck.drive(3) == (None, False), 'and leaves no old number'
+  truck.runtime.reset()
+  assert truck.drive(1, 45) == (45, False) and truck.runtime.sign_failed and truck.drive(12) == (None, False)
+
+
 # Nothing but this truck's sign may see it. The same drive, with and without the willing answer in the messages.
 def outputs(folder, car, saved, extra):
   truck = Truck(folder, car, HIS | saved)

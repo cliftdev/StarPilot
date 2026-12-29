@@ -160,7 +160,7 @@ def test_other_cars_keep_the_number_as_it_was(tmp_path):
 
 class Widget(sw.SpeedLimitWidget):
   def __init__(self):
-    self.old, self._old_at = 0., float('-inf')
+    self.old, self._old_at, self._old_failed = 0., float('-inf'), False
 
 
 def look(old, *, widget=None, start=0., seconds=0.):
@@ -178,6 +178,16 @@ def test_dims_slowly_comes_back_quickly_and_never_blinks():
   grey = widget._aged(sw.INK)
   assert (grey.r, grey.g, grey.b) == (sw.OLD_INK.r, sw.OLD_INK.g, sw.OLD_INK.b) and widget._aged(sw.INK, sw.OLD_BORDER_ALPHA).a == sw.OLD_BORDER_ALPHA
   assert look(False, widget=widget, start=4.2, seconds=.5).old == 0.
+
+
+@pytest.mark.parametrize('broken', ['_dim', '_aged'])
+def test_an_error_in_the_dimming_leaves_the_sign_as_it_was(broken):
+  widget, small = Widget(), sw.rl.Color(223, 232, 227, 255)
+  assert widget._look(False, 1., sw.INK, small) == (sw.INK, sw.INK, small)
+  assert widget._look(True, 9., sw.INK, small)[1].a == sw.OLD_BORDER_ALPHA
+  setattr(widget, broken, lambda *_: 1 / 0)
+  for now in (9.1, 9.2):
+    assert widget._look(True, now, sw.INK, small) == (sw.INK, sw.INK, small) and widget._old_failed
 
 
 def test_an_alert_over_the_sign_does_not_make_an_old_number_bright():

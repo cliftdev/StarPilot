@@ -129,6 +129,21 @@ def test_messages(changed, shown):
 
 @pytest.mark.parametrize('car, setting, lines, bars', [(fc.CAR, True, 1, 0), (fc.CAR, False, 0, 0), ('RAM_1500_5TH_GEN', True, 0, 1)])
 def test_the_ram_gets_the_line_and_other_cars_keep_the_bars(car, setting, lines, bars):
+  renderer, drawn = render(car, setting)
+  assert (drawn, renderer._draw_lead_indicator.call_count, renderer._followed_failed) == (3 * lines, 3 * bars, False)
+
+
+@pytest.mark.parametrize('broken, tried', [('update', 0), ('draw', 1)])
+def test_an_error_in_the_line_leaves_the_road_and_the_screen(broken, tried):
+  with patch.object(native.followed_car, broken, side_effect=ZeroDivisionError) as failed:
+    renderer, drawn = render(fc.CAR, True, draw=failed if broken == 'draw' else None)
+  assert failed.call_count == 1 and drawn == tried, 'tried once, then left out'
+  assert renderer._followed_failed and renderer._draw_path.call_count == renderer._draw_lane_lines.call_count == 3
+  assert renderer._draw_lead_indicator.call_count == 0
+
+
+def render(car, setting, draw=None):
+  """Three pictures. Returns the renderer and how often the line was drawn."""
   renderer = native.ModelRenderer()
   renderer._path = native.ModelPoints(raw_points=FLAT.astype(np.float32))
   renderer._transform_dirty = False
@@ -143,8 +158,8 @@ def test_the_ram_gets_the_line_and_other_cars_keep_the_bars(car, setting, lines,
   sm.recv_frame = dict.fromkeys(sm, 2)
   ui = NS(sm=sm, started_frame=1, status=native.UIStatus.ENGAGED, CP=NS(carFingerprint=car, openpilotLongitudinalControl=True))
   with patch.object(native, 'ui_state', ui), patch.object(native.gui_app, '_target_fps', 60, create=True), \
-       patch.object(native.followed_car, 'draw') as draw, \
+       patch.object(native.followed_car, 'draw', draw or Mock()) as drawn, \
        patch.object(native.ModelRenderer, 'render', autospec=True, side_effect=lambda self, rect: self._render(rect)):
     for _ in range(3):
       renderer.render_with_lead(rl.Rectangle(0, 0, 476, 240), setting)
-  assert (draw.call_count, renderer._draw_lead_indicator.call_count) == (3 * lines, 3 * bars)
+  return renderer, drawn.call_count

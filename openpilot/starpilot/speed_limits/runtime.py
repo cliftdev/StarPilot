@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX
 from openpilot.starpilot.aol.runtime import current_axis
 from openpilot.starpilot.controllers.wheel_actions import LIFETIME_NS as WHEEL_ACTION_MAX_AGE_NS
@@ -135,6 +136,7 @@ class Runtime:
     # previous session's command may still be in flight.
     self.set_speed_rule = False
     self.set_speed_after_ns = 0
+    self.sign_failed = False  # until the planner starts again
     self._start_session(session_id or uuid.uuid4().hex, previous_limit)
 
   def reset(self) -> None:
@@ -376,15 +378,7 @@ class Runtime:
           drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
         if old_limit.applies(CP, not self.settings.enabled):
           # Ram HD, display only: the sign takes mapd's willing answer; everything else above keeps the strict one.
-          values[sel.Source.MAP] = self.display_map.step(values[sel.Source.MAP], sm['mapdOut'] if received else None, frame,
-            strict_no_limit=self.map_source.way_id > 0, received=received, now_boot_ns=pair[1],
-            transport_alive=bool(sm.alive.get('mapdOut', False)), drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
-          if self.display_map.willing and self.display_map.no_limit:
-            self.map_hold.reset()  # another road: the last number must not go on as a current one
-          moving = _fresh(sm, 'carState', now_ns) and _fresh(sm, 'controlsState', now_ns)
-          self.old_limit.step(values[sel.Source.MAP], no_limit=self.display_map.no_limit, now_ns=now_ns,
-                              speed_mps=float(sm['carState'].vEgo) if moving else math.nan,
-                              curvature=float(sm['controlsState'].curvature) if moving else math.nan)
+          values[sel.Source.MAP] = self._sign_answer(values[sel.Source.MAP], sm, CP, frame, received=received, now_ns=now_ns, now_boot_ns=pair[1])
         values[sel.Source.MAP] = self.map_hold.step(values[sel.Source.MAP], now_boot_ns=pair[1],
                                                     display_only=not self.settings.enabled)
       else:
@@ -394,6 +388,27 @@ class Runtime:
         values[sel.Source.MAP] = acc.Observation(acc.ObservationKind.STALE)
     # Vision still requires its independent source-specific qualification.
     return values
+
+  def _sign_answer(self, strict: acc.Observation, sm, CP, frame, *, received: bool, now_ns: int, now_boot_ns: int) -> acc.Observation:
+    """The number on the sign must not be able to stop the planner: after an error here the strict answer goes on, without old numbers."""
+    if self.sign_failed:
+      self.old_limit.gone = True
+      return strict
+    try:
+      answer = self.display_map.step(strict, sm['mapdOut'] if received else None, frame, strict_no_limit=self.map_source.way_id > 0,
+        received=received, now_boot_ns=now_boot_ns, transport_alive=bool(sm.alive.get('mapdOut', False)),
+        drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
+      if self.display_map.willing and self.display_map.no_limit:
+        self.map_hold.reset()  # another road: the last number must not go on as a current one
+      moving = _fresh(sm, 'carState', now_ns) and _fresh(sm, 'controlsState', now_ns)
+      self.old_limit.step(answer, no_limit=self.display_map.no_limit, now_ns=now_ns,
+                          speed_mps=float(sm['carState'].vEgo) if moving else math.nan,
+                          curvature=float(sm['controlsState'].curvature) if moving else math.nan)
+      return answer
+    except Exception:
+      self.sign_failed = self.old_limit.gone = True
+      cloudlog.exception("speed limit sign: the willing map answer failed, going on with the strict one")
+      return strict
 
   def _offer_policy(self, observations: dict[sel.Source, acc.Observation]) -> sel.SelectionPolicy:
     """The source with the newest number holds the offer; a source going quiet hands nothing over."""

@@ -4,6 +4,7 @@ import math
 import time
 from typing import cast
 
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.starpilot.ui.large_speed_geometry import LARGE_SIGN_SCALE, SIGN_WIDTH, SIGN_HEIGHT, CONFIRMATION_SCALE, PROMPT_SCALE
@@ -131,6 +132,7 @@ class SpeedLimitWidget:
     self.pulse = SpeedLimitPulse()
     self.old = 0.0  # 0 current, 1 fully dimmed
     self._old_at = -math.inf
+    self._old_failed = False
     self.shapes = SpeedLimitShapes(self.scale, headless_context=getattr(fonts, '_headless_context', False))
 
   def close(self):
@@ -281,8 +283,18 @@ class SpeedLimitWidget:
     return rl.Color(*(round(a + (b - a) * self.old) for a, b in zip((color.r, color.g, color.b, color.a),
                                                                     (OLD_INK.r, OLD_INK.g, OLD_INK.b, alpha), strict=True)))
 
+  def _look(self, old: bool, now: float, white: rl.Color, secondary: rl.Color) -> tuple[rl.Color, rl.Color, rl.Color]:
+    """Number, border and small print. An error in the dimming must not stop the screen: the sign goes on without it."""
+    if not self._old_failed:
+      try:
+        self._dim(old, now)
+        return self._aged(white), self._aged(white, OLD_BORDER_ALPHA), self._aged(secondary)
+      except Exception:
+        self._old_failed = True
+        cloudlog.exception("speed limit sign: dimming failed, going on without it")
+    return white, white, secondary
+
   def _sign(self, state: OnroadState, bounds, now: float) -> None:
-    self._dim(state.speed_limit.old, now)
     shown, obs = resolve_unified_speed(state), state.speed_limit
     heading = SOURCE_LABELS.get(shown.source, 'SPEED')
     x, top = bounds[0] + 12, bounds[1] + SIGN_PADDING[self.profile][0]
@@ -294,9 +306,8 @@ class SpeedLimitWidget:
     arrow_direction = 0
     if target is not None and state.speed_mps is not None and target != state.speed_mps:
       arrow_direction = -1 if target > state.speed_mps else 1
-    white = self.pulse.color(rl.Color(244, 247, 245, 255), now)
-    white, border = self._aged(white), self._aged(white, OLD_BORDER_ALPHA)
-    secondary = self._aged(self.pulse.color(rl.Color(223, 232, 227, 255), now))
+    white, border, secondary = self._look(state.speed_limit.old, now, self.pulse.color(rl.Color(244, 247, 245, 255), now),
+                                          self.pulse.color(rl.Color(223, 232, 227, 255), now))
 
     def ink(text, role, size):
       return tuple(value / scale for value in (*self.fonts.horizontal_ink(text, role, size * text_scale),

@@ -5,6 +5,7 @@ from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from types import SimpleNamespace
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.ui import followed_car
 from openpilot.starpilot.ui.appearance_preferences import format_lead_info
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
@@ -76,6 +77,7 @@ class ModelRenderer(ModelGeometry, Widget):
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
     self._leads_need_reset = False
     self._followed = followed_car.FollowedCar()
+    self._followed_failed = False
     self._lead_indicator_enabled = False
     self._lead_info_mode = 0
     self._lead_info_metric = None
@@ -185,7 +187,7 @@ class ModelRenderer(ModelGeometry, Widget):
     lead_ready = render_lead_indicator and bool(self._path.raw_points.size)
     follow_line = lead_ready and followed_car.applies(getattr(ui_state, 'CP', None))
     if follow_line:
-      followed_car.update(self._followed, sm, ui_state.CP, 1 / gui_app.target_fps)
+      follow_line = self._follow_step(followed_car.update, self._followed, sm, ui_state.CP, 1 / gui_app.target_fps)
       lead_ready = False
     if lead_ready:
       self._update_leads(sm)
@@ -200,13 +202,24 @@ class ModelRenderer(ModelGeometry, Widget):
       self._draw_path(sm)
 
     if follow_line and getattr(self, '_paint', True):
-      self._draw_followed_car(rect, sm)
+      self._follow_step(self._draw_followed_car, rect, sm)
     if lead_ready and getattr(self, '_paint', True):
       self._draw_lead_indicator()
       if self._lead_vehicles[0].bar.size and self._lead_vehicles[0].info is not None:
         text = self._format_lead_info(self._lead_vehicles[0].info, self._lead_info_mode, self._lead_info_metric)
         if text:
           self._draw_lead_info(rect, text)
+
+  def _follow_step(self, step, *args) -> bool:
+    """The line is an extra: an error in it must not stop the screen and its warnings."""
+    if not self._followed_failed:
+      try:
+        step(*args)
+        return True
+      except Exception:
+        self._followed_failed = True  # until the screen starts again
+        cloudlog.exception("the line under the followed car failed, going on without it")
+    return False
 
   def _draw_followed_car(self, rect: rl.Rectangle, sm) -> None:
     line = self._followed.line(self._car_space_transform, self._path.raw_points, self._path_offset_z)

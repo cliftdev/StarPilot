@@ -77,7 +77,7 @@ class TripStore:
 
 
 def _number(value, minimum=-1e9):
-  return value if type(value) in (int, float) and math.isfinite(value) and minimum <= value <= 1e10 else None
+  return value if type(value) in (int, float) and minimum <= value <= 1e10 else None  # not for NaN, and no error for a damaged huge number
 
 
 def parse_record(line: bytes) -> dict | None:

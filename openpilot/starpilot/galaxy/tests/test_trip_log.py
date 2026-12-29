@@ -540,6 +540,11 @@ class LogTest(unittest.TestCase):
     (self.folder / 'trip-log.jsonl').mkdir()
     self.assertEqual(self.log().snapshot()['drives'], [])
 
+  def test_a_damaged_line_with_a_huge_number_costs_only_that_value(self):
+    path = self.folder / 'trip-log.jsonl'
+    path.write_bytes(json.dumps(trip(name(1), startTime=WALL)).replace('"takeovers": ', '"takeovers": 1' + '0' * 400).encode() + b'\n')
+    self.assertIsNone(TripStore(path).records[name(1)]['takeovers'])
+
   def test_a_new_drive_shows_at_once_and_a_bad_timezone_is_refused(self):
     log = self.log()
     self.assertEqual(log.snapshot('America/Boise')['drives'], [])
@@ -553,6 +558,18 @@ class LogTest(unittest.TestCase):
 
 
 class HTTPTest(unittest.TestCase):
+  def test_galaxy_starts_without_a_trip_log_that_fails(self):
+    with tempfile.TemporaryDirectory() as folder:
+      started = []
+      statistics = types.SimpleNamespace(start=lambda: started.append('statistics'))
+      trips = types.SimpleNamespace(start=mock.Mock(side_effect=ZeroDivisionError))
+      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=trips, drive_stats=statistics)
+      try:
+        server.start_drive_history()
+      finally:
+        server.server_close()
+      self.assertEqual((started, trips.start.call_count), (['statistics'], 1))
+
   def test_signed_in_phones_get_the_log_and_nobody_else(self):
     with tempfile.TemporaryDirectory() as folder:
       history = types.SimpleNamespace(root=Path(folder), snapshot=lambda: {'routes': []})

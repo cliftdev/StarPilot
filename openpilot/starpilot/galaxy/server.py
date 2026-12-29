@@ -3411,7 +3411,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   server.maintain_starport = maintain_starport
   def start_drive_history():
     statistics_owner().start()
-    trips_owner().start()
+    try:
+      trips_owner().start()
+    except Exception:
+      cloudlog.exception("the trip log can't start, Galaxy goes on without it")
   server.start_drive_history = start_drive_history
   return server
 
