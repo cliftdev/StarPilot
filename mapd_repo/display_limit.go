@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"math"
 
 	"pfeifer.dev/mapd/cereal/custom"
@@ -54,6 +55,21 @@ func (s *State) clearDisplayLimit() {
 	if s.ForDisplay {
 		s.Display.Status = custom.MapdOut_DisplayLimitStatus_unknown
 	}
+}
+
+var displayMatch = (*displayMatcher).match // replaced in a test
+
+// matchDisplay must not be able to stop the program: the strict answer comes after it, in the same message, and on a car that isn't let
+// off a dead map program switches openpilot off. After an error there is no willing answer until the next start.
+func (s *State) matchDisplay(location log.GpsLocationData, fixMono uint64) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			s.ForDisplay = false
+			s.clearDisplayLimit()
+			slog.Error("display limit failed, going on without it", "error", failure)
+		}
+	}()
+	s.Display = displayMatch(&s.displayMatcher, &s.Data, location, fixMono)
 }
 
 // roads are the ones GetCurrentWay would call plausible, except those that cross the heading.

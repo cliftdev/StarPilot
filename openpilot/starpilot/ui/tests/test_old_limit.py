@@ -107,7 +107,7 @@ class Truck:
     if limit is None and not road:
       road = {'roadStatus': 'unknown', 'speedLimit': 0., 'wayId': 0, 'waySelectionType': 'fail'}  # two roads fit the position
     elif limit is not None:
-      road = {'speedLimit': limit * MPH}
+      road = {'speedLimit': limit * MPH} | road
     for _ in range(max(1, round(seconds * 20))):
       self.t += S // 20
       boot = self.t + BOOT_OFFSET_NS

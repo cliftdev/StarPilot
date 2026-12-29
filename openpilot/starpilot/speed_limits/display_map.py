@@ -14,7 +14,7 @@ from openpilot.starpilot.speed_limits import map_source as ms
 from openpilot.starpilot.speed_limits import old_limit
 from openpilot.starpilot.speed_limits.map_observation import repair_legacy_map_speed
 
-NOT_COMPUTED = 'notComputed'  # mapd runs without the flag
+NOT_COMPUTED = 'notComputed'  # mapd runs without the flag, or its display matching failed
 
 
 def vehicle(params, CP):

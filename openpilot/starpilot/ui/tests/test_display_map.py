@@ -41,6 +41,13 @@ def test_a_road_without_a_limit_ends_the_number_at_once(tmp_path):
   assert truck.drive(.3, **willing(35)) == (35, False)
 
 
+def test_mapd_loses_the_willing_answer_during_a_drive(tmp_path):
+  """Its display matching failed: from then on it runs as without the flag (display_limit.go)."""
+  truck = Truck(tmp_path)
+  assert truck.drive(3, 40, **willing(40) | {'displayLimitStatus': 'unknown'}) == (None, False)
+  assert truck.drive(3, 40) == (40, False) and truck.drive(9, **UNSURE) == (40, False) and truck.drive(3, **UNSURE) == (40, True)
+
+
 def test_the_willing_answer_alone_decides(tmp_path):
   """Turning into a driveway mapd still matches the street: that made up all wrong numbers it gave on this truck's drives."""
   truck = Truck(tmp_path)

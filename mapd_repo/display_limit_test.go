@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"log/slog"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,4 +254,39 @@ func TestDisplayStayNeedsTheHeadingAndTheSameSource(t *testing.T) {
 	tile := packedRoadTile(t, []syntheticWay{own, beside})
 	d.s.ProcessGps(sample, true, func(m.Position) (maps.Offline, error) { return tile, nil }, time.Unix(0, 0))
 	d.expect("another GPS", noAnswer, 0)
+}
+
+// An error in the willing answer costs only the willing answer: the strict one is in the same message and in all that follow.
+func TestDisplayErrorKeepsTheStrictAnswer(t *testing.T) {
+	defer func(f func(*displayMatcher, *maps.Offline, log.GpsLocationData, uint64) DisplayLimit) {
+		displayMatch = f
+	}(displayMatch)
+	calls, logged := 0, bytes.Buffer{}
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	own := road(1, 20, 0, 0, false)
+	plain, d := newTruck(t, false), newTruck(t, true)
+	plain.fix(0, 20, own)
+	d.fix(0, 20, own)
+	d.expect("before", hasLimit, 20)
+	displayMatch = func(d *displayMatcher, _ *maps.Offline, _ log.GpsLocationData, _ uint64) DisplayLimit {
+		calls++
+		d.limit = 99
+		var none []displayRoad
+		return DisplayLimit{Mps: float32(none[calls].limit)}
+	}
+	for range 5 {
+		_, strict := plain.fix(0, 20, own)
+		_, out := d.fix(0, 20, own)
+		if out.RoadStatus() != custom.MapdOut_SampleStatus_matchedLimit || out.SpeedLimit() != 20 || out.WayId() != strict.WayId() {
+			t.Fatalf("the strict answer is gone: %v %v", out.RoadStatus(), out.SpeedLimit())
+		}
+		d.expect("after", custom.MapdOut_DisplayLimitStatus_notComputed, 0)
+		if x, y := messageBytes(t, &plain.s), messageBytes(t, &d.s); !bytes.Equal(x, y) {
+			t.Fatal("not the message of a program without the flag")
+		}
+	}
+	if calls != 1 || strings.Count(logged.String(), "\n") != 1 || !strings.Contains(logged.String(), "display limit failed") {
+		t.Fatalf("%d calls, log: %s", calls, logged.String())
+	}
 }

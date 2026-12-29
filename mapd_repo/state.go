@@ -221,7 +221,7 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 
 	s.roadFixMonoTime, s.roadFixGeneration = sample.FixMonoTime, sample.SourceGeneration
 	if s.ForDisplay {
-		s.Display = s.displayMatcher.match(&s.Data, location, sample.FixMonoTime)
+		s.matchDisplay(location, sample.FixMonoTime)
 	}
 	way, err := GetCurrentWay(s.CurrentWay, s.NextWays, &s.Data, location)
 	if err != nil || way.Way.Nodes.Len() < 2 {
