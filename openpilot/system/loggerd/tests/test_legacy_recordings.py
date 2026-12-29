@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
 from openpilot.system.loggerd import deleter, storage_roots, xattr_cache
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, recording_details
 from openpilot.starpilot.galaxy.recording_library import RecordingLibrary
@@ -59,6 +60,24 @@ class TestLegacyRecordings(unittest.TestCase):
     middle = self.segment(self.konik, age=20)
     for folder in (first, middle, last):
       self.delete(folder)
+
+  def test_running_drive_is_only_the_one_in_the_current_folder(self):
+    with tempfile.TemporaryDirectory() as directory, patch.object(deleter, 'Params', lambda: Params(directory)):
+      deleter.Params().put('CurrentRoute', '00000001--abcdef1234', block=True)
+      deleter.Params().put('RouteCount', 2, block=True)
+      running = self.segment(self.current, age=1)
+      same_name = self.segment(self.konik, age=20)
+      other = self.segment(self.hd, route='000000ff--abcdef1234', age=30)
+      for folder in (same_name, other, running):
+        self.delete(folder)
+
+  def test_numbers_of_other_folders_dont_count(self):
+    with tempfile.TemporaryDirectory() as directory, patch.object(deleter, 'Params', lambda: Params(directory)):
+      deleter.Params().put('RouteCount', 0x20, block=True)
+      legacy = self.segment(self.konik, route='00000009--abcdef1234', age=1)
+      current = self.segment(self.current, route='00000005--abcdef1234', age=100)
+      for folder in (legacy, current):
+        self.delete(folder)
 
   def test_identical_route_names_in_different_roots_are_not_one_route(self):
     first = self.segment(self.konik, age=1)

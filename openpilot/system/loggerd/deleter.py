@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import fcntl
 import os
+import re
 import shutil
 import stat
 import threading
 from dataclasses import dataclass
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
 from openpilot.system.loggerd.uploader import get_directory_sort
@@ -20,6 +22,9 @@ DELETE_LAST = ['boot', 'crash']
 PRESERVE_ATTR_NAME = 'user.preserve'
 PRESERVE_ATTR_VALUE = b'1'
 PRESERVE_COUNT = 5
+
+# loggerd's own names: the number of the drive on this device, then a random id
+_NUMBERED = re.compile(r'([a-f0-9]{8})--[a-f0-9]{10}')
 
 
 @dataclass(frozen=True)
@@ -68,12 +73,22 @@ def _recorded_time(root_fd: int, d: str):
       os.close(fd)
 
 
+def _logger_routes() -> tuple[str | None, int]:
+  """The drive loggerd is recording (or recorded last), and the number the next one gets. (None, 0) when unknown."""
+  try:
+    params = Params()
+    return params.get("CurrentRoute"), params.get("RouteCount") or 0
+  except Exception:
+    cloudlog.exception("deleter can't read the current drive")
+    return None, 0
+
+
 def listdir_by_age(root: str) -> list[str]:
-  # RouteCount resets on migration, so order routes by newest qlog time instead of name.
   return [item.name for item in _directories_by_age(recording_roots(root)[:1])]
 
 
 def _directories_by_age(roots: tuple[RecordingRoot, ...]) -> list[_Directory]:
+  """Oldest drive first: newest qlog time, put right by the drive's number. The drive being recorded comes last."""
   candidates = []
   route_times = {}
   for root in roots:
@@ -104,8 +119,25 @@ def _directories_by_age(roots: tuple[RecordingRoot, ...]) -> list[_Directory]:
     finally:
       if fd >= 0:
         os.close(fd)
-  return sorted(candidates, key=lambda item: (route_times[item.root, item.name.rpartition('--')[0] or item.name],
-                                             get_directory_sort(item.name), item.root.path))
+
+  # The clock can start weeks behind until GPS sets it, but the numbers only go up: no drive is older than the one
+  # numbered before it. They start again at 0 when the settings are reset, so a number that hasn't been given out yet
+  # is from before that. Older versions wrote the legacy folders, with numbers of their own.
+  current_route, next_number = _logger_routes()
+  numbered = [(int(match[1], 16) < next_number, match[1], time, key) for key, time in route_times.items()
+              if not key[0].legacy and (match := _NUMBERED.fullmatch(key[1]))] if next_number > 0 else []
+  rank = {}
+  newest = 0.
+  for *_, time, key in sorted(numbered):
+    route_times[key] = newest = max(newest, time)
+    rank[key] = len(rank)
+
+  def age(item):
+    key = item.root, item.name.rpartition('--')[0] or item.name
+    recording = not item.root.legacy and key[1] == current_route
+    return recording, route_times[key], rank.get(key, 0), get_directory_sort(item.name), item.root.path
+
+  return sorted(candidates, key=age)
 
 
 def _candidate_marked(candidate):
