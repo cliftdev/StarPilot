@@ -1,0 +1,111 @@
+package main
+
+import (
+	"math"
+
+	"pfeifer.dev/mapd/cereal/custom"
+	"pfeifer.dev/mapd/cereal/log"
+	"pfeifer.dev/mapd/maps"
+	m "pfeifer.dev/mapd/math"
+	ms "pfeifer.dev/mapd/settings"
+)
+
+// The limit for a sign that only shows it (--display-limit). GetCurrentWay stays silent as soon as a second road is near, because its
+// answer may drive a speed control: on a Ram 2500's drives that was 60% of the driving. A sign needs the number, not the road, so this
+//   - leaves out roads that cross the truck's heading,
+//   - answers when one road is left.
+//
+// It is never a match: roadStatus, wayId, names, previews and curves don't know about it.
+//
+// The angles are what 385 minutes of drives showed. On its own road the truck was within 9 degrees of the road's direction for 99% of
+// the time at 30-45 mph and within 21 degrees at 20-30 mph. A road is left out only when it clearly crosses and believed only when it
+// clearly runs along; in between (a turn, a junction at an angle) it still counts as another road.
+const (
+	displayCrossingDeg = 45
+	displayAlongDeg    = 15
+	displayHeadingMps  = 2.2 // below 5 mph the GPS heading wanders: keep the last one
+)
+
+type DisplayLimit struct {
+	Status custom.MapdOut_DisplayLimitStatus
+	Mps    float32
+}
+
+type displayMatcher struct {
+	heading    float64 // degrees
+	hasHeading bool
+}
+
+type displayRoad struct {
+	limit float64 // in the truck's direction, 0 none
+	fits  bool    // close enough for a match, and along the heading
+}
+
+func (s *State) clearDisplayLimit() {
+	s.displayMatcher = displayMatcher{}
+	s.Display = DisplayLimit{}
+	if s.ForDisplay {
+		s.Display.Status = custom.MapdOut_DisplayLimitStatus_unknown
+	}
+}
+
+// roads are the ones GetCurrentWay would call plausible, except those that cross the heading.
+func (d *displayMatcher) roads(tile *maps.Offline, location log.GpsLocationData) []displayRoad {
+	pos := m.PosFromLocation(location)
+	candidates, indexed := tile.WaysNear(pos)
+	count := len(candidates)
+	if !indexed {
+		count = tile.Ways.Len()
+	}
+	roads := make([]displayRoad, 0, 4)
+	seen := make(map[int64]struct{}, 4)
+	for c := range count {
+		i := c
+		if indexed {
+			i = int(candidates[c])
+		}
+		if !tile.WayMayMatch(i, location, 2) {
+			continue
+		}
+		way := tile.Ways.At(i)
+		if _, exists := seen[way.Id()]; exists || way.Id() <= 0 || way.Nodes.Len() < 2 {
+			continue
+		}
+		on, err := way.DistanceFrom(pos)
+		if err != nil || on.Distance >= maps.MatchDistance(location, way.Width(), 2) {
+			continue
+		}
+		seen[way.Id()] = struct{}{}
+		axis := on.LineStart.VectorTo(on.LineEnd)
+		along := math.Cos(d.heading*ms.TO_RADIANS - axis.Bearing())
+		if along < 0 && way.OneWay() || math.Abs(along) < math.Cos(displayCrossingDeg*ms.TO_RADIANS) {
+			continue
+		}
+		road := CurrentWay{Way: way, OnWay: maps.OnWayResult{IsForward: along >= 0}}
+		roads = append(roads, displayRoad{limit: road.EffectiveMaxSpeed(),
+			fits: math.Abs(along) >= math.Cos(displayAlongDeg*ms.TO_RADIANS) &&
+				on.Distance < maps.MatchDistance(location, way.Width(), way.DistanceMultiplier())})
+	}
+	return roads
+}
+
+func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData) DisplayLimit {
+	if location.Speed() >= displayHeadingMps || !d.hasHeading {
+		d.heading, d.hasHeading = float64(location.BearingDeg()), true
+	}
+	limit, known := limitOf(d.roads(tile, location))
+	if !known || math.IsNaN(limit) || limit < 0 || limit > math.MaxFloat32 {
+		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_unknown}
+	}
+	if limit == 0 {
+		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_noLimit}
+	}
+	return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_limit, Mps: float32(limit)}
+}
+
+func limitOf(roads []displayRoad) (limit float64, known bool) {
+	if len(roads) != 1 {
+		return 0, false
+	}
+	return roads[0].limit, roads[0].fits
+}

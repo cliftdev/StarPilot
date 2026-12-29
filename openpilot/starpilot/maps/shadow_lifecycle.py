@@ -258,17 +258,27 @@ def shadow_launcher(pargs: list[str], cwd: str, name: str) -> None:
   nativelauncher(pargs, cwd, name)
 
 
+SHADOW_COMMAND = (str(PROVIDER_BINARY), '--shadow', '--offline-root', str(OFFLINE_ROOT))
+
+
 class MapdShadowProcess(NativeProcess):
   """NativeProcess with bounded retry for an exited or unavailable shadow."""
 
   def __init__(self, clock=time.monotonic):
     super().__init__('mapd_shadow', str(PROVIDER_DIR.relative_to(BASEDIR)),
-                     [str(PROVIDER_BINARY), '--shadow', '--offline-root', str(OFFLINE_ROOT)], enabled)
+                     list(SHADOW_COMMAND), self._wanted)
     self.launcher = shadow_launcher
     self._clock = clock
     self._failures = 0
     self._retry_at = 0.0
     self._started_at = 0.0
+
+  def _wanted(self, started: bool, params: Params, CP: car.CarParams) -> bool:
+    run = enabled(started, params, CP)
+    if run and self.proc is None:
+      from openpilot.starpilot.speed_limits import display_map
+      self.cmdline = [*SHADOW_COMMAND, *(('--display-limit',) if display_map.wanted(params, CP) else ())]
+    return run
 
   def _delay_retry(self, now: float) -> None:
     self._failures += 1

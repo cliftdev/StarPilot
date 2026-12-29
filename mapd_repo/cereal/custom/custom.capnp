@@ -297,6 +297,18 @@ struct MapdOut @0xa4f1eb3323f5f582 {
   previewBoundaryId @36 :Text;
   previewWayId @37 :Int64;
 
+  # For a sign that only shows the limit (mapd --shadow --display-limit): a more willing answer than roadStatus, which it never
+  # changes. Not for anything that acts on a limit, and it names no road.
+  displayLimitStatus @38 :DisplayLimitStatus;
+  displayLimit @39 :Float32;  # m/s, only with status limit
+
+  enum DisplayLimitStatus {
+    notComputed @0;
+    unknown @1;
+    noLimit @2;  # the road is known, the map has no limit for it
+    limit @3;
+  }
+
   enum SampleStatus {
     unknown @0;
     noGps @1;

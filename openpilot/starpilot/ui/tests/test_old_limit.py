@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from opendbc.car.chrysler.interface import CarInterface
+from opendbc.car.car_helpers import interfaces
 from opendbc.car.chrysler.values import CAR
 from openpilot.cereal import messaging
 from openpilot.common.constants import CV
@@ -90,7 +90,7 @@ class Messages(dict):
 
 class Truck:
   def __init__(self, folder, car=CAR.RAM_HD_5TH_GEN, saved=HIS):
-    self.cp = CarInterface.get_params(car, {bus: {} for bus in range(8)}, [], alpha_long=True, is_release=False, docs=False)
+    self.cp = interfaces[car].get_params(car, {bus: {} for bus in range(8)}, [], alpha_long=True, is_release=False, docs=False)
     self.ui = vehicle_ui(folder)
     self.ui.CP = self.cp
     for key, value in saved.items():

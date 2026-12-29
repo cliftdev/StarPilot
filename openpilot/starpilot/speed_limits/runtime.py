@@ -20,6 +20,7 @@ from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, S
 from openpilot.starpilot.speed_limits.map_observation import MapSource, copy_frame
 from openpilot.starpilot.speed_limits.map_display_hold import MapDisplayHold
 from openpilot.starpilot.speed_limits import old_limit
+from openpilot.starpilot.speed_limits.display_map import DisplayMap
 from openpilot.starpilot.speed_limits.advance import Advance
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns, vision_observation
 
@@ -151,6 +152,7 @@ class Runtime:
     self.old_limit = old_limit.OldLimit()
     self.map_source = MapSource()
     self.map_hold = MapDisplayHold()
+    self.display_map = DisplayMap()
     self.advance = Advance()
     self._seen: dict[sel.Source, float] = {}
     self._offered: sel.Source | None = None
@@ -373,8 +375,14 @@ class Runtime:
           now_boot_ns=pair[1], transport_alive=bool(sm.alive.get('mapdOut', False)),
           drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
         if old_limit.applies(CP, not self.settings.enabled):
+          # Ram HD, display only: the sign takes mapd's willing answer; everything else above keeps the strict one.
+          values[sel.Source.MAP] = self.display_map.step(values[sel.Source.MAP], sm['mapdOut'] if received else None, frame,
+            strict_no_limit=self.map_source.way_id > 0, received=received, now_boot_ns=pair[1],
+            transport_alive=bool(sm.alive.get('mapdOut', False)), drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
+          if self.display_map.willing and self.display_map.no_limit:
+            self.map_hold.reset()  # another road: the last number must not go on as a current one
           moving = _fresh(sm, 'carState', now_ns) and _fresh(sm, 'controlsState', now_ns)
-          self.old_limit.step(values[sel.Source.MAP], no_limit=self.map_source.way_id > 0, now_ns=now_ns,
+          self.old_limit.step(values[sel.Source.MAP], no_limit=self.display_map.no_limit, now_ns=now_ns,
                               speed_mps=float(sm['carState'].vEgo) if moving else math.nan,
                               curvature=float(sm['controlsState'].curvature) if moving else math.nan)
         values[sel.Source.MAP] = self.map_hold.step(values[sel.Source.MAP], now_boot_ns=pair[1],
@@ -382,6 +390,7 @@ class Runtime:
       else:
         self.map_source.reset()
         self.map_hold.reset()
+        self.display_map.reset()
         values[sel.Source.MAP] = acc.Observation(acc.ObservationKind.STALE)
     # Vision still requires its independent source-specific qualification.
     return values
@@ -493,6 +502,7 @@ class Runtime:
       self.advance = Advance()
       self.map_source.reset()
       self.map_hold.reset()
+      self.display_map.reset()
       self.current_presentation = None
       self.advance.retired_cap = encounter.applied_preview
       self.advance.retired_pending_speed_mps = encounter.speed_mps

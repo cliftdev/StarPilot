@@ -11,6 +11,9 @@ messages are ignored, and curve/upcoming control calculations are skipped. The
 normal provider path is unchanged. SIGINT/SIGTERM stop the diagnostic pump and
 close its IPC endpoints.
 
+The only other argument is `--display-limit`, an extra answer for a sign that
+only shows the limit; `MATCHING.md` describes it.
+
 The shadow initializer explicitly selects the host `msgq_` path and the host
 registry's 250 KiB MapdOut queue size. It does not rely on gomsgq's legacy
 marker-file fallback or an inherited `USE_MSGQ_PREFIX` value. The still

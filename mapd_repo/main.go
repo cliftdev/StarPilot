@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -260,7 +261,14 @@ func runShadowLoop(ctx context.Context, ticks <-chan time.Time, state *State, re
 	}
 }
 
+// displayFlag takes --display-limit out of the shadow arguments. Without it the output is as it always was.
+func displayFlag(args []string) ([]string, bool) {
+	rest := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--display-limit" })
+	return rest, len(rest) < len(args)
+}
+
 func runShadowArgs(args []string) error {
+	args, forDisplay := displayFlag(args)
 	root, receipt, err := shadowRoot(args)
 	if err != nil {
 		return err
@@ -271,7 +279,7 @@ func runShadowArgs(args []string) error {
 	initShadowIPC()
 	// Do not load persistent MapdSettings or construct MapdIn/CLI, download,
 	// carState, modelV2, selfdriveState, or extended-status subscribers.
-	state := State{ShadowOnly: true, SnapshotID: filepath.Base(root)}
+	state := State{ShadowOnly: true, SnapshotID: filepath.Base(root), ForDisplay: forDisplay}
 	state.Init()
 	slog.Info("shadow offline snapshot pinned", "generation", state.SnapshotID, "producer_session", state.ProducerSession)
 	pub := cereal.NewPublisher("mapdOut", cereal.MapdOutCreator)

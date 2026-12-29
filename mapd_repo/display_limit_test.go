@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"math"
+	"testing"
+	"time"
+
+	"pfeifer.dev/mapd/cereal"
+	"pfeifer.dev/mapd/cereal/custom"
+	"pfeifer.dev/mapd/cereal/log"
+	"pfeifer.dev/mapd/maps"
+	m "pfeifer.dev/mapd/math"
+)
+
+const (
+	noAnswer = custom.MapdOut_DisplayLimitStatus_unknown
+	noLimit  = custom.MapdOut_DisplayLimitStatus_noLimit
+	hasLimit = custom.MapdOut_DisplayLimitStatus_limit
+)
+
+// road is a straight two-lane road through the fix (or meters to its right), at an angle to north.
+func road(id int64, speed, angle, meters float64, oneWay bool) syntheticWay {
+	lat, lon := 35.15, -97.9+meters/91_000
+	north, east := math.Cos(angle*math.Pi/180)*0.02, math.Sin(angle*math.Pi/180)*0.02/math.Cos(35.15*math.Pi/180)
+	return syntheticWay{id, speed, lat - north, lon - east, lat + north, lon + east, oneWay, 2}
+}
+
+// truck drives north; every call is one fix, 100 ms after the last one.
+type truck struct {
+	t    *testing.T
+	s    State
+	mono uint64
+	boot uint64
+}
+
+func newTruck(t *testing.T, forDisplay bool) *truck {
+	d := &truck{t: t, mono: 10_000_000_000, s: State{ShadowOnly: true, ForDisplay: forDisplay, ProducerSession: 7}}
+	d.s.Init()
+	d.s.ProducerSession = 7
+	d.s.bootNow = func() uint64 { return d.boot }
+	return d
+}
+
+func (d *truck) sample(heading, speed float32) cereal.GpsSample {
+	sample := syntheticSample(d.t, cereal.GpsSourceExternal, d.mono, 1, false, true)
+	sample.Location.SetBearingDeg(heading)
+	sample.Location.SetSpeed(speed)
+	return sample
+}
+
+func (d *truck) fix(heading, speed float32, ways ...syntheticWay) (log.Event, custom.MapdOut) {
+	d.mono += 100_000_000
+	d.boot = d.mono + 50_000_000
+	d.s.Data = packedRoadTile(d.t, ways)
+	d.s.ProcessGps(d.sample(heading, speed), true, nil, time.Unix(0, int64(d.mono)))
+	return decodedOutput(d.t, &d.s)
+}
+
+func (d *truck) expect(what string, status custom.MapdOut_DisplayLimitStatus, mps float32) {
+	d.t.Helper()
+	_, out := decodedOutput(d.t, &d.s)
+	if out.DisplayLimitStatus() != status || out.DisplayLimit() != mps {
+		d.t.Fatalf("%s: %v %v, expected %v %v", what, out.DisplayLimitStatus(), out.DisplayLimit(), status, mps)
+	}
+}
+
+func TestDisplayLeavesOutCrossingRoads(t *testing.T) {
+	own := road(1, 20, 0, 0, false)
+	for _, tc := range []struct {
+		name    string
+		heading float32
+		ways    []syntheticWay
+		status  custom.MapdOut_DisplayLimitStatus
+		mps     float32
+	}{
+		{"alone", 0, []syntheticWay{own}, hasLimit, 20},
+		{"southbound on it", 180, []syntheticWay{own}, hasLimit, 20},
+		{"a two-way road across", 0, []syntheticWay{own, road(2, 11, 90, 0, false)}, hasLimit, 20},
+		{"two of them", 0, []syntheticWay{own, road(2, 11, 90, 0, false), road(3, 15, 60, 5, false)}, hasLimit, 20},
+		{"a junction at an angle still counts", 0, []syntheticWay{own, road(2, 11, 40, 0, false)}, noAnswer, 0},
+		{"a parallel road with another limit", 0, []syntheticWay{own, road(2, 11, 0, 10, false)}, noAnswer, 0},
+		{"turning off it", 20, []syntheticWay{own}, noAnswer, 0},
+		{"turned off it, onto a driveway", 80, []syntheticWay{own}, noAnswer, 0},
+		{"only across", 0, []syntheticWay{road(2, 11, 90, 0, false)}, noAnswer, 0},
+		{"too far for a match", 0, []syntheticWay{road(1, 20, 0, 18, false)}, noAnswer, 0},
+		{"the wrong way of a one-way road", 180, []syntheticWay{road(1, 20, 0, 0, true)}, noAnswer, 0},
+		{"no limit on the map", 0, []syntheticWay{road(1, 0, 0, 0, false), road(2, 11, 90, 0, false)}, noLimit, 0},
+		{"nothing near", 0, nil, noAnswer, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTruck(t, true)
+			d.fix(tc.heading, 20, tc.ways...)
+			d.expect(tc.name, tc.status, tc.mps)
+		})
+	}
+}
+
+func TestDisplayKeepsTheLastHeadingWhileSlow(t *testing.T) {
+	own, across := road(1, 20, 0, 0, false), road(2, 11, 90, 0, false)
+	d := newTruck(t, true)
+	d.fix(0, 10, own, across)
+	for range 30 {
+		d.fix(90, 0.5, own, across) // standing at the junction, the GPS heading wanders
+		d.expect("standing", hasLimit, 20)
+	}
+	d.fix(90, 5, own, across)
+	d.expect("turned", hasLimit, 11)
+}
+
+// The strict answer is what drives speed controls on other cars, and what names the road.
+func TestDisplayChangesNothingElse(t *testing.T) {
+	own := road(1, 20, 0, 0, false)
+	for name, ways := range map[string][]syntheticWay{
+		"match": {own}, "crossing": {own, road(2, 11, 90, 0, false)}, "same limit": {own, road(2, 20, 0, 10, false)},
+		"other limit": {own, road(2, 11, 0, 10, false)}, "no limit": {road(1, 0, 0, 0, false)}, "nothing": nil,
+	} {
+		plain, willing := newTruck(t, false), newTruck(t, true)
+		for range 3 {
+			_, a := plain.fix(0, 20, ways...)
+			_, b := willing.fix(0, 20, ways...)
+			if a.DisplayLimitStatus() != custom.MapdOut_DisplayLimitStatus_notComputed || a.DisplayLimit() != 0 {
+				t.Fatalf("%s: answered without the flag", name)
+			}
+			if b.DisplayLimitStatus() == custom.MapdOut_DisplayLimitStatus_notComputed {
+				t.Fatalf("%s: the flag did nothing", name)
+			}
+			willing.s.Display = DisplayLimit{}
+			x, y := messageBytes(t, &plain.s), messageBytes(t, &willing.s)
+			if !bytes.Equal(x, y) {
+				t.Fatalf("%s: the willing answer changed another field", name)
+			}
+		}
+	}
+}
+
+func messageBytes(t *testing.T, s *State) []byte {
+	t.Helper()
+	msg, err := s.BuildMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestDisplayAnswerNeverOutlivesItsFix(t *testing.T) {
+	own := road(1, 20, 0, 0, false)
+	d := newTruck(t, true)
+	d.fix(0, 20, own)
+	d.expect("driving", hasLimit, 20)
+	d.boot += 2_000_000_000 // the same fix, too old by now
+	d.s.ProcessGps(func() cereal.GpsSample { x := d.sample(0, 20); x.NewFix = false; return x }(), true, nil, time.Unix(0, 0))
+	d.expect("old fix", noAnswer, 0)
+	d.fix(0, 20, own)
+	d.expect("again", hasLimit, 20)
+	d.s.ProcessGps(cereal.GpsSample{}, false, nil, time.Unix(0, 0))
+	d.expect("no GPS", noAnswer, 0)
+	d.fix(0, 20, own)
+	d.s.Data = maps.Offline{}
+	d.mono += 100_000_000
+	d.s.ProcessGps(d.sample(0, 20), true, func(m.Position) (maps.Offline, error) { return maps.Offline{}, nil }, time.Unix(100, 0))
+	d.expect("off the map", noAnswer, 0)
+}
+
+func TestDisplayFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{{[]string{"--offline-root", "/x"}, false}, {[]string{"--offline-root", "/x", "--display-limit"}, true}} {
+		rest, got := displayFlag(tc.args)
+		if got != tc.want || len(rest) != 2 || rest[0] != "--offline-root" || rest[1] != "/x" {
+			t.Fatalf("%v: %v %v", tc.args, rest, got)
+		}
+	}
+	rest, _ := displayFlag([]string{"--offline-root", t.TempDir(), "--anything"})
+	if _, _, err := shadowRoot(rest); err == nil {
+		t.Fatal("an unknown argument passed")
+	}
+}

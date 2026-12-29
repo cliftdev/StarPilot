@@ -1,0 +1,138 @@
+"""Ram HD, display only: the sign takes mapd's more willing answer. Other cars, control mode and every other reader never notice it."""
+from types import SimpleNamespace as NS
+
+import pytest
+
+from opendbc.car.chrysler.values import CAR
+from opendbc.car.hyundai.values import CAR as HYUNDAI
+from openpilot.starpilot.maps import shadow_lifecycle as shadow
+from openpilot.starpilot.speed_limits import display_map as dm
+from openpilot.starpilot.speed_limits.map_source import copy_frame
+from openpilot.starpilot.speed_limits.tests.test_maps_runtime import packet
+from openpilot.starpilot.ui.tests.test_old_limit import HIS, MPH, S, Truck
+
+# Two roads fit, as mapd reports it to everybody.
+UNSURE = {'roadStatus': 'unknown', 'speedLimit': 0., 'wayId': 0, 'waySelectionType': 'fail', 'tileLoaded': False}
+
+
+def willing(mph):
+  return UNSURE | ({'displayLimitStatus': mph} if isinstance(mph, str) else {'displayLimitStatus': 'limit', 'displayLimit': mph * MPH})
+
+
+def test_the_sign_has_a_number_while_the_road_stays_unknown(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(1, **UNSURE) == (None, False)
+  assert truck.drive(60, **willing(40)) == (40, False)
+  assert truck.runtime.map_source.way_id == 0 and truck.runtime.map_source.upcoming is None
+  assert truck.drive(1, **willing(45)) == (45, False)
+  assert truck.drive(9, **willing('unknown')) == (45, False), 'the hold is as before'
+  assert truck.drive(3, **willing('unknown')) == (45, True)
+
+
+def test_a_road_without_a_limit_ends_the_number_at_once(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(5, **willing(70)) == (70, False)
+  assert truck.drive(.3, **willing('noLimit')) == (None, False)
+  assert truck.drive(5, **willing('unknown')) == (None, False), 'and it stays away'
+  assert truck.drive(.3, **willing(35)) == (35, False)
+
+
+def test_the_willing_answer_alone_decides(tmp_path):
+  """Turning into a driveway mapd still matches the street: that made up all wrong numbers it gave on this truck's drives."""
+  truck = Truck(tmp_path)
+  assert truck.drive(3, speedLimit=30 * MPH, displayLimitStatus='unknown') == (None, False)
+  assert truck.drive(3, speedLimit=30 * MPH, displayLimitStatus='limit', displayLimit=30 * MPH) == (30, False)
+
+
+def test_without_the_flag_the_strict_answer_counts(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(1, 40) == (40, False) and truck.drive(12) == (40, True)
+
+
+@pytest.mark.parametrize('bad', [{'gpsSource': 'none'}, {'sampleVersion': 1}, {'displayLimit': float('nan')}, {'displayLimit': 0.},
+                                 {'displayLimit': -5.}, {'producerSession': 0}])
+def test_a_bad_message_shows_nothing(tmp_path, bad):
+  assert Truck(tmp_path).drive(2, **willing(40) | bad) == (None, False)
+
+
+def frame(boot, **changes):
+  road = packet(gpsMonoTime=boot - S // 10, computedMonoTime=boot, **changes).mapdOut
+  return road, copy_frame(road, event_valid=False, event_boot_ns=boot)
+
+
+def step(source, road, copied, boot, received=True, alive=True):
+  return source.step(dm.ms.UNKNOWN, road, copied, strict_no_limit=False, received=received, now_boot_ns=boot, transport_alive=alive,
+                     drive_session='drive', car_fingerprint='car')
+
+
+def test_an_old_or_repeated_message_is_no_answer():
+  source, boot = dm.DisplayMap(), 9 * S
+  road, copied = frame(boot, **willing(40))
+  assert step(source, road, copied, boot).candidate.speed_mps == pytest.approx(40 * MPH)
+  assert step(source, road, None, boot + S // 5, received=False).candidate is not None
+  assert step(source, road, None, boot + S // 2, received=False).kind.name == 'STALE'
+  older, copied = frame(boot - S, **willing(70))
+  assert step(source, older, copied, boot + S).candidate is None, 'a message from before cannot come back'
+  road, copied = frame(boot + 2 * S, **willing(40))
+  assert step(source, road, copied, boot + 2 * S, alive=False).candidate is None
+
+
+# Nothing but this truck's sign may see it. The same drive, with and without the willing answer in the messages.
+def outputs(folder, car, saved, extra):
+  truck = Truck(folder, car, HIS | saved)
+  for road in ({}, UNSURE, {'roadStatus': 'matchedNoLimit', 'speedLimit': 0.}, {'speedLimit': 20 * MPH}, UNSURE):
+    truck.drive(4, **{'speedLimit': 40 * MPH} | road | extra)
+  return truck, [(o.message.to_bytes(), o.result, o.command) for o in truck.outputs]
+
+
+@pytest.mark.parametrize(('car', 'saved'), [
+  (CAR.RAM_1500_5TH_GEN, {}), (CAR.RAM_1500_5TH_GEN, {'SpeedLimitController': True}), (CAR.JEEP_GRAND_CHEROKEE_2019, {}),
+  (HYUNDAI.HYUNDAI_IONIQ_5, {}), (HYUNDAI.HYUNDAI_IONIQ_5, {'SpeedLimitController': True})])
+def test_other_cars_get_todays_answer(tmp_path, car, saved):
+  truck, before = outputs(tmp_path / 'a', car, saved, {})
+  if car == HYUNDAI.HYUNDAI_IONIQ_5 and saved:
+    assert truck.runtime.settings.enabled and any(o.message.slcState.hasPending or o.message.slcState.hasAccepted for o in truck.outputs), 'here it matters'
+  _, after = outputs(tmp_path / 'b', car, saved, {'displayLimitStatus': 'limit', 'displayLimit': 70 * MPH})
+  assert before == after
+
+
+def test_speed_control_on_this_truck_would_get_todays_answer(tmp_path):
+  """The truck can't be controlled today. If it ever can, a controlling session must not use a guess."""
+  results = []
+  for name, extra in (('a', {}), ('b', {'displayLimitStatus': 'limit', 'displayLimit': 70 * MPH})):
+    truck = Truck(tmp_path / name)
+    truck.runtime.settings = dm.replace(truck.runtime.settings, enabled=True)
+    truck.drive(4, 40, **extra)
+    truck.drive(4, **UNSURE | extra)
+    results.append([(o.message.to_bytes(), o.result, o.command) for o in truck.outputs])
+  assert results[0] == results[1]
+
+
+@pytest.mark.parametrize('saved', [{}, {'SpeedLimitController': True}])
+def test_the_truck_only_ever_shows_it(tmp_path, saved):
+  truck = Truck(tmp_path, saved=HIS | saved)
+  assert truck.drive(5, **willing(40)) == (40, False) and truck.drive(5, **willing(70)) == (70, False)
+  for output in truck.outputs:
+    wire = output.message.slcState
+    assert output.result.ceiling is None and output.command is None and not (wire.hasCeiling or wire.hasPending or wire.hasAccepted)
+
+
+def test_mapd_gets_the_flag_only_for_this_truck_and_only_to_show(tmp_path, monkeypatch):
+  flag, plain = [*shadow.SHADOW_COMMAND, '--display-limit'], list(shadow.SHADOW_COMMAND)
+
+  def command(car, saved=HIS, **process_state):
+    truck = Truck(tmp_path / f'{car}{len(list(tmp_path.iterdir()))}', car, saved)
+    process = shadow.MapdShadowProcess()
+    for name, value in process_state.items():
+      setattr(process, name, value)
+    assert process.should_run(True, truck.ui.params, truck.cp) and not process.should_run(False, truck.ui.params, truck.cp)
+    return process.cmdline
+
+  assert command(CAR.RAM_HD_5TH_GEN) == command(CAR.RAM_HD_5TH_GEN, HIS | {'SpeedLimitController': True}) == flag
+  for car in (CAR.RAM_1500_5TH_GEN, CAR.JEEP_GRAND_CHEROKEE_2019, HYUNDAI.HYUNDAI_IONIQ_5):
+    assert command(car) == command(car, HIS | {'SpeedLimitController': True}) == plain
+  assert command(CAR.RAM_HD_5TH_GEN, proc=object()) == plain, 'a running mapd keeps the arguments it was started with'
+  monkeypatch.setattr('openpilot.starpilot.feature_runtime.slc_runtime_settings', lambda *_, **__: NS(enabled=True))
+  assert command(CAR.RAM_HD_5TH_GEN) == plain, 'no guesses for speed control'
+  monkeypatch.setattr('openpilot.starpilot.feature_runtime.slc_runtime_settings', lambda *_, **__: 1 / 0)
+  assert command(CAR.RAM_HD_5TH_GEN) == plain, 'an error here must not stop the manager'

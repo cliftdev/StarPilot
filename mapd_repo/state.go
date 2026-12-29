@@ -47,6 +47,9 @@ type State struct {
 	ProducerSession           uint64
 	MatchedLimitMps           float32
 	LimitPreview              LimitPreview
+	ForDisplay                bool // --display-limit: also give the willing answer of display_limit.go
+	Display                   DisplayLimit
+	displayMatcher            displayMatcher
 	lastMapLoadAttempt        time.Time
 	bootNow                   func() uint64
 	// The fix the current road result was computed from. The loop runs at
@@ -99,6 +102,7 @@ func (s *State) clearRoadDerived() {
 
 func (s *State) ResetRoadEvidence() {
 	s.clearRoadDerived()
+	s.clearDisplayLimit()
 	s.roadFixMonoTime = 0
 	s.Data = maps.Offline{}
 	s.Position = m.Position{}
@@ -113,6 +117,7 @@ func (s *State) ResetRoadEvidence() {
 // Tile currency is still checked every loop by invalidateChangedTile.
 func (s *State) expireRoadEvidence() {
 	s.clearRoadDerived()
+	s.clearDisplayLimit()
 	s.roadFixMonoTime = 0
 	s.Position = m.Position{}
 	s.DistanceSinceLastPosition = 0
@@ -180,6 +185,7 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 	// Unknown CAN direction or speed uncertainty cannot create confident road evidence.
 	if (sample.Source == cereal.GpsSourceCar || sample.Source == cereal.GpsSourcePhone) && (math.IsNaN(float64(location.BearingAccuracyDeg())) || math.IsInf(float64(location.BearingAccuracyDeg()), 0) || location.BearingAccuracyDeg() <= 0 || location.BearingAccuracyDeg() >= 180 || math.IsNaN(float64(location.SpeedAccuracy())) || math.IsInf(float64(location.SpeedAccuracy()), 0) || location.SpeedAccuracy() >= 100) {
 		s.clearRoadDerived()
+		s.clearDisplayLimit()
 		s.roadFixMonoTime = 0
 		s.RoadStatus = custom.MapdOut_SampleStatus_noMatch
 		return
@@ -208,11 +214,15 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 	box = s.Data.Box()
 	if !s.Data.Loaded || !box.PosInside(pos) {
 		s.clearRoadDerived()
+		s.clearDisplayLimit()
 		s.RoadStatus = custom.MapdOut_SampleStatus_noCoverage
 		return
 	}
 
 	s.roadFixMonoTime, s.roadFixGeneration = sample.FixMonoTime, sample.SourceGeneration
+	if s.ForDisplay {
+		s.Display = s.displayMatcher.match(&s.Data, location)
+	}
 	way, err := GetCurrentWay(s.CurrentWay, s.NextWays, &s.Data, location)
 	if err != nil || way.Way.Nodes.Len() < 2 {
 		s.clearRoadDerived()
@@ -349,6 +359,10 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 	output.SetComputedMonoTime(s.ComputedMonoTime)
 	output.SetSourceGeneration(s.SourceGeneration)
 	output.SetProducerSession(s.ProducerSession)
+	if s.ForDisplay {
+		output.SetDisplayLimitStatus(s.Display.Status)
+		output.SetDisplayLimit(s.Display.Mps)
+	}
 	if !s.RoadMatched() {
 		return msg, nil
 	}

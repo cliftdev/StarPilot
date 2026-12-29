@@ -367,6 +367,14 @@ enum class MapdInputType_859f26628fc24358: uint16_t {
 };
 CAPNP_DECLARE_ENUM(MapdInputType, 859f26628fc24358);
 CAPNP_DECLARE_SCHEMA(a4f1eb3323f5f582);
+CAPNP_DECLARE_SCHEMA(fb0ca4ef8f23b9ce);
+enum class DisplayLimitStatus_fb0ca4ef8f23b9ce: uint16_t {
+  NOT_COMPUTED,
+  UNKNOWN,
+  NO_LIMIT,
+  LIMIT,
+};
+CAPNP_DECLARE_ENUM(DisplayLimitStatus, fb0ca4ef8f23b9ce);
 CAPNP_DECLARE_SCHEMA(965a7a6975ef2b9e);
 enum class SampleStatus_965a7a6975ef2b9e: uint16_t {
   UNKNOWN,
@@ -1528,6 +1536,8 @@ struct MapdOut {
   class Reader;
   class Builder;
   class Pipeline;
+  typedef ::capnp::schemas::DisplayLimitStatus_fb0ca4ef8f23b9ce DisplayLimitStatus;
+
   typedef ::capnp::schemas::SampleStatus_965a7a6975ef2b9e SampleStatus;
 
   typedef ::capnp::schemas::GpsSource_f2b4452cefd6d128 GpsSource;
@@ -11222,6 +11232,10 @@ public:
 
   inline  ::int64_t getPreviewWayId() const;
 
+  inline  ::cereal::MapdOut::DisplayLimitStatus getDisplayLimitStatus() const;
+
+  inline float getDisplayLimit() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -11391,6 +11405,12 @@ public:
 
   inline  ::int64_t getPreviewWayId();
   inline void setPreviewWayId( ::int64_t value);
+
+  inline  ::cereal::MapdOut::DisplayLimitStatus getDisplayLimitStatus();
+  inline void setDisplayLimitStatus( ::cereal::MapdOut::DisplayLimitStatus value);
+
+  inline float getDisplayLimit();
+  inline void setDisplayLimit(float value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -30296,6 +30316,34 @@ inline  ::int64_t MapdOut::Builder::getPreviewWayId() {
 inline void MapdOut::Builder::setPreviewWayId( ::int64_t value) {
   _builder.setDataField< ::int64_t>(
       ::capnp::bounded<15>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::MapdOut::DisplayLimitStatus MapdOut::Reader::getDisplayLimitStatus() const {
+  return _reader.getDataField< ::cereal::MapdOut::DisplayLimitStatus>(
+      ::capnp::bounded<37>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::MapdOut::DisplayLimitStatus MapdOut::Builder::getDisplayLimitStatus() {
+  return _builder.getDataField< ::cereal::MapdOut::DisplayLimitStatus>(
+      ::capnp::bounded<37>() * ::capnp::ELEMENTS);
+}
+inline void MapdOut::Builder::setDisplayLimitStatus( ::cereal::MapdOut::DisplayLimitStatus value) {
+  _builder.setDataField< ::cereal::MapdOut::DisplayLimitStatus>(
+      ::capnp::bounded<37>() * ::capnp::ELEMENTS, value);
+}
+
+inline float MapdOut::Reader::getDisplayLimit() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+
+inline float MapdOut::Builder::getDisplayLimit() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+inline void MapdOut::Builder::setDisplayLimit(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t LearningControlEvidence::Reader::getVersion() const {

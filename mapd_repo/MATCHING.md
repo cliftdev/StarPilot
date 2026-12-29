@@ -7,3 +7,9 @@ No candidates produce `noMatch`. One candidate uses the current loaded tile's wa
 Adjacent OSM ways, junctions, and parallel roads may overlap this conservative uncertainty envelope. Availability will therefore decrease, including some ordinary transitions between adjoining segments. A sole candidate remains unqualified: a tile can omit a road, be stale or wrong, or provide inaccurate geometry/posted limits. This change does not activate the StarPilot SLC map consumer or grant map speed-limit authority.
 
 The packed synthetic-tile tests cover parallel and crossing competitors, prior sticky and predicted ways, empty tile and new-fix recovery, duplicate IDs, a sole road admitted only by the broad envelope, genuinely unique direction-sensitive one-way roads, and no posted limit. A 64/256/1024-way benchmark checks enumeration cost; it does not establish worst-case device performance or justify a spatial index.
+
+## The willing answer for a sign (`--display-limit`)
+
+`mapd --shadow --display-limit` also fills `displayLimitStatus` and `displayLimit`. They are for a sign that only shows the limit: a number, never a road. Everything above, and every other field, stays as it is byte for byte, and without the flag the two fields keep their defaults (`notComputed`, 0). The host passes the flag for the Ram 2500 HD while its limit is display only (`openpilot/starpilot/speed_limits/display_map.py`). Nothing that acts on a limit, names a road or looks ahead may read them.
+
+The rules are in `display_limit.go`. They start from the same plausible roads as the strict match, minus those at more than 45 degrees to the truck's heading, one-way or not. A sole road that is left gives its limit (or `noLimit`) if it passes the narrower selection threshold and lies within 15 degrees of the heading. Between 15 and 45 degrees a road is not believed, but it still counts as another road. Below 5 mph the last good heading is kept.

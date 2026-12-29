@@ -68,4 +68,4 @@ def test_runtime_wires_the_hold():
   src = open(os.path.join(os.path.dirname(__file__), "..", "runtime.py")).read()
   assert "self.map_hold = MapDisplayHold()" in src
   assert "display_only=not self.settings.enabled" in src
-  assert src.count("self.map_hold.reset()") == 2
+  assert src.count("self.map_hold.reset()") == 3  # source off, maps not selected, and on the Ram HD a road without a limit

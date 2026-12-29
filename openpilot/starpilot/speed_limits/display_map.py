@@ -1,0 +1,68 @@
+"""Ram HD, display only: the limit sign takes the map's more willing answer (mapd --display-limit, mapd_repo/display_limit.go).
+
+mapd names a road only while no other one is near, because its answer may drive a speed control. On this truck's drives another road was
+near for 60% of the driving. The willing answer is less strict (its rules are in display_limit.go). It is a number for a sign and names
+no road, so nothing else may have it: the road's name, the preview of the next limit and every car whose speed
+can follow the map go on with the strict answer (map_source.py, map_observation.py), which mapd and Python work out as before.
+"""
+import hashlib
+import json
+from dataclasses import replace
+
+from openpilot.starpilot.speed_limits import acceptance as acc
+from openpilot.starpilot.speed_limits import map_source as ms
+from openpilot.starpilot.speed_limits import old_limit
+from openpilot.starpilot.speed_limits.map_observation import repair_legacy_map_speed
+
+NOT_COMPUTED = 'notComputed'  # mapd runs without the flag
+
+
+def wanted(params, CP) -> bool:
+  """For the manager: may mapd work out the willing answer? Never fails, and other cars don't get past the first line."""
+  if not old_limit.applies(CP, True):
+    return False
+  try:
+    import os
+    from openpilot.starpilot.feature_runtime import slc_runtime_settings
+    return old_limit.applies(CP, not slc_runtime_settings(params, CP, os.environ).enabled)
+  except Exception:
+    return False
+
+
+def willing_frame(road, frame: ms.MapFrame) -> tuple[ms.MapFrame, bool]:
+  """The message as if the willing answer were its match, for MapTracker's checks of order and age; and whether there is one."""
+  status = str(road.displayLimitStatus)
+  known = {'limit': 'matchedLimit', 'noLimit': 'matchedNoLimit'}.get(status)
+  if known is None:
+    lost = frame.status if frame.status in ms.LOSSES else 'noMatch'
+    return replace(frame, event_valid=False, status=lost, speed_mps=0.0, tile_loaded=False, way_id=0), status != NOT_COMPUTED
+  speed = float(road.displayLimit) if known == 'matchedLimit' else 0.0
+  # way_id 1 stands for "some road": which one isn't known, and it leaves this file nowhere.
+  return replace(frame, event_valid=True, status=known, speed_mps=speed, tile_loaded=True, way_id=1, way_selection='current'), True
+
+
+class DisplayMap:
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.tracker = ms.MapTracker()
+    self.no_limit = False  # the road is known and the map has no limit for it
+    self.willing = False  # mapd works it out; without it the strict answer goes on
+
+  def step(self, strict: acc.Observation, road, frame: ms.MapFrame | None, *, strict_no_limit: bool, received: bool, now_boot_ns: int,
+           transport_alive: bool, drive_session: str, car_fingerprint: str) -> acc.Observation:
+    """The sign's answer. road is the message that frame was copied from; strict is what everything else gets."""
+    if received and frame is not None:
+      frame, self.willing = willing_frame(road, frame)
+    evidence = self.tracker.step(frame, received=received, now_boot_ns=now_boot_ns, transport_alive=transport_alive)
+    if not self.willing:
+      self.no_limit = strict_no_limit
+      return strict
+    self.no_limit = evidence.kind == 'matched_no_limit_unqualified'
+    if evidence.kind != 'matched_limit_unqualified':
+      return evidence.observation
+    speed = repair_legacy_map_speed(evidence.speed_mps)
+    identity = hashlib.sha256(json.dumps((drive_session, car_fingerprint, 'display', speed), separators=(',', ':')).encode()).hexdigest()
+    return acc.Observation(acc.ObservationKind.VALID, acc.Candidate('map',
+      acc.ObservationIdentity(acc.IdentityKind.GEOGRAPHIC, value=identity), speed))
