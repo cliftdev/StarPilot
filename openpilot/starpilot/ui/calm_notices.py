@@ -8,7 +8,10 @@ matters: selfdrived also writes "Car Detected in Blindspot" and "Automatic Chang
 
 "Steer Left" is information only while it passes: an automatic lane change starts with it for one frame of the driving model
 (0.05 s in all 11 recorded ones). When it stays, the truck waits for the driver's push and won't change lanes by itself, for
-example with cruise off. Then it is shown at full size as before.
+example with cruise off. Then it is shown at full size as before. "Automatic Lane Change Pending" is one constant below; at night
+the screen is bright for it either way (night_screen.py).
+
+An error in here must not cost an alert or the screen: the first one switches the signs off until the display starts again.
 
 The choice (Visuals, "small notices") is kept in a file next to the settings, as the large screen's wheel rotation is, so
 an older version ignores it. Without a choice it is on in the Ram HD and off in every other car.
@@ -21,6 +24,7 @@ import re
 from typing import Any
 
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, manual_slc_confirmation
@@ -30,13 +34,18 @@ from openpilot.starpilot.ui.raylib import rl
 DEFAULT_ON_CAR = "RAM_HD_5TH_GEN"
 _KEY = "CalmNotices"
 
+# "Automatic Lane Change Pending / Check surroundings; steer to confirm now": the second (up to 5 s, as set) before an automatic lane
+# change. False: a small arrow with "check". True: the full-size notice, as before.
+PENDING_FULL_SIZE = False
+PENDING = "Automatic Lane Change Pending"
+
 # (alert, its wording): (word on the sign, arrow: -1 left, 1 right, None as the turn signal, 0 no arrow)
 NOTICES = {
   ("laneChange/warning", "Changing Lanes"): ("", None),
   ("preLaneChangeLeft/warning", "Steer Left"): ("steer", -1),
   ("preLaneChangeRight/warning", "Steer Right"): ("steer", 1),
-  ("preLaneChangeLeft/warning", "Automatic Lane Change Pending"): ("check", -1),
-  ("preLaneChangeRight/warning", "Automatic Lane Change Pending"): ("check", 1),
+  ("preLaneChangeLeft/warning", PENDING): ("check", -1),
+  ("preLaneChangeRight/warning", PENDING): ("check", 1),
   ("reverseGear/permanent", "Reverse"): ("reverse", 0),
   ("selfdriveInitializing/permanent", "System Initializing"): ("starting", 0),
 }
@@ -79,6 +88,13 @@ def write_choice(params: Any, on: bool, expected: bytes | None, authorized: Call
   return result.committed and result.verified
 
 
+def current_choice(params: Any, car_params: Any) -> bool:
+  try:
+    return calm_notices_on(*read_choice(params), car_params)
+  except Exception:
+    return False  # full-size alerts
+
+
 def calm_notices_on(raw: bytes | None, readable: bool, car_params: Any) -> bool:
   if readable and raw in (b"0", b"1"):
     return raw == b"1"
@@ -98,7 +114,7 @@ def notice_for(alert: OnroadAlert, state: OnroadState) -> Notice | None:
   if alert.alert_type == BOOKMARK:
     wording = BOOKMARK_TEXT.fullmatch(alert.text1.lower())
     return Notice(wording[1]) if wording else None
-  if (known := NOTICES.get((alert.alert_type, alert.text1))) is None:
+  if (known := NOTICES.get((alert.alert_type, alert.text1))) is None or PENDING_FULL_SIZE and alert.text1 == PENDING:
     return None
   word, direction = known
   if direction is None:
@@ -114,9 +130,31 @@ class CalmNotices:
     self._notice: Notice | None = None
     self._covers = False
     self._asked_ns: int | None = None
+    self._failed = False
+
+  def _guarded(self, step: Callable, otherwise: Any, *args: Any) -> Any:
+    if self._failed:
+      return otherwise
+    try:
+      return step(*args)
+    except Exception:
+      self._failed = True
+      cloudlog.exception("small notices failed, every alert at full size")
+      return otherwise
 
   def take(self, state: OnroadState) -> tuple[OnroadAlert, Notice | None]:
     """The alert left to draw at full size, and the notice to draw small instead."""
+    return self._guarded(self._take, (state.alert, None), state)
+
+  def covers(self, x: float, y: float, width: float, height: float) -> bool:
+    """Widgets that sit where the sign is drawn step aside for it, as they do for every alert."""
+    return self._guarded(self._covers_place, False, x, y, width, height)
+
+  def render(self, state: OnroadState, notice: Notice | None) -> bool:
+    """False: it could not be drawn, and the alert it stands for has to be shown."""
+    return self._guarded(self._render, False, state, notice)
+
+  def _take(self, state: OnroadState) -> tuple[OnroadAlert, Notice | None]:
     self._covers = self._notice is not None and state.alert.size == AlertSize.NONE  # still fading out
     notice = notice_for(state.alert, state) if state.appearance.calm_notices else None
     if notice is None or notice.text != ASKS:
@@ -133,12 +171,11 @@ class CalmNotices:
     self._covers = True
     return OnroadAlert(), notice
 
-  def covers(self, x: float, y: float, width: float, height: float) -> bool:
-    """Widgets that sit where the sign is drawn step aside for it, as they do for every alert."""
+  def _covers_place(self, x: float, y: float, width: float, height: float) -> bool:
     return self._covers and (x < CENTER_X + MAX_WIDTH / 2 and CENTER_X - MAX_WIDTH / 2 < x + width and
                              y < CENTER_Y + ARROW_HEIGHT / 2 and CENTER_Y - ARROW_HEIGHT / 2 < y + height)
 
-  def render(self, state: OnroadState, notice: Notice | None) -> None:
+  def _render(self, state: OnroadState, notice: Notice | None) -> bool:
     if notice is not None:
       self._notice = notice
     if notice is None and state.alert.size != AlertSize.NONE:
@@ -147,7 +184,7 @@ class CalmNotices:
     if self._notice is None or alpha <= 0.02:
       if notice is None:
         self._notice = None
-      return
+      return True
     if self._notice.direction:
       self._arrow(self._notice, alpha)
     elif self._notice.text:
@@ -155,6 +192,7 @@ class CalmNotices:
       while size > 20 and self.fonts.measure(self._notice.text, FontRole.MEDIUM, size).width > MAX_WIDTH:
         size -= 1
       self._text(self._notice.text, size, CENTER_X - self.fonts.measure(self._notice.text, FontRole.MEDIUM, size).width / 2, alpha)
+    return True
 
   def _arrow(self, notice: Notice, alpha: float) -> None:
     from openpilot.system.ui.lib.application import gui_app

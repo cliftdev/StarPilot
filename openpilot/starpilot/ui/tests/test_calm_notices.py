@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from PIL import Image, ImageChops
 import pytest
@@ -16,7 +16,7 @@ from openpilot.starpilot.lateral.lane_change_status_wire import Phase, alert_wor
 from openpilot.starpilot.ui import calm_notices
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance
-from openpilot.starpilot.ui.calm_notices import NOTICES, CalmNotices, Notice, calm_notices_on, notice_for, read_choice, write_choice
+from openpilot.starpilot.ui.calm_notices import NOTICES, CalmNotices, Notice, calm_notices_on, current_choice, notice_for, read_choice, write_choice
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 from openpilot.starpilot.ui.navigation_state import NavigationDisplay
 from openpilot.starpilot.ui.onroad import OnroadView
@@ -26,6 +26,7 @@ from openpilot.starpilot.ui.presentation import BitmapFonts, Profile, default_fo
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter
 from openpilot.starpilot.ui.shell import ShellMode
+from openpilot.starpilot.ui.tests.test_night_screen import comma_four_alerts
 from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ui_fake
 
 NAMES = {value: name for name, value in log.OnroadEvent.EventName.schema.enumerants.items()}
@@ -177,6 +178,113 @@ def test_a_real_alert_removes_the_sign_at_once():
     assert left == serious.alert and notice is None and not calm.covers(154, 0, 168, 44)
     calm.render(serious, notice)
     arrow.assert_not_called()
+
+
+def view_of():
+  """The comma four's driving view with everything around the alerts left out: only take(), the alert's own renderer and the sign."""
+  fonts = Mock(profile=Profile.COMPACT, measure=lambda *_args, **_kwargs: NS(width=50, height=30))
+  view = OnroadView(fonts, Path("openpilot/selfdrive/assets"), camera_layer=lambda *_: None)
+  view._prepare_compact_fade = view._driving_mode = view._clock = view._weather = view._preview_badge = Mock()
+  view.navigation, view.compact_sidebar, view.compact_hud = Mock(), Mock(), Mock()
+  view.torque_bar, view.alert = Mock(), Mock()
+  return view
+
+
+@pytest.fixture
+def no_graphics():
+  with (patch("openpilot.starpilot.ui.onroad.rl", MagicMock()), patch("openpilot.starpilot.ui.onroad.clip"),
+        patch("openpilot.starpilot.ui.onroad.render_rear_fog"), patch("openpilot.starpilot.ui.onroad.render_compact_half_borders")):
+    yield
+
+
+def drawn(view, current):
+  """The alerts given to the alert renderer for one picture."""
+  view.alert.render.reset_mock()
+  view._compact(current)
+  return [call.args[1] for call in view.alert.render.call_args_list if call.args[1].size != AlertSize.NONE]
+
+
+def test_every_alert_that_is_not_on_the_list_reaches_the_screen_untouched(no_graphics):
+  view, count = view_of(), 0
+  with patch.object(CalmNotices, "_arrow"), patch.object(CalmNotices, "_text"):
+    for name, alert in comma_four_alerts():
+      status = int(alert.alert_status)
+      real = OnroadAlert(SIZES[int(alert.alert_size)], alert.alert_text_1, alert.alert_text_2, status == 2, name, status == 1, int(alert.visual_alert))
+      small = (real.alert_type, real.text1) in NOTICES or real.alert_type == "userBookmark/permanent"
+      assert drawn(view, state(real)) == ([] if small else [real])
+      count += not small
+    for text in ("Car Detected in Blindspot", "Automatic Change Unavailable", "Lane Change Pending"):
+      real = shown("preLaneChangeLeft/warning", text, AlertSize.MID)
+      assert drawn(view, state(real)) == [real]
+    unresponsive = OnroadAlert(AlertSize.FULL, "TAKE CONTROL IMMEDIATELY", "System Unresponsive", True)  # the screen's own
+    assert drawn(view, state(unresponsive)) == [unresponsive]
+  assert count >= 149
+
+
+def test_a_real_alert_is_on_the_picture_exactly_as_without_small_notices():
+  owns_context = not rl.is_window_ready()
+  if owns_context:
+    rl.init_window(128, 128, "Small notices")
+  try:
+    target = rl.load_render_texture(536, 240)
+    real = OnroadAlert(AlertSize.FULL, "TAKE CONTROL IMMEDIATELY", "Camera Malfunction", True, "cameraMalfunction/immediateDisable")
+    with BitmapFonts(Profile.COMPACT, default_font_directory()) as fonts:
+      frames = []
+      for calm, alert in ((True, real), (False, real), (True, OnroadAlert())):
+        view = OnroadView(fonts, Path("openpilot/selfdrive/assets"), camera_layer=lambda *_: rl.draw_rectangle(0, 0, 476, 240, rl.DARKGRAY))
+        frames.append(pixels(view, state(alert, appearance=OnroadAppearance(calm_notices=calm)), target))
+        view.close()
+    rl.unload_render_texture(target)
+    assert ImageChops.difference(frames[0], frames[1]).getbbox() is None
+    red = sum(1 for r, g, b in frames[0].getdata() if r > 120 and g < 60 and b < 60)
+    white = sum(1 for r, g, b in frames[0].getdata() if min(r, g, b) > 200)
+    assert red > 20_000 and white > 1_000, (red, white)
+    assert ImageChops.difference(frames[0], frames[2]).getbbox() is not None
+  finally:
+    if owns_context:
+      rl.close_window()
+
+
+@pytest.mark.parametrize("broken", ["_take", "_covers_place", "_render", "_arrow", "_text", "notice_for", "manual_slc_confirmation"])
+def test_an_error_in_the_small_notices_gives_the_full_size_alert_in_the_same_picture(broken, no_graphics):
+  steer = (shown("reverseGear/permanent", "Reverse", AlertSize.FULL) if broken == "_text" else  # a sign without an arrow
+           shown("preLaneChangeLeft/warning", "Steer Left", AlertSize.MID))
+  view = view_of()
+  view.navigation.render = lambda current: view.calm_notices.covers(154, 0, 168, 44)
+  owner = CalmNotices if hasattr(CalmNotices, broken) else calm_notices
+  others = [patch.object(CalmNotices, name) for name in ("_arrow", "_text") if name != broken]
+  with patch.object(owner, broken, side_effect=RuntimeError("broken")), patch.object(calm_notices.cloudlog, "exception") as noted:
+    for other in others:
+      other.start()
+    try:
+      seen = [drawn(view, state(steer, border_signals=LEFT, observed_ns=10**9 + index)) for index in range(1 + 10)]
+    finally:
+      for other in others:
+        other.stop()
+    first = next(index for index, alerts in enumerate(seen) if alerts)
+    assert first <= (1 if broken in ("_covers_place", "_arrow", "_text") else 0)  # its sign was still fading in, or stood
+    assert all(alerts == [steer] for alerts in seen[first:])
+    noted.assert_called_once()  # not sixty times a second
+  # and it stays like this for other notices and real alerts
+  assert drawn(view, state(CHANGING, border_signals=LEFT)) == [CHANGING]
+  serious = shown("steerSaturated/warning", "Take Control", AlertSize.MID, user_prompt=True)
+  assert drawn(view, state(serious)) == [serious] and not view.calm_notices.covers(154, 0, 168, 44)
+
+
+def test_an_unreadable_choice_gives_full_size_alerts():
+  for broken in ("read_choice", "calm_notices_on"):
+    with patch.object(calm_notices, broken, side_effect=RuntimeError("broken")):
+      assert current_choice(None, RAM) is False
+
+
+@pytest.mark.parametrize("full_size", [False, True])
+def test_the_automatic_change_is_one_constant(full_size):
+  pending = shown("preLaneChangeRight/warning", "Automatic Lane Change Pending", AlertSize.MID)
+  with patch.object(calm_notices, "PENDING_FULL_SIZE", full_size):
+    alert, notice = CalmNotices(Mock()).take(state(pending))
+    assert (alert, notice) == ((pending, None) if full_size else (OnroadAlert(), Notice("check", 1)))
+    assert notice_for(CHANGING, state()) is not None
+  assert calm_notices.PENDING_FULL_SIZE is False
 
 
 def test_the_sign_fades_out():

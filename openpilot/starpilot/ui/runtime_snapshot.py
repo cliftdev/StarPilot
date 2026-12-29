@@ -33,7 +33,7 @@ from openpilot.starpilot.ui.drive_mode_notice import DriveModeNotice
 from openpilot.starpilot.controllers.mode_actions import SwitchbackStatusOwner
 from openpilot.starpilot.ui.wheel_feedback import observe_wheel_acceleration
 from openpilot.starpilot.ui.wheel_rotation import observe_wheel_rotation, read_rotation
-from openpilot.starpilot.ui.calm_notices import calm_notices_on, read_choice
+from openpilot.starpilot.ui.calm_notices import current_choice
 from openpilot.starpilot.ui.torque_feedback import observe_torque_feedback
 from openpilot.starpilot.ui.live_developer_sidebar import DeveloperMetrics
 
@@ -448,8 +448,8 @@ class RuntimeSnapshotAdapter:
       self._customization_value['layouts']['large']['steering_wheel'].pop('rotate', None)
       if rotation_readable and rotation_raw == b'1':
         self._customization_value['layouts']['large']['steering_wheel']['rotate'] = True
-      self._appearance_value = replace(onroad_appearance(self.ui_state.params), calm_notices=calm_notices_on(
-        *read_choice(self.ui_state.params), getattr(self.ui_state, "CP", None)))
+      self._appearance_value = replace(onroad_appearance(self.ui_state.params),
+                                       calm_notices=current_choice(self.ui_state.params, getattr(self.ui_state, "CP", None)))
       self._navigation_enabled = _flag(self.ui_state.params, "NavigationEnabled")
       self._show_curve_status = _flag(self.ui_state.params, "ShowCSCStatus")
       try:

@@ -496,6 +496,7 @@ class OnroadView:
 
   def _compact(self, state: OnroadState) -> None:
     calm = getattr(self, "calm_notices", None)
+    full_size = state.alert
     alert, notice = calm.take(state) if calm is not None else (state.alert, None)
     state = replace(state, alert=alert) if notice is not None else state
     frame = rl.Rectangle(0, 0, 476, 240)
@@ -566,8 +567,8 @@ class OnroadView:
          (pip_layer := self._legacy_pip_layer(state)) is not None:
         pip_layer(frame, state)
       self.alert.render(frame, state.alert, signal_direction=direction)
-      if calm is not None:
-        calm.render(state, notice)
+      if calm is not None and not calm.render(state, notice) and notice is not None:
+        self.alert.render(frame, full_size, signal_direction=direction)
     finally:
       clip.end_scissor_mode()
     self._preview_badge(state)
