@@ -17,14 +17,30 @@ from openpilot.starpilot.speed_limits.map_observation import repair_legacy_map_s
 NOT_COMPUTED = 'notComputed'  # mapd runs without the flag
 
 
+def vehicle(params, CP):
+  """The manager starts mapd half a second into a drive, five seconds before the vehicle is recognized. Until then the last known one counts.
+
+  A wrong guess does no harm: the flag only fills two extra fields, and on another car nobody reads them (old_limit.applies).
+  """
+  if getattr(CP, 'carFingerprint', None):
+    return CP
+  from opendbc.car.structs import car
+  from openpilot.cereal import messaging
+  from openpilot.starpilot.schema_cache import get_cache
+  saved = get_cache(params, 'CarParamsPersistent')
+  return None if saved is None else messaging.log_from_bytes(saved, car.CarParams)
+
+
 def wanted(params, CP) -> bool:
-  """For the manager: may mapd work out the willing answer? Never fails, and other cars don't get past the first line."""
-  if not old_limit.applies(CP, True):
-    return False
+  """For the manager, asked before every start of mapd: may it work out the willing answer? Never fails.
+
+  Nothing heavy may be loaded here: the loop that asks also starts the cameras and the driving model. So this looks at the same thing as
+  slc_runtime_settings, which never controls the speed of a car whose pedals openpilot doesn't have, without its imports (0.3 s here,
+  more than a second on the comma).
+  """
   try:
-    import os
-    from openpilot.starpilot.feature_runtime import slc_runtime_settings
-    return old_limit.applies(CP, not slc_runtime_settings(params, CP, os.environ).enabled)
+    CP = vehicle(params, CP)
+    return CP is not None and old_limit.applies(CP, not CP.openpilotLongitudinalControl)
   except Exception:
     return False
 

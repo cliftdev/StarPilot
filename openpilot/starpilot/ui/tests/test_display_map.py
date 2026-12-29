@@ -1,11 +1,15 @@
 """Ram HD, display only: the sign takes mapd's more willing answer. Other cars, control mode and every other reader never notice it."""
+import subprocess
+import sys
 from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.car import structs
 from opendbc.car.chrysler.values import CAR
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.starpilot.maps import shadow_lifecycle as shadow
+from openpilot.starpilot.schema_cache import put_cache
 from openpilot.starpilot.speed_limits import display_map as dm
 from openpilot.starpilot.speed_limits.map_source import copy_frame
 from openpilot.starpilot.speed_limits.tests.test_maps_runtime import packet
@@ -128,6 +132,20 @@ def test_the_truck_only_ever_shows_it(tmp_path, saved):
     assert output.result.ceiling is None and output.command is None and not (wire.hasCeiling or wire.hasPending or wire.hasAccepted)
 
 
+def test_mapd_starts_before_the_truck_is_recognized(tmp_path):
+  """In the truck's logs mapd runs 0.6 s into a drive and carParams come after 5 to 7 s. It keeps the arguments it was started with."""
+  empty = structs.car.CarParams.new_message()
+  for name, saved, flagged in (('hd', CAR.RAM_HD_5TH_GEN, True), ('1500', CAR.RAM_1500_5TH_GEN, False), ('nothing', None, False), ('damaged', b'x', False)):
+    truck = Truck(tmp_path / name)
+    if isinstance(saved, bytes):
+      truck.ui.params.put('CarParamsPersistent', saved, block=True)
+    elif saved is not None:
+      put_cache(truck.ui.params, 'CarParamsPersistent', Truck(tmp_path / f'{name} seen', saved).cp, block=True)
+    process = shadow.MapdShadowProcess()
+    assert process.should_run(True, truck.ui.params, empty)
+    assert ('--display-limit' in process.cmdline) is flagged, name
+
+
 def test_mapd_gets_the_flag_only_for_this_truck_and_only_to_show(tmp_path, monkeypatch):
   flag, plain = [*shadow.SHADOW_COMMAND, '--display-limit'], list(shadow.SHADOW_COMMAND)
 
@@ -143,7 +161,18 @@ def test_mapd_gets_the_flag_only_for_this_truck_and_only_to_show(tmp_path, monke
   for car in (CAR.RAM_1500_5TH_GEN, CAR.JEEP_GRAND_CHEROKEE_2019, HYUNDAI.HYUNDAI_IONIQ_5):
     assert command(car) == command(car, HIS | {'SpeedLimitController': True}) == plain
   assert command(CAR.RAM_HD_5TH_GEN, proc=object()) == plain, 'a running mapd keeps the arguments it was started with'
-  monkeypatch.setattr('openpilot.starpilot.feature_runtime.slc_runtime_settings', lambda *_, **__: NS(enabled=True))
+  monkeypatch.setattr(dm, 'vehicle', lambda *_: NS(carFingerprint=CAR.RAM_HD_5TH_GEN, openpilotLongitudinalControl=True))
   assert command(CAR.RAM_HD_5TH_GEN) == plain, 'no guesses for speed control'
-  monkeypatch.setattr('openpilot.starpilot.feature_runtime.slc_runtime_settings', lambda *_, **__: 1 / 0)
+  monkeypatch.setattr(dm, 'vehicle', lambda *_: 1 / 0)
   assert command(CAR.RAM_HD_5TH_GEN) == plain, 'an error here must not stop the manager'
+
+
+def test_the_start_of_a_drive_loads_nothing_heavy():
+  """The manager asks in the loop that also starts the cameras and the driving model."""
+  code = """import sys
+from opendbc.car import structs
+from openpilot.common.params import Params
+from openpilot.starpilot.speed_limits import display_map as dm
+assert dm.wanted(Params(), structs.car.CarParams.new_message(carFingerprint=dm.old_limit.CAR))
+print('openpilot.starpilot.feature_runtime' in sys.modules)"""
+  assert subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True).stdout.strip() == 'False'
