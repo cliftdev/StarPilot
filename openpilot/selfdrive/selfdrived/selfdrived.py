@@ -64,7 +64,7 @@ from openpilot.starpilot.controllers.mode_actions import SwitchbackStatusOwner, 
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.conditional_mode.runtime_settings import (ConditionalSettingsOwner, experimental_requested, read_mode_sources)
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
-from openpilot.starpilot.feature_runtime import enabled as feature_enabled
+from openpilot.starpilot.feature_runtime import enabled as feature_enabled, limit_can_control_speed
 from openpilot.starpilot.nostalgia import LONGITUDINAL_ONLY_EVENTS, aol_no_entry, paddle_cancel, physical_cancel, saved_enabled as nostalgia_saved_enabled
 from openpilot.starpilot.lateral.low_speed_advisory import LowSpeedAdvisory, advisory_eligible
 from openpilot.starpilot.lateral.lane_change_status_wire import alert_wording, decode as decode_lane_status, fresh_for_model
@@ -96,6 +96,8 @@ HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
 
 
 class SelfdriveD:
+  map_only_shows = False
+
   def __init__(self, CP=None):
     self.params = Params()
 
@@ -109,6 +111,7 @@ class SelfdriveD:
     else:
       self.CP = CP
 
+    self.map_only_shows = not limit_can_control_speed(self.CP, os.environ)
     self.aol_replay = feature_enabled(self.params, self.CP, 'aol', os.environ)
     self.ordinary_axis_ack_required = axis_policy_for(self.CP).ordinary_axis_ack_required
     self.aol_cruise_main_required = axis_policy_for(self.CP).cruise_main_required
@@ -283,7 +286,7 @@ class SelfdriveD:
       self.events.add(EventName.dashcamMode, static=True)
 
   def update_process_health(self) -> bool:
-    not_running = driving_process_failures(self.sm['managerState'].processes) - {'ui'}
+    not_running = driving_process_failures(self.sm['managerState'].processes, map_only_shows=self.map_only_shows) - {'ui'}
     if self.sm.recv_frame['managerState'] and not_running:
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
@@ -974,7 +977,7 @@ class SelfdriveD:
         self.sm['deviceMotion'].inputsOK is False or self.sm['deviceMotion'].posenetOK is False or
         self.sm.seen['vehicleParameters'] and not self.sm['vehicleParameters'].valid or
         any(self.sm['radarState'].radarErrors.to_dict().values()) or
-        driving_process_failures(self.sm['managerState'].processes)):
+        driving_process_failures(self.sm['managerState'].processes, map_only_shows=self.map_only_shows)):
       return 0
     session, source, published, deadline, producer, epoch, lateral, longitudinal, active_lateral, active_longitudinal = proof
     ordinary = bool(active_longitudinal and self.enabled and self.active)

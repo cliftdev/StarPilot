@@ -97,11 +97,19 @@ def slc_transport_capable(cp, environment: Mapping[str, str]) -> bool:
               display_supported(cp))
 
 
+def limit_can_control_speed(cp, environment: Mapping[str, str]) -> bool:
+  """Can a speed limit ever reach this car's speed? If not, slc_runtime_settings makes every session display only, whatever is saved.
+
+  Also decides whether a dead map program matters for driving (process_health.py), so both change together.
+  """
+  from opendbc.car.hyundai.software_cruise import selected as button_cruise_selected
+  return bool(environment.get('SLC_REPLAY_RUNTIME') == '1' or longitudinal_supported(cp) or button_cruise_selected(cp))
+
+
 def slc_runtime_settings(params, cp, environment: Mapping[str, str], *, saved_slc: SlcSettings | None = None):
   """Stock display startup cannot inherit a saved speed-control request."""
   settings = read_slc_settings(params) if saved_slc is None else saved_slc
-  from opendbc.car.hyundai.software_cruise import selected as button_cruise_selected
-  if environment.get('SLC_REPLAY_RUNTIME') != '1' and not (longitudinal_supported(cp) or button_cruise_selected(cp)):
+  if not limit_can_control_speed(cp, environment):
     return replace(settings, enabled=False, display=settings.display or settings.enabled, acceptance=replace(settings.acceptance, display_only=True))
   return settings
 
