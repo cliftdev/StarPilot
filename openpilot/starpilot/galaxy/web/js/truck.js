@@ -4,7 +4,8 @@ import { GxState } from "./state.js"
 
 // Live values of the Ram 2500 HD and its last drives. Read only and quiet: no alerts, no sounds, nothing is ever sent.
 export const POLL_MS = 1000
-export const HOLD_MS = 4000
+export const OLD_MS = 2000  // since the last reply: the values are marked as old
+export const HOLD_MS = 4000  // and here they go
 const STATES = ["current", "waiting", "off", "other-vehicle", "unavailable"]
 const NUMBERS = ["speedMph", "engineRpm", "torqueLbFt", "horsepower", "boostPsi", "coolantF", "intakeF", "outsideF", "batteryVolts",
   "fuelGallons", "rangeMiles", "economyMpg", "cruiseSetMph"]
@@ -31,17 +32,30 @@ export class TruckFeed {
     Object.assign(this, { publish, unauthorized, fetcher, now, later, cancel })
     this.active = false
     this.generation = 0
-    this.timer = this.deadline = this.request = null
+    this.timer = this.deadline = this.request = this.aging = null
     this.receivedAt = -Infinity
   }
-  start() { this.stop(); this.active = true; this.receivedAt = -Infinity; this.publish({ state: "waiting", values: null }); return this.load() }
+  start() { this.stop(); this.active = true; this.receivedAt = -Infinity; this.publish({ state: "waiting", values: null, old: false }); return this.load() }
   stop() {
     this.active = false
     this.generation++
     this.cancel(this.timer)
     this.cancel(this.deadline)
+    this.cancel(this.aging)
     this.request?.abort()
-    this.timer = this.deadline = this.request = null
+    this.timer = this.deadline = this.request = this.aging = null
+  }
+  // Goes by the clock alone, so it also works while a request hangs.
+  received(live) {
+    this.receivedAt = this.now()
+    this.cancel(this.aging)
+    this.aging = null
+    this.publish({ ...live, old: false })
+    if (live.state !== "current") return
+    this.aging = this.later(() => {
+      this.publish({ ...live, old: true })
+      this.aging = this.later(() => { this.aging = null; this.publish({ state: "unavailable", values: null, old: false }) }, HOLD_MS - OLD_MS)
+    }, OLD_MS)
   }
   async load() {
     if (!this.active || this.request) return
@@ -51,8 +65,8 @@ export class TruckFeed {
       this.deadline = this.request = null
       this.timer = this.later(() => { this.timer = null; this.load() }, Math.max(100, POLL_MS - (this.now() - started)))
     }
-    // One lost reply keeps the last values for a moment; after that the page says so instead of showing old ones.
-    const missed = () => { if (this.now() - this.receivedAt > HOLD_MS) this.publish({ state: "unavailable", values: null }) }
+    // One lost reply changes nothing yet: received() marks the values and takes them away in time.
+    const missed = () => { if (this.now() - this.receivedAt >= HOLD_MS) this.publish({ state: "unavailable", values: null, old: false }) }
     this.deadline = this.later(() => {
       if (generation !== this.generation) return
       this.generation++
@@ -72,8 +86,7 @@ export class TruckFeed {
       }
       if (!response.ok) throw new Error("Truck values are unavailable")
       const data = validateTruck(body)
-      this.receivedAt = this.now()
-      this.publish({ state: data.state, values: data.values })
+      this.received({ state: data.state, values: data.values })
     } catch {
       if (generation !== this.generation) return
       missed()
@@ -141,7 +154,7 @@ const MESSAGES = {
 // The page itself, without any connection, so the recorded preview shows exactly the same thing.
 export const TruckView = {
   name: "TruckView",
-  props: { state: { type: String, required: true }, values: { type: Object, default: null }, drives: { type: Array, default: () => [] },
+  props: { state: { type: String, required: true }, values: { type: Object, default: null }, old: { type: Boolean, default: false }, drives: { type: Array, default: () => [] },
     drivesNote: { type: String, default: "" } },
   computed: {
     tiles() { return truckTiles(this.values) },
@@ -151,7 +164,8 @@ export const TruckView = {
   },
   methods: { shown },
   template: `
-    <div class="gx-truck">
+    <div class="gx-truck" :class="{ 'is-old': old }">
+      <p v-if="old" class="gx-truck__old" role="status"><span>Old values, no reply from the comma</span></p>
       <section v-if="state !== 'current' || !values" class="gx-card gx-truck__message"><strong>{{ message[0] }}</strong><p>{{ message[1] }}</p></section>
       <template v-else>
         <section class="gx-card gx-truck__drive" aria-label="Driving">
@@ -190,7 +204,7 @@ export const TruckPage = {
   name: "TruckPage",
   components: { GxState, TruckView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
-  data: () => ({ live: { state: "waiting", values: null }, stats: null }),
+  data: () => ({ live: { state: "waiting", values: null, old: false }, stats: null }),
   created() {
     this.feed = new TruckFeed({ publish: live => { this.live = live }, unauthorized: this.unauthorized })
     this.history = new DriveStatsFeed({ publish: update => { this.stats = update.data }, unauthorized: this.unauthorized })
@@ -220,6 +234,6 @@ export const TruckPage = {
     <div class="gx-view">
       <header class="gx-settings__header gx-page-header"><div><h2>Truck</h2></div></header>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
-      <TruckView v-else :state="live.state" :values="live.values" :drives="drives" :drives-note="drivesNote" />
+      <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" :drives-note="drivesNote" />
     </div>`,
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { HOLD_MS, POLL_MS, TruckFeed, TruckPage, TruckView, doorSummary, driveRows, truckModes, truckTiles, validateTruck } from "../web/js/truck.js"
+import { HOLD_MS, OLD_MS, POLL_MS, TruckFeed, TruckPage, TruckView, doorSummary, driveRows, truckModes, truckTiles, validateTruck } from "../web/js/truck.js"
 
 const values = { speedMph: 50, gear: "D5", engineRpm: 1500, torqueLbFt: 109, horsepower: 31, boostPsi: 10, coolantF: 194, intakeF: 68, outsideF: 68,
   batteryVolts: 14, fuelGallons: 13.2, rangeMiles: 200, economyMpg: 15, tiresPsi: [61, 63, 70, 72], towHaul: true, exhaustBrake: false,
@@ -84,7 +84,7 @@ function fixture() {
   await f.reply({}, 500)
   assert.equal(f.states.at(-1).state, "current")
   while (f.states.at(-1).state === "current") { await f.advance(POLL_MS); await f.reply({}, 500); assert.ok(f.requests.length < 10) }
-  assert.deepEqual(f.states.at(-1), { state: "unavailable", values: null })
+  assert.deepEqual(f.states.at(-1), { state: "unavailable", values: null, old: false })
   assert.ok(f.requests.length >= HOLD_MS / POLL_MS)
   // It recovers by itself.
   await f.advance(POLL_MS)
@@ -103,6 +103,41 @@ function fixture() {
   await f.advance(20000)
   assert.deepEqual([f.requests.length, f.timers.size, f.states.length], [count + 1, 0, published])
 }
+// Values are marked as old by the clock, whether requests hang or fail at once, and a new reply clears the mark.
+// The last reply comes at once or took a while, so that nothing else happens to fall on the same moments.
+for (const [fail, took] of [async () => {}, async f => f.reply({}, 500)].flatMap(fail => [[fail, 0], [fail, 300], [fail, 700]])) {
+  const f = fixture(), step = 100
+  f.feed.start()
+  await f.reply(current())
+  await f.advance(POLL_MS)
+  await f.advance(took)
+  await f.reply(current({ speedMph: 52 }))
+  let answered = f.requests.length
+  for (let age = step; age <= HOLD_MS + 3000; age += step) {
+    await f.advance(step)
+    if (f.requests.length > answered) { answered = f.requests.length; await fail(f) }
+    const { state, values, old } = f.states.at(-1)
+    assert.deepEqual([state, values?.speedMph, old], age < OLD_MS ? ["current", 52, false] : age < HOLD_MS ? ["current", 52, true] : ["unavailable", undefined, false], `${age} ms`)
+  }
+  while (f.requests.length === answered) await f.advance(step)
+  await f.reply(current({ speedMph: 53 }))
+  assert.deepEqual([f.states.at(-1).values.speedMph, f.states.at(-1).old], [53, false])
+}
+{
+  // Replies once a second never carry the mark, not even slow ones, and a page that was left never gets it.
+  const f = fixture()
+  f.feed.start()
+  for (let count = 0; count < 20; count++) { await f.advance(700); await f.reply(current()); await f.advance(POLL_MS - 700) }
+  assert.ok(f.states.every(state => state.old === false))
+  await f.reply(current())
+  f.feed.stop()
+  const published = f.states.length
+  await f.advance(20000)
+  assert.deepEqual([f.states.length, f.timers.size], [published, 0])
+}
+assert.match(TruckView.template, /'is-old': old/)
+assert.match(TruckView.template, /v-if="old"/)
+assert.match(TruckPage.template, /:old="live.old"/)
 for (const [status, body] of [[401, {}], [503, { code: "setup_required" }]]) {
   const f = fixture()
   f.feed.start()

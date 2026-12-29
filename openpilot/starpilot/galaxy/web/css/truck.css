@@ -7,6 +7,11 @@
 .gx-truck__message { display: grid; gap: var(--sp-1); padding-block: var(--sp-6) !important; text-align: center; }
 .gx-truck__message strong { font-size: var(--fs-xl); }
 .gx-truck__message p { color: var(--on-surface-variant); }
+.gx-truck.is-old > :not(.gx-truck__old, .gx-truck__drives) { opacity: .4; }
+/* Takes no room, so nothing jumps when it comes and goes; it stays in sight while the page is scrolled. */
+.gx-truck__old { position: sticky; top: var(--sp-6); z-index: 1; justify-self: center; height: 0; }
+.gx-truck > .gx-truck__old + .gx-card { margin-top: calc(-1 * var(--sp-3)); }
+.gx-truck__old span { display: block; transform: translateY(-55%); padding: var(--sp-2) var(--sp-4); border-radius: var(--radius-sm); background: var(--primary); color: var(--on-primary); font-weight: 700; white-space: nowrap; }
 .gx-truck__drive { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--sp-4) var(--sp-5); }
 .gx-truck__gear { display: grid; justify-items: center; min-width: 104px; }
 .gx-truck__gear strong { font-size: 68px; line-height: 1; letter-spacing: -.02em; }
