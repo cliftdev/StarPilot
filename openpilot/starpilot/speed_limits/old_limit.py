@@ -2,7 +2,9 @@
 
 The screen went on showing the drive's last number, for miles and looking like a current one. On this truck's drives with the map
 (181 minutes moving) that was 60 minutes. Now it is drawn dimmed (speed_limit_widget.py) and taken away when it is worth nothing.
-map_display_hold.py is untouched: for the first 10 seconds the number still counts as current.
+For the first 10 seconds the number still counts as current (map_display_hold.py): most gaps are on the same road. After a turn that ends
+after 4 seconds, and after 2 when the map says that the number isn't around any more (display_map.py). Ending it at once would be right a
+little more often and make the sign dim twice as often as it does.
 
 What tells a good old number from a bad one is the turn, not the age (all 510 gaps in which the truck drove on, compared with the map's
 next answer): without a turn the map came back with the same number in 97% of the gaps under a quarter mile and in all 15 longer ones on
@@ -25,6 +27,7 @@ FAR_M = 400.0
 INTERSTATE_MPS, INTERSTATE_FAR_M = 59.5 * CV.MPH_TO_MS, 2400.0
 SLOWED_MPS = 20.0 * CV.MPH_TO_MS
 OLD_S = 75.0
+TURNED_HOLD_S = 4.0
 MAX_STEP_S = 1.0  # a longer pause: the way and the turn aren't known
 
 
@@ -41,6 +44,10 @@ class OldLimit:
     self._limit: float | None = None  # the last answer, with the time and the truck's speed then
     self._answer_ns = self._last_ns = 0
     self._speed = self._way = self._turn = 0.0
+
+  def turned_off(self, now_ns: int) -> bool:
+    """The number must not count as current any longer."""
+    return self._limit is not None and abs(self._turn) > TURN_RAD and now_ns - self._answer_ns > TURNED_HOLD_S * 1e9
 
   def step(self, answer: acc.Observation, *, no_limit: bool, now_ns: int, speed_mps: float, curvature: float) -> None:
     """Every frame, with the map's own answer from before the hold. no_limit: it found the road, which has none."""

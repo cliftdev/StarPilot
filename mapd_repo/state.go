@@ -362,6 +362,7 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 	if s.ForDisplay {
 		output.SetDisplayLimitStatus(s.Display.Status)
 		output.SetDisplayLimit(s.Display.Mps)
+		output.SetDisplayOtherRoad(s.Display.OtherRoad)
 	}
 	if !s.RoadMatched() {
 		return msg, nil

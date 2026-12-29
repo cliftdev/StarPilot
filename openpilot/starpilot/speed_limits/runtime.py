@@ -398,12 +398,13 @@ class Runtime:
       answer = self.display_map.step(strict, sm['mapdOut'] if received else None, frame, strict_no_limit=self.map_source.way_id > 0,
         received=received, now_boot_ns=now_boot_ns, transport_alive=bool(sm.alive.get('mapdOut', False)),
         drive_session=self.session_id, car_fingerprint=str(CP.carFingerprint))
-      if self.display_map.willing and self.display_map.no_limit:
-        self.map_hold.reset()  # another road: the last number must not go on as a current one
       moving = _fresh(sm, 'carState', now_ns) and _fresh(sm, 'controlsState', now_ns)
       self.old_limit.step(answer, no_limit=self.display_map.no_limit, now_ns=now_ns,
                           speed_mps=float(sm['carState'].vEgo) if moving else math.nan,
                           curvature=float(sm['controlsState'].curvature) if moving else math.nan)
+      if (self.display_map.willing and self.display_map.no_limit or self.display_map.other_road(now_boot_ns) or
+          self.old_limit.turned_off(now_ns)):
+        self.map_hold.reset()  # another road: the last number must not go on as a current one
       return answer
     except Exception:
       self.sign_failed = self.old_limit.gone = True

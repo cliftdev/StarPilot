@@ -308,7 +308,41 @@ func TestDisplayLeavesOutWhatCannotBeALimit(t *testing.T) {
 			t.Fatalf("%v: the strict answer changed", limit)
 		}
 		d.fix(0, 20, road(2, 20, 0, 0, false))
-		d.fix(0, 20, road(1, limit, 0, 0, false))
-		d.expect("after a real one", noAnswer, 0)
+		_, out = d.fix(0, 20, road(1, limit, 0, 0, false))
+		if d.expect("after a real one", noAnswer, 0); out.DisplayOtherRoad() {
+			t.Fatalf("%v: a typing error is not another road", limit)
+		}
+	}
+}
+
+func TestDisplaySaysWhenTheLastLimitIsNotAroundAnyMore(t *testing.T) {
+	old, a, b := road(1, 20, 0, 0, false), road(2, 11, 0, 0, false), road(3, 15, 0, 10, false)
+	for _, tc := range []struct {
+		name  string
+		ways  []syntheticWay
+		other bool
+	}{
+		{"two other roads", []syntheticWay{a, b}, true},
+		{"an other one and one without a limit", []syntheticWay{a, road(4, 0, 0, 10, false)}, true},
+		{"the old road is still near", []syntheticWay{a, b, road(1, 20, 0, 10, false)}, false},
+		{"another road with the old limit", []syntheticWay{a, b, road(5, 20, 0, 10, false)}, false},
+		{"the old road crosses", []syntheticWay{a, b, road(1, 20, 90, 0, false)}, true},
+		{"no road near", nil, false},
+		{"only crossing roads", []syntheticWay{road(2, 11, 90, 0, false)}, false},
+	} {
+		d := newTruck(t, true)
+		if _, out := d.fix(0, 20, tc.ways...); out.DisplayOtherRoad() {
+			t.Fatalf("%s: there is no last limit yet", tc.name)
+		}
+		d.fix(0, 20, old)
+		d.mono += 2_000_000_000
+		_, out := d.fix(0, 20, tc.ways...)
+		d.expect(tc.name, noAnswer, 0)
+		if out.DisplayOtherRoad() != tc.other {
+			t.Fatalf("%s: %v", tc.name, out.DisplayOtherRoad())
+		}
+		if _, out = d.fix(0, 20, old); out.DisplayOtherRoad() {
+			t.Fatalf("%s: still said with an answer", tc.name)
+		}
 	}
 }

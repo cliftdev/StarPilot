@@ -11236,6 +11236,8 @@ public:
 
   inline float getDisplayLimit() const;
 
+  inline bool getDisplayOtherRoad() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -11411,6 +11413,9 @@ public:
 
   inline float getDisplayLimit();
   inline void setDisplayLimit(float value);
+
+  inline bool getDisplayOtherRoad();
+  inline void setDisplayOtherRoad(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -30344,6 +30349,20 @@ inline float MapdOut::Builder::getDisplayLimit() {
 inline void MapdOut::Builder::setDisplayLimit(float value) {
   _builder.setDataField<float>(
       ::capnp::bounded<29>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool MapdOut::Reader::getDisplayOtherRoad() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<227>() * ::capnp::ELEMENTS);
+}
+
+inline bool MapdOut::Builder::getDisplayOtherRoad() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<227>() * ::capnp::ELEMENTS);
+}
+inline void MapdOut::Builder::setDisplayOtherRoad(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<227>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t LearningControlEvidence::Reader::getVersion() const {

@@ -136,7 +136,7 @@ def test_current_dimmed_gone_and_back(tmp_path):
   assert truck.drive(25) == (40, True)
   assert truck.drive(10) == (None, False), 'a quarter mile'
   assert truck.drive(1, 35) == (35, False)
-  assert truck.drive(4, curvature=.03)[0] == 35 and truck.drive(7) == (None, False), 'turned during the hold: never dimmed'
+  assert truck.drive(3.9, curvature=.03) == (35, False) and truck.drive(.2) == (None, False), 'turned: gone after four seconds, never dimmed'
   assert truck.drive(1, 50) == (50, False)
   assert truck.drive(9, roadStatus='matchedNoLimit', speedLimit=0.) == (50, False), 'the hold'
   assert truck.drive(2, roadStatus='matchedNoLimit', speedLimit=0.) == (None, False)

@@ -1,6 +1,10 @@
 """Ram HD, display only: the sign takes mapd's more willing answer. Other cars, control mode and every other reader never notice it."""
+import ast
+import re
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -8,6 +12,7 @@ import pytest
 from opendbc.car import structs
 from opendbc.car.chrysler.values import CAR
 from opendbc.car.hyundai.values import CAR as HYUNDAI
+from openpilot.cereal import CEREAL_PATH, custom, opendbc_import_path
 from openpilot.starpilot.maps import shadow_lifecycle as shadow
 from openpilot.starpilot.schema_cache import put_cache
 from openpilot.starpilot.speed_limits import display_map as dm
@@ -29,7 +34,7 @@ def test_the_sign_has_a_number_while_the_road_stays_unknown(tmp_path):
   assert truck.drive(60, **willing(40)) == (40, False)
   assert truck.runtime.map_source.way_id == 0 and truck.runtime.map_source.upcoming is None
   assert truck.drive(1, **willing(45)) == (45, False)
-  assert truck.drive(9, **willing('unknown')) == (45, False), 'the hold is as before'
+  assert truck.drive(9, **willing('unknown')) == (45, False), 'a gap on the same road'
   assert truck.drive(3, **willing('unknown')) == (45, True)
 
 
@@ -41,10 +46,71 @@ def test_a_road_without_a_limit_ends_the_number_at_once(tmp_path):
   assert truck.drive(.3, **willing(35)) == (35, False)
 
 
+OTHER = willing('unknown') | {'displayOtherRoad': True}
+
+
+def test_the_number_dims_when_it_is_not_around_any_more(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(3, **willing(45)) == (45, False)
+  assert truck.drive(1.9, **OTHER) == (45, False) and truck.drive(.2, **OTHER) == (45, True)
+  assert truck.drive(5, **willing('unknown')) == (45, True), 'it does not get bright again'
+  assert truck.drive(.1, **willing(30)) == (30, False), 'before the next answer'
+  for _ in range(3):
+    assert truck.drive(1.9, **OTHER) == (30, False) and truck.drive(.1, **willing('unknown')) == (30, False), 'two seconds without a break'
+  assert truck.drive(1, **willing(30)) == (30, False)
+
+
+def test_after_a_turn_it_goes_after_four_seconds_and_a_gap_on_the_same_road_holds_for_ten(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(3, **willing(35)) == (35, False)
+  assert truck.drive(3, curvature=.03, **willing('unknown')) == (35, False) and truck.drive(.9, **willing('unknown')) == (35, False)
+  assert truck.drive(.2, **willing('unknown')) == (None, False) and truck.drive(5, **willing('unknown')) == (None, False)
+  assert truck.drive(3, **willing(35)) == (35, False), 'the turn was before this answer'
+  assert truck.drive(9.9, curvature=.004, **willing('unknown')) == (35, False), 'a bend of 31 degrees'
+  assert truck.drive(3, **willing(35)) == (35, False) and truck.drive(6, curvature=.02, **willing('unknown')) == (None, False)
+  assert truck.drive(3, **willing(35)) == (35, False)
+  assert truck.drive(5, mph=0, curvature=.1, **willing('unknown')) == (35, False), 'the wheel turned while standing is no turn'
+
+
+def old_side(folder, code, data=b''):
+  """Another process with today's message definition, less the new field: an older mapd or an older Python side."""
+  text = Path(CEREAL_PATH, 'custom.capnp').read_text()
+  old, count = re.subn(r'\n  displayOtherRoad @40 .*', '', text)
+  assert count == 1
+  shutil.copytree(CEREAL_PATH, folder / 'cereal', ignore=lambda _, names: [name for name in names if not name.endswith('.capnp') and name != 'include'])
+  schema = folder / 'cereal' / 'custom.capnp'
+  schema.write_text(old)
+  start = f"import sys, capnp; capnp.remove_import_hook(); MapdOut = capnp.load({str(schema)!r}, imports=[{opendbc_import_path!r}]).MapdOut; "
+  return subprocess.run([sys.executable, '-c', start + code], input=data, capture_output=True, check=True, timeout=60).stdout
+
+
+def test_a_new_mapd_with_an_old_python_side(tmp_path):
+  """For a moment during an update, or on the way back. As a new value of displayLimitStatus it would raise there."""
+  message = custom.MapdOut.new_message(displayLimitStatus='unknown', displayOtherRoad=True, speedLimit=12.5, wayId=7)
+  known = {key: value for key, value in message.to_dict().items() if key != 'displayOtherRoad'}
+  seen = old_side(tmp_path, "r = MapdOut.from_bytes_packed(sys.stdin.buffer.read()); print(repr((str(r.displayLimitStatus), r.to_dict())))",
+                  message.to_bytes_packed())
+  assert ast.literal_eval(seen.decode()) == ('unknown', known)
+
+
+def test_an_old_mapd_with_a_new_python_side(tmp_path):
+  data = old_side(tmp_path, "sys.stdout.buffer.write(MapdOut.new_message(displayLimitStatus='unknown', speedLimit=12.5).to_bytes_packed())")
+  read = custom.MapdOut.from_bytes_packed(data)
+  assert (str(read.displayLimitStatus), read.speedLimit, read.displayOtherRoad) == ('unknown', 12.5, False)
+  truck = Truck(tmp_path / 'truck')
+  assert truck.drive(3, **willing(45)) == (45, False)
+  assert truck.drive(9.9, **willing('unknown')) == (45, False), 'the hold is as long as it was'
+
+
+def test_mapd_without_the_flag_or_the_matching_never_ends_the_hold(tmp_path):
+  truck = Truck(tmp_path)
+  assert truck.drive(3, 40) == (40, False) and truck.drive(9, **UNSURE | {'displayOtherRoad': True}) == (40, False)
+
+
 def test_mapd_loses_the_willing_answer_during_a_drive(tmp_path):
   """Its display matching failed: from then on it runs as without the flag (display_limit.go)."""
   truck = Truck(tmp_path)
-  assert truck.drive(3, 40, **willing(40) | {'displayLimitStatus': 'unknown'}) == (None, False)
+  assert truck.drive(3, 40, **willing(40) | {'displayLimitStatus': 'unknown', 'displayOtherRoad': True}) == (None, False)
   assert truck.drive(3, 40) == (40, False) and truck.drive(9, **UNSURE) == (40, False) and truck.drive(3, **UNSURE) == (40, True)
 
 
@@ -127,7 +193,7 @@ def test_other_cars_get_todays_answer(tmp_path, car, saved):
   truck, before = outputs(tmp_path / 'a', car, saved, {})
   if car == HYUNDAI.HYUNDAI_IONIQ_5 and saved:
     assert truck.runtime.settings.enabled and any(o.message.slcState.hasPending or o.message.slcState.hasAccepted for o in truck.outputs), 'here it matters'
-  _, after = outputs(tmp_path / 'b', car, saved, {'displayLimitStatus': 'limit', 'displayLimit': 70 * MPH})
+  _, after = outputs(tmp_path / 'b', car, saved, {'displayLimitStatus': 'limit', 'displayLimit': 70 * MPH, 'displayOtherRoad': True})
   assert before == after
 
 

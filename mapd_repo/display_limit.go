@@ -35,8 +35,9 @@ const (
 )
 
 type DisplayLimit struct {
-	Status custom.MapdOut_DisplayLimitStatus
-	Mps    float32
+	Status    custom.MapdOut_DisplayLimitStatus
+	Mps       float32
+	OtherRoad bool // unknown, and the last number is no longer around
 }
 
 type displayMatcher struct {
@@ -119,9 +120,10 @@ func (d *displayMatcher) match(tile *maps.Offline, location log.GpsLocationData,
 	if location.Speed() >= displayHeadingMps || !d.hasHeading {
 		d.heading, d.hasHeading = float64(location.BearingDeg()), true
 	}
-	limit, known := d.limitOf(d.roads(tile, location), fixMono)
+	roads := d.roads(tile, location)
+	limit, known := d.limitOf(roads, fixMono)
 	if !known || !possibleLimit(limit) {
-		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_unknown}
+		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_unknown, OtherRoad: d.onOtherRoad(roads)}
 	}
 	if limit == 0 {
 		return DisplayLimit{Status: custom.MapdOut_DisplayLimitStatus_noLimit}
@@ -154,6 +156,16 @@ func (d *displayMatcher) limitOf(roads []displayRoad, fixMono uint64) (limit flo
 		}
 	}
 	return d.limit, own < math.MaxFloat32 && other-own >= displayNearerM
+}
+
+// onOtherRoad: on the truck's drives the last number never came back after this.
+func (d *displayMatcher) onOtherRoad(roads []displayRoad) bool {
+	for _, road := range roads {
+		if sameLimit(road.limit, d.limit) || !possibleLimit(road.limit) {
+			return false
+		}
+	}
+	return d.limit > 0 && len(roads) > 0
 }
 
 func possibleLimit(mps float64) bool { return mps >= 0 && mps <= displayMostMps } // false for NaN

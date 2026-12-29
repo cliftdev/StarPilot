@@ -16,6 +16,7 @@ from openpilot.starpilot.speed_limits.map_observation import repair_legacy_map_s
 
 NOT_COMPUTED = 'notComputed'  # mapd runs without the flag, or its display matching failed
 MOST_MPS = 56.0  # 125 mph, as displayMostMps in display_limit.go: above it is a typing error on the map
+OTHER_ROAD_NS = 2_000_000_000
 
 
 def vehicle(params, CP):
@@ -66,12 +67,19 @@ class DisplayMap:
     self.tracker = ms.MapTracker()
     self.no_limit = False  # the road is known and the map has no limit for it
     self.willing = False  # mapd works it out; without it the strict answer goes on
+    self._other_ns: int | None = None  # since when mapd says that the last limit isn't around any more
+
+  def other_road(self, now_boot_ns: int) -> bool:
+    """The last number isn't this road's. After 2 seconds: on this truck's drives it never came back then."""
+    return self._other_ns is not None and now_boot_ns - self._other_ns >= OTHER_ROAD_NS
 
   def step(self, strict: acc.Observation, road, frame: ms.MapFrame | None, *, strict_no_limit: bool, received: bool, now_boot_ns: int,
            transport_alive: bool, drive_session: str, car_fingerprint: str) -> acc.Observation:
     """The sign's answer. road is the message that frame was copied from; strict is what everything else gets."""
     if received and frame is not None:
       frame, self.willing = willing_frame(road, frame)
+      other = self.willing and road.displayOtherRoad  # an older mapd never says so: then the hold is as long as it was
+      self._other_ns = None if not other else now_boot_ns if self._other_ns is None else self._other_ns
     evidence = self.tracker.step(frame, received=received, now_boot_ns=now_boot_ns, transport_alive=transport_alive)
     if not self.willing:
       self.no_limit = strict_no_limit

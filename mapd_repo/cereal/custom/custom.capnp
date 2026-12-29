@@ -301,6 +301,7 @@ struct MapdOut @0xa4f1eb3323f5f582 {
   # changes. Not for anything that acts on a limit, and it names no road.
   displayLimitStatus @38 :DisplayLimitStatus;
   displayLimit @39 :Float32;  # m/s, only with status limit
+  displayOtherRoad @40 :Bool;  # with status unknown: the roads near are known, and none has the last limit
 
   enum DisplayLimitStatus {
     notComputed @0;
