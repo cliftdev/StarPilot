@@ -651,7 +651,7 @@ def test_compact_night_auto_preserves_manual_brightness_and_critical_visibility(
   display._last_brightness = -1
   display._awake = True
   message = NS(alertStatus=native.log.SelfdriveState.AlertStatus.normal)
-  state = NS(started=True, light_sensor=0.0, sm={'selfdriveState': message})
+  state = NS(started=True, light_sensor=0.0, sm={'selfdriveState': message}, CP=NS(carFingerprint='OTHER_CAR'))
   graphics = object.__new__(GuiApplication)
   with patch.object(native, 'ui_state', state), patch.object(native, 'gui_app', graphics), patch.object(native, 'MICI_NIGHT_MODE', True):
     display._update_brightness()

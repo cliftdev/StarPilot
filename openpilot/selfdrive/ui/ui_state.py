@@ -520,6 +520,7 @@ class UIState:
 
 class Device:
   _night_screen: night_screen.NightScreen | None = None
+  _night_failed = False
 
   def __init__(self):
     self._ignition = False
@@ -630,6 +631,10 @@ class Device:
   def _update_brightness(self):
     clipped_brightness = self._offroad_brightness
     night_auto = MICI_NIGHT_MODE and ui_state.started and ui_state.light_sensor >= 0
+    # The Ram HD has its own night curve, on top of the brightness without any night mode. A car that isn't known has only the latter.
+    car = str(getattr(getattr(ui_state, "CP", None), "carFingerprint", ""))
+    ram_hd = car == night_screen.NIGHT_CAR
+    floor = BACKLIGHT_MIN * 0.6 if night_auto and not ram_hd and car not in ("", "MOCK") else BACKLIGHT_MIN
 
     if ui_state.started and ui_state.light_sensor >= 0:
       clipped_brightness = ui_state.light_sensor
@@ -640,7 +645,7 @@ class Device:
       else:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
-      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [BACKLIGHT_MIN * 0.6 if night_auto else BACKLIGHT_MIN, 100]))
+      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [floor, 100]))
 
     saved = AUTO
     if self._display_preferences.enabled:
@@ -649,19 +654,11 @@ class Device:
       if saved != AUTO:
         clipped_brightness = saved
         night_auto = False
-    if night_auto and night_screen.supported(getattr(ui_state, "CP", None)):
-      # Ram HD: a curve for what the road camera sees behind this truck's headlights
-      exposure = 100.0 - ui_state.light_sensor
-      if self._night_screen is None:
-        self._night_screen = night_screen.NightScreen(self._brightness_filter.x)
-      brightness = self._brightness_filter.x = self._night_screen.update(exposure, time.monotonic())
-      sm = ui_state.sm
-      if (not sm.alive['selfdriveState'] or night_screen.needs_light(sm['selfdriveState']) or
-          night_screen.lane_change_blocked(sm['carState'], sm['modelV2'])):
-        brightness = max(brightness, night_screen.daylight_level(exposure, BACKLIGHT_MIN))
+    brightness = self._brightness_filter.update(clipped_brightness)
+    if night_auto and ram_hd:
+      brightness = self._night_brightness(brightness)
     else:
       self._night_screen = None
-      brightness = self._brightness_filter.update(clipped_brightness)
     if night_auto:
       critical = ui_state.sm['selfdriveState'].alertStatus == log.SelfdriveState.AlertStatus.critical
       gui_app.set_dim(1.0 - brightness / BACKLIGHT_MIN if self._awake and not critical else 0.0)
@@ -677,6 +674,21 @@ class Device:
       self._brightness_target = brightness
       self._brightness_event.set()
       self._last_brightness = brightness
+
+  def _night_brightness(self, as_before: float) -> float:
+    if self._night_failed:
+      return as_before
+    try:
+      if self._night_screen is None:
+        self._night_screen = night_screen.NightScreen(as_before)
+      brightness = self._night_screen.brightness(as_before, 100.0 - ui_state.light_sensor, ui_state.sm, time.monotonic())
+      if not night_screen.FLOOR <= brightness <= 100:
+        raise ValueError(f"brightness {brightness}")
+      return brightness
+    except Exception:
+      self._night_failed = True  # until the display starts again: no flicker, and one line in the log
+      cloudlog.exception("night screen failed, brightness as before")
+      return as_before
 
   def _update_wakefulness(self):
     # Handle interactive timeout

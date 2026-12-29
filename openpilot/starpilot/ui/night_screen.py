@@ -6,7 +6,10 @@ near its floor. The curve below was fitted to 16 of the truck's drives (sun from
 daylight is as before, dusk about 35-60%, full night about 25%. It also moves slowly in the dark, so street lights and
 oncoming cars don't make the screen breathe, and quickly once there is daylight again (a tunnel or garage exit).
 
-Any alert that isn't plain information lights the screen as brightly as before, at once: a warning never gets harder to see.
+A warning never gets harder to see. The brightness without this file is always calculated as well, as `as_before`, and it is what
+the screen shows, from the first picture on, while there is any alert that isn't plain information, while the truck waits for the
+driver's push, with a car beside the truck on the side of the turn signal, without a usable reading of the camera's exposure, for a
+car that isn't known yet, and after any error in here.
 """
 
 import math
@@ -29,14 +32,7 @@ DIM_SLOW = 30.0
 DIM_FAST_ABOVE = 40.0
 
 # These only confirm what the driver just did or show a state; everything else on the screen counts as a warning.
-INFORMATION = frozenset(("laneChange", "preLaneChangeLeft", "preLaneChangeRight", "reverseGear", "selfdriveInitializing",
-                         "userBookmark", "userBookmarkNotPaired", "personalityChanged"))
-# selfdrived also puts "Car Detected in Blindspot" and "Automatic Change Unavailable" into the preLaneChange alerts.
-LANE_CHANGE_WORDING = ("Steer Left", "Steer Right", "Automatic Lane Change Pending")
-
-
-def supported(car_params) -> bool:
-  return getattr(car_params, "carFingerprint", None) == NIGHT_CAR
+INFORMATION = frozenset(("laneChange", "reverseGear", "selfdriveInitializing", "userBookmark", "userBookmarkNotPaired", "personalityChanged"))
 
 
 def daylight_level(exposure: float, floor: float) -> float:
@@ -57,23 +53,36 @@ def needs_light(alert) -> bool:
   if str(alert.alertSize) == "none":
     return False
   name = alert.alertType.split("/", 1)[0]
-  if name.startswith("preLaneChange") and not alert.alertText1.startswith(LANE_CHANGE_WORDING):
-    return True
   return not (name in INFORMATION and str(alert.alertStatus) == "normal" and str(alert.alertSound) == "none")
 
 
-def lane_change_blocked(car, model) -> bool:
-  """A car beside the truck on the side of the turn signal: with only the steering on, the screen warns without selfdrived."""
-  if str(model.meta.laneChangeState) != "preLaneChange":
+def asks_to_steer(alert, model, control) -> bool:
+  """"Steer left/right" while only the steering is on: the screen draws it by itself, selfdrived shows nothing."""
+  return bool(not alert.enabled and control.latActive and str(model.meta.laneChangeState) == "preLaneChange")
+
+
+def car_beside(car, model) -> bool:
+  """A car on the side of the turn signal or the lane change: the screen warns by itself, with a red edge, also without selfdrived."""
+  if not (car.leftBlindspot or car.rightBlindspot):
     return False
-  direction = str(model.meta.laneChangeDirection)
-  return bool(direction == "left" and car.leftBlindspot or direction == "right" and car.rightBlindspot)
+  direction = str(model.meta.laneChangeDirection) if str(model.meta.laneChangeState) != "off" else "none"
+  return bool(car.leftBlindspot and (car.leftBlinker or direction == "left") or car.rightBlindspot and (car.rightBlinker or direction == "right"))
+
+
+def warns(sm) -> bool:
+  alert, model = sm["selfdriveState"], sm["modelV2"]
+  return (not sm.alive["selfdriveState"] or needs_light(alert) or asks_to_steer(alert, model, sm["carControl"]) or
+          car_beside(sm["carState"], model))
 
 
 class NightScreen:
   def __init__(self, level: float):
     self.level = level
     self._last: float | None = None
+
+  def brightness(self, as_before: float, exposure: float, sm, now: float) -> float:
+    level = self.update(exposure, now)
+    return max(level, as_before) if warns(sm) else level
 
   def update(self, exposure: float, now: float) -> float:
     dt = 0.0 if self._last is None else min(max(now - self._last, 0.0), 1.0)

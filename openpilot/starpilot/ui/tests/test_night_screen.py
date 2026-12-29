@@ -1,11 +1,14 @@
+import importlib.util
 import math
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 import pytest
 
-from openpilot.cereal import log
-from openpilot.selfdrive.selfdrived.events import EVENTS, Alert
+from openpilot.cereal import log, messaging
+from openpilot.cereal.services import SERVICE_LIST
+from opendbc.car.structs import CarParams, CarState
+from openpilot.selfdrive.selfdrived import events
 from openpilot.starpilot.ui import night_screen
 from openpilot.starpilot.ui.night_screen import NightScreen, daylight_level, needs_light, target_level
 
@@ -20,8 +23,9 @@ def drive(screen, exposures, start=0.0, step=0.05):
   return levels
 
 
-def message(alert_type="", size="none", status="normal", sound="none", text=""):
+def message(alert_type="", size="none", status="normal", sound="none", text="", enabled=True):
   state = log.SelfdriveState.new_message()
+  state.enabled = enabled
   state.alertType, state.alertSize, state.alertStatus, state.alertSound = alert_type, size, status, sound
   state.alertText1 = text
   return state
@@ -31,7 +35,8 @@ def lane_change(state="off", direction="none"):
   return NS(meta=NS(laneChangeState=state, laneChangeDirection=direction))
 
 
-NO_CAR_BESIDE = NS(leftBlindspot=False, rightBlindspot=False)
+def car(left=False, right=False, signal=None):
+  return NS(leftBlindspot=left, rightBlindspot=right, leftBlinker=signal == "left", rightBlinker=signal == "right")
 
 
 def test_daylight_is_unchanged_and_night_is_a_third():
@@ -79,16 +84,14 @@ def test_odd_input_keeps_the_level():
 
 
 def test_every_alert_that_asks_for_something_lights_the_screen():
-  dark = set()
-  for event, types in EVENTS.items():
-    for event_type, alert in types.items():
-      if not isinstance(alert, Alert) or alert.alert_size == log.SelfdriveState.AlertSize.none:
-        continue
-      name = NAMES[event]
-      shown = message(f"{name}/{event_type}", alert.alert_size, alert.alert_status, alert.audible_alert, alert.alert_text_1)
-      if not needs_light(shown):
-        dark.add(name)
-        assert shown.alertStatus == "normal" and shown.alertSound == "none"
+  dark, count = set(), 0
+  for kind, alert in comma_four_alerts():
+    shown = message(kind, alert.alert_size, alert.alert_status, alert.audible_alert, alert.alert_text_1)
+    count += 1
+    if not needs_light(shown):
+      dark.add(kind.split("/")[0])
+      assert shown.alertStatus == "normal" and shown.alertSound == "none"
+  assert count >= 155
   assert "laneChange" in dark and dark <= night_screen.INFORMATION
   assert not any("driver" in name.lower() or "distract" in name.lower() for name in dark)
 
@@ -103,14 +106,17 @@ def test_every_alert_that_asks_for_something_lights_the_screen():
   (message("steerSaturated/warning", "mid", "userPrompt"), True),
   (message("somethingNew/warning", "small"), True),
   (message("", "small"), True),
-  (message("preLaneChangeLeft/warning", "mid", text="Steer Left"), False),
-  (message("preLaneChangeRight/warning", "mid", text="Automatic Lane Change Pending"), False),
+  (message("preLaneChangeLeft/warning", "mid", text="Steer Left"), True),
+  (message("preLaneChangeRight/warning", "mid", text="Automatic Lane Change Pending"), True),
   (message("preLaneChangeRight/warning", "mid", text="Car Detected in Blindspot"), True),
   (message("preLaneChangeLeft/warning", "mid", text="Automatic Change Unavailable"), True),
   (message("laneChangeBlocked/warning", "small", text="Car in Blindspot"), True),
 ])
 def test_needs_light(alert, expected):
   assert needs_light(alert) is expected
+
+
+BRIGHT = round(daylight_level(NIGHT, 30.0))  # what openpilot shows without a night mode
 
 
 @pytest.fixture
@@ -124,10 +130,9 @@ def screen(monkeypatch):
   device._brightness_filter = FirstOrderFilter(65, 10.0, 1 / 60)
   device._brightness_event = Mock()
   device._display_preferences = native.DisplayPreferences()
-  class Messages(dict):
-    alive = {'selfdriveState': True}
   state = NS(started=True, light_sensor=100.0 - NIGHT, CP=NS(carFingerprint=night_screen.NIGHT_CAR))
-  state.sm = Messages(selfdriveState=message(), carState=NO_CAR_BESIDE, modelV2=lane_change())
+  state.sm = Messages(selfdriveState=message(), carState=car(), modelV2=lane_change(), carControl=NS(latActive=True))
+  state.sm.alive = {'selfdriveState': True}
   graphics = object.__new__(GuiApplication)
   clock = NS(now=1000.0)
   monkeypatch.setattr(native, 'ui_state', state)
@@ -140,7 +145,7 @@ def screen(monkeypatch):
       clock.now += 1 / 60
       device._update_brightness()
     return device._brightness_target, graphics._dim_alpha
-  return NS(device=device, state=state, run=run, native=native)
+  return NS(device=device, state=state, run=run, native=native, clock=clock, graphics=graphics)
 
 
 def test_the_truck_dims_backlight_first_then_the_picture(screen):
@@ -161,29 +166,44 @@ def test_the_truck_dims_backlight_first_then_the_picture(screen):
 def test_an_alert_is_as_bright_as_before_in_the_first_frame(screen, alert):
   screen.run(300)
   screen.state.sm['selfdriveState'] = alert
-  before = daylight_level(NIGHT, 30.0)
-  assert screen.run(1 / 60) == (round(before), 0)
+  assert screen.run(1 / 60) == (BRIGHT, 0)
   screen.state.sm['selfdriveState'] = message()
   assert screen.run(1 / 60)[0] == 30
 
 
-def test_a_blocked_lane_change_lights_the_screen_while_only_the_steering_is_on(screen):
-  """selfdrived shows nothing then, the screen draws this warning by itself."""
+def test_a_car_beside_the_truck_lights_the_screen_when_the_signal_points_at_it(screen):
+  """The screen warns with a red edge by itself, also when selfdrived shows nothing or only "changing lanes"."""
   screen.run(300)
-  screen.state.sm['modelV2'] = lane_change("preLaneChange", "left")
-  assert screen.run(1 / 60)[0] == 30
-  screen.state.sm['carState'] = NS(leftBlindspot=False, rightBlindspot=True)
-  assert screen.run(1 / 60)[0] == 30
-  screen.state.sm['carState'] = NS(leftBlindspot=True, rightBlindspot=False)
-  assert screen.run(1 / 60) == (round(daylight_level(NIGHT, 30.0)), 0)
-  screen.state.sm['modelV2'] = lane_change("laneChangeStarting", "left")
-  assert screen.run(1 / 60)[0] == 30
+  screen.state.sm['carState'] = car(left=True, right=True)
+  assert screen.run(1 / 60)[0] == 30  # passing traffic: no signal, no lane change
+  for beside, model in ((car(left=True, signal="left"), lane_change()), (car(right=True, signal="right"), lane_change()),
+                        (car(left=True), lane_change("preLaneChange", "left")), (car(right=True), lane_change("laneChangeStarting", "right"))):
+    screen.state.sm['carState'], screen.state.sm['modelV2'] = beside, model
+    assert screen.run(1 / 60) == (BRIGHT, 0)
+    screen.state.sm['carState'] = car(left=not beside.leftBlindspot, right=not beside.rightBlindspot, signal="left" if beside.leftBlinker else None)
+    screen.state.sm['modelV2'] = model if model.meta.laneChangeState != "off" else lane_change()
+    assert screen.run(1 / 60)[0] == 30  # the car is on the other side
+
+
+@pytest.mark.parametrize("enabled, alert, model", [
+  (True, message("preLaneChangeRight/warning", "mid", text="Steer Right"), lane_change("preLaneChange", "right")),
+  (False, message(enabled=False), lane_change("preLaneChange", "left")),  # only the steering is on: the screen draws "steer left" itself
+])
+def test_steer_left_or_right_lights_the_screen_at_once(screen, enabled, alert, model):
+  screen.run(300)
+  screen.state.sm['selfdriveState'], screen.state.sm['modelV2'] = alert, model
+  assert screen.run(1 / 60) == (BRIGHT, 0) and screen.run(30) == (BRIGHT, 0)
+  screen.state.sm['selfdriveState'], screen.state.sm['modelV2'] = message("laneChange/warning", "small", enabled=enabled), lane_change("laneChangeStarting")
+  assert screen.run(1 / 60)[0] == 30  # changing lanes is plain information
+  screen.state.sm['selfdriveState'], screen.state.sm['modelV2'] = message(enabled=False), model
+  screen.state.sm['carControl'].latActive = False
+  assert screen.run(5)[0] == 30  # nothing is steering, so nothing is asked
 
 
 def test_a_silent_selfdrived_lights_the_screen(screen):
   screen.run(300)
-  with patch.object(type(screen.state.sm), 'alive', {'selfdriveState': False}):
-    assert screen.run(1 / 60) == (round(daylight_level(NIGHT, 30.0)), 0)
+  screen.state.sm.alive['selfdriveState'] = False
+  assert screen.run(1 / 60) == (BRIGHT, 0)
 
 
 def test_hand_set_brightness_other_cars_and_parked_stay_as_they_are(screen):
@@ -193,13 +213,133 @@ def test_hand_set_brightness_other_cars_and_parked_stay_as_they_are(screen):
   screen.device._display_preferences = screen.native.DisplayPreferences()
   screen.state.CP = NS(carFingerprint="RAM_1500_5TH_GEN")
   assert screen.run(120) == (round(daylight_level(NIGHT, 18.0)), 0)
-  screen.state.CP = None
-  assert screen.run(120) == (round(daylight_level(NIGHT, 18.0)), 0)
+  for unknown in (None, NS(carFingerprint="", notCar=False), NS(carFingerprint="MOCK", notCar=False)):
+    screen.state.CP = unknown
+    assert screen.run(120) == (BRIGHT, 0)  # not known yet, or not recognized: as before
   screen.state.CP = NS(carFingerprint=night_screen.NIGHT_CAR)
   screen.state.started = False
   assert screen.run(120) == (65, 0)
   screen.device._awake = False
   assert screen.run(1) == (0, 0)
+
+
+class Before:
+  """The brightness of the version without any night mode, picture by picture."""
+  def __init__(self):
+    from openpilot.common.filter_simple import FirstOrderFilter
+    self.filter = FirstOrderFilter(65, 10.0, 1 / 60)
+
+  def update(self, light):
+    level = 65
+    if light >= 0:
+      level = 30 + 70 * (light / 903.3 if light <= 8 else ((light + 16.0) / 116.0) ** 3)
+    return round(self.filter.update(level))
+
+
+# every way the light reading can fail or go wrong, as ui_state.light_sensor
+READINGS = {"fine": 100.0 - NIGHT, "camera silent or invalid": -1, "not a number": math.nan, "covered camera": 0.0, "blinded camera": 100.0}
+
+
+class Messages(dict):
+  """Empty messages of every kind, enough for the alerts that a function words from them."""
+  def __missing__(self, key):
+    self[key] = getattr(messaging.new_message(key, 1 if key in ("pandaStates", "onroadEvents") else None), key)
+    return self[key]
+
+  @property
+  def data(self):
+    return self
+
+
+def comma_four_alerts():
+  """(event/type, alert) for everything selfdrived can show on a comma four, where several have other words than on a PC."""
+  spec = importlib.util.spec_from_file_location("events_on_a_comma_four", events.__file__)
+  module = importlib.util.module_from_spec(spec)
+  with patch.object(type(events.HARDWARE), "get_device_type", return_value="mici"):
+    spec.loader.exec_module(module)
+    for event, types in module.EVENTS.items():
+      for kind, alert in types.items():
+        if not isinstance(alert, module.Alert):
+          sm = Messages()
+          sm.alive = sm.valid = sm.freq_ok = dict.fromkeys(SERVICE_LIST, True)
+          alert = alert(CarParams.new_message(), CarState.new_message(), sm, False, 100, log.LongitudinalPersonality.standard)
+        if int(alert.alert_size):
+          yield f"{NAMES[event]}/{kind}", alert
+
+
+def warnings():
+  """Every alert that isn't plain information, with selfdrived's own wordings and what the screen shows by itself."""
+  for name, alert in comma_four_alerts():
+    if name.split("/")[0] not in night_screen.INFORMATION:
+      yield name, {'selfdriveState': message(name, alert.alert_size, alert.alert_status, alert.audible_alert, alert.alert_text_1)}
+  for text in ("Car Detected in Blindspot", "Automatic Change Unavailable", "Lane Change Pending", "Automatic Lane Change Pending", "other words"):
+    yield text, {'selfdriveState': message("preLaneChangeLeft/warning", "mid", text=text)}
+  yield "steer left, only the steering on", {'selfdriveState': message(enabled=False), 'modelV2': lane_change("preLaneChange", "left")}
+  yield "red edge", {'carState': car(left=True, signal="left")}
+
+
+def test_no_warning_is_darker_than_before_from_the_first_picture_on(screen):
+  before = Before()
+  for _ in range(300 * 60):
+    before.update(screen.state.light_sensor)
+  assert screen.run(300)[0] == 30
+  settled = dict(screen.state.sm), before.filter.x, screen.device._brightness_filter.x, vars(screen.device._night_screen).copy()
+  assert settled[1] == settled[2]
+  shown = 0
+  for name, messages in warnings():
+    for reading, light in READINGS.items():
+      screen.state.sm.update(settled[0] | messages)
+      before.filter.x, screen.device._brightness_filter.x, screen.state.light_sensor = settled[1], settled[2], light
+      screen.device._night_screen = NightScreen(0.0)
+      vars(screen.device._night_screen).update(settled[3])
+      for picture in range(60):
+        expected = before.update(light)
+        assert screen.run(1 / 60) >= (expected, 0) and screen.graphics._dim_alpha == 0, (name, reading, picture)
+      shown += 1
+  assert shown >= 150 * len(READINGS) and not screen.device._night_failed
+
+
+def test_the_light_reading_fails_and_comes_back(screen):
+  before = Before()
+  for _ in range(300 * 60):
+    before.update(screen.state.light_sensor)
+  screen.run(300)
+  for light in (-1, 100.0 - NIGHT, math.nan, 100.0 - NIGHT, -1):
+    screen.state.light_sensor = light
+    first = screen.run(1 / 60)
+    assert first[0] >= before.update(light) - 1 and first[1] == 0  # no darker without the reading, and no jump down when it is back
+    screen.run(5)
+    for _ in range(5 * 60):
+      before.update(light)
+  assert screen.run(120) == (65, 0)  # for good: the parked brightness
+
+
+NUMBERS = ["NightScreen.brightness", "NightScreen.update", "target_level", "daylight_level"]
+FAULTS = [(name, RuntimeError("broken")) for name in (*NUMBERS, "NightScreen", "warns", "needs_light", "asks_to_steer", "car_beside")]
+
+
+@pytest.mark.parametrize("broken, fault", FAULTS + [(name, value) for name in NUMBERS for value in (math.nan, math.inf, None)] +
+                         [("NightScreen.brightness", value) for value in (-1.0, 5.0, 101.0)])
+def test_an_error_in_the_night_screen_leaves_the_brightness_of_before(screen, broken, fault):
+  before = Before()
+  for _ in range(300 * 60):
+    before.update(screen.state.light_sensor)
+  screen.run(300)
+  screen.state.light_sensor = 99.9 if broken == "daylight_level" else screen.state.light_sensor
+  if broken == "NightScreen":
+    screen.device._night_screen = None
+  owner, name = (NightScreen, broken.split(".")[1]) if "." in broken else (night_screen, broken)
+  with (patch.object(owner, name, **({"side_effect": fault} if isinstance(fault, Exception) else {"return_value": fault})),
+        patch.object(screen.native.cloudlog, "exception") as noted):
+    for _ in range(120):
+      expected = before.update(screen.state.light_sensor)
+      screen.run(1 / 60)
+      assert (screen.device._brightness_target, screen.graphics._dim_alpha) == (expected, 0)
+    if screen.device._night_failed:
+      noted.assert_called_once()  # not sixty times a second
+    assert screen.device._night_failed or not isinstance(fault, Exception)
+  if isinstance(fault, Exception):
+    assert screen.run(5) == (screen.device._brightness_target, 0)  # and it stays that way
 
 
 def test_the_camera_gone_falls_back_to_the_parked_brightness(screen):
