@@ -92,6 +92,15 @@ def summarize(*args, **kwargs):
 
 
 class SummaryTest(unittest.TestCase):
+  def test_standing_with_the_engine_off_is_not_idling(self):
+    standing = {'mph': 0, 'torque_nm': 0, 'cruise': False}
+    summary = summarize([(60, standing | {'rpm': 0, 'liters_per_hour': 0}), (60, standing | {'rpm': 250, 'liters_per_hour': 1}),  # key on, then the starter
+                         (120, standing | {'rpm': 700, 'liters_per_hour': 2}), (60, standing | {'rpm': 0, 'liters_per_hour': 0})])
+    self.assertAlmostEqual(summary['seconds'], 300, delta=.2)
+    self.assertAlmostEqual(summary['idleSeconds'], 120, delta=.2)
+    self.assertAlmostEqual(summary['idleGallons'], 2 / 30 / 3.785411784, delta=.0005)
+    self.assertAlmostEqual(summary['gallons'], (1 / 60 + 2 / 30) / 3.785411784, delta=.0005)
+
   def test_an_hour_of_known_values(self):
     summary = summarize([(600, {'counter': 1000}), (600, {'mph': 0, 'liters_per_hour': 2, 'rpm': 700, 'torque_nm': 50, 'counter': 1100, 'cruise': False}),
                          (600, {'mph': 30, 'tow': True, 'exhaust_brake': True, 'liters_per_hour': 0, 'torque_nm': -200, 'counter': 1150, 'cruise': False,
