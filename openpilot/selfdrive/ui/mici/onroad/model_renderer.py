@@ -5,6 +5,7 @@ from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from types import SimpleNamespace
 from openpilot.common.params import Params
+from openpilot.starpilot.ui import followed_car
 from openpilot.starpilot.ui.appearance_preferences import format_lead_info
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.road_colors import lane_color, lead_marker_color, path_mode, solid_gradient
@@ -74,6 +75,7 @@ class ModelRenderer(ModelGeometry, Widget):
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
     self._leads_need_reset = False
+    self._followed = followed_car.FollowedCar()
     self._lead_indicator_enabled = False
     self._lead_info_mode = 0
     self._lead_info_metric = None
@@ -181,6 +183,10 @@ class ModelRenderer(ModelGeometry, Widget):
       self._transform_dirty = False
 
     lead_ready = render_lead_indicator and bool(self._path.raw_points.size)
+    follow_line = lead_ready and followed_car.applies(getattr(ui_state, 'CP', None))
+    if follow_line:
+      followed_car.update(self._followed, sm, ui_state.CP, 1 / gui_app.target_fps)
+      lead_ready = False
     if lead_ready:
       self._update_leads(sm)
       self._leads_need_reset = True
@@ -193,12 +199,23 @@ class ModelRenderer(ModelGeometry, Widget):
       self._draw_lane_lines()
       self._draw_path(sm)
 
+    if follow_line and getattr(self, '_paint', True):
+      self._draw_followed_car(rect, sm)
     if lead_ready and getattr(self, '_paint', True):
       self._draw_lead_indicator()
       if self._lead_vehicles[0].bar.size and self._lead_vehicles[0].info is not None:
         text = self._format_lead_info(self._lead_vehicles[0].info, self._lead_info_mode, self._lead_info_metric)
         if text:
           self._draw_lead_info(rect, text)
+
+  def _draw_followed_car(self, rect: rl.Rectangle, sm) -> None:
+    line = self._followed.line(self._car_space_transform, self._path.raw_points, self._path_offset_z)
+    followed_car.draw(self._followed, rect, line, lead_marker_color(self.road_style, 1.0))
+    if line is not None and self._lead_info_mode:
+      info = SimpleNamespace(dRel=self._followed.distance - RADAR_TO_CAMERA, vRel=self._followed.closing,
+                             vLead=float(sm['carState'].vEgo) + self._followed.closing)
+      if text := self._format_lead_info(info, self._lead_info_mode, self._lead_info_metric):
+        self._draw_lead_info(rect, text)
 
   @staticmethod
   def _draw_lead_info(rect: rl.Rectangle, text: str) -> None:
