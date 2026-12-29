@@ -23,6 +23,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
 from openpilot.starpilot.models.manager import ModelManager
+from openpilot.starpilot.ui import night_screen
 from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
 from openpilot.tools.replay.display_clock import BOOT_TIME_SERVICES, DisplayClockReader
 
@@ -518,6 +519,8 @@ class UIState:
 
 
 class Device:
+  _night_screen: night_screen.NightScreen | None = None
+
   def __init__(self):
     self._ignition = False
     self._interaction_time: float = -1
@@ -646,7 +649,19 @@ class Device:
       if saved != AUTO:
         clipped_brightness = saved
         night_auto = False
-    brightness = self._brightness_filter.update(clipped_brightness)
+    if night_auto and night_screen.supported(getattr(ui_state, "CP", None)):
+      # Ram HD: a curve for what the road camera sees behind this truck's headlights
+      exposure = 100.0 - ui_state.light_sensor
+      if self._night_screen is None:
+        self._night_screen = night_screen.NightScreen(self._brightness_filter.x)
+      brightness = self._brightness_filter.x = self._night_screen.update(exposure, time.monotonic())
+      sm = ui_state.sm
+      if (not sm.alive['selfdriveState'] or night_screen.needs_light(sm['selfdriveState']) or
+          night_screen.lane_change_blocked(sm['carState'], sm['modelV2'])):
+        brightness = max(brightness, night_screen.daylight_level(exposure, BACKLIGHT_MIN))
+    else:
+      self._night_screen = None
+      brightness = self._brightness_filter.update(clipped_brightness)
     if night_auto:
       critical = ui_state.sm['selfdriveState'].alertStatus == log.SelfdriveState.AlertStatus.critical
       gui_app.set_dim(1.0 - brightness / BACKLIGHT_MIN if self._awake and not critical else 0.0)
