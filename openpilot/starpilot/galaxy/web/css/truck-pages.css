@@ -8,7 +8,7 @@
 .gx-facts svg text { fill: var(--on-surface-variant); font-size: 12px; }
 .gx-facts .is-grid { stroke: var(--glass-border); stroke-width: 1; }
 .gx-facts__tires { display: grid; }
-.gx-facts__tires > div { display: grid; grid-template-columns: 46px 68px minmax(0, 1fr) 68px; align-items: center; gap: 6px; min-height: 52px; }
+.gx-facts__tires > div { display: grid; grid-template-columns: 46px 68px minmax(0, 1fr) 82px; align-items: center; gap: 6px; min-height: 52px; }
 .gx-facts__tires > div + div:not(.is-axis) { border-top: 1px solid var(--glass-border); }
 .gx-facts__tires .is-axis { min-height: 16px; }
 .gx-facts__tires .is-axis svg { grid-column: 3; }
@@ -43,7 +43,7 @@
 .gx-facts__table th { text-align: left; font-weight: 400; color: var(--on-surface-variant); font-size: 14px; white-space: nowrap; }
 .gx-facts__table thead th + th { text-align: right; }
 .gx-facts__table thead th { vertical-align: bottom; font-size: 12px; line-height: 1.2; padding-bottom: 2px; }
-.gx-facts__table td { text-align: right; font-size: 18px; padding: 9px 0; }
+.gx-facts__table td { text-align: right; font-size: 18px; padding: 9px 0; white-space: nowrap; }
 .gx-facts__table td strong { font-size: 22px; }
 .gx-facts__table .is-day th { padding: 12px 0 0; color: var(--on-surface); font-weight: 600; font-size: 15px; }
 .gx-facts__table tbody tr + tr:not(.is-day) { border-top: 1px solid var(--glass-border); }
@@ -58,7 +58,7 @@
 .gx-facts__speed p { display: flex; align-items: center; gap: 6px; height: 15px; }
 .gx-facts__speed p + p { margin-top: 2px; }
 .gx-facts__speed i { height: 12px; border-radius: 0 4px 4px 0; }
-.gx-facts__speed b { font-size: 14px; font-weight: 600; }
+.gx-facts__speed b { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .gx-facts__speed p small { font-size: 12px; }
 .gx-facts h4 { margin: 4px 0 0; font-size: 14px; font-weight: 400; color: var(--on-surface-variant); }
 .gx-facts .gx-tabs .gx-btn { padding-inline: 12px; white-space: nowrap; }
@@ -71,7 +71,7 @@
 .gx-facts__table .is-drive button { min-height: var(--touch-target); padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .gx-facts__table .is-drive td { padding: 0; }
 .gx-facts__table .is-open { border-top: 0 !important; }
-.gx-facts__table .is-open td { text-align: left; font-size: 14px; padding: 4px 0 16px; }
+.gx-facts__table .is-open td { white-space: normal; text-align: left; font-size: 14px; padding: 4px 0 16px; }
 .gx-facts__table .is-open td > * + * { margin-top: 12px; }
 .gx-facts__table .is-open strong { font-size: 20px; }
 .gx-facts__table .is-open small { display: block; }
@@ -103,5 +103,9 @@
 @media (max-width: 385px) {
   .gx-facts__pair strong { font-size: 34px; }
   .gx-facts__stats strong { font-size: 21px; }
-  .gx-facts__tires > div { grid-template-columns: 42px 62px minmax(0, 1fr) 66px; }
+  .gx-facts__tires > div { grid-template-columns: 42px 62px minmax(0, 1fr) 80px; }
+}
+@media (max-width: 345px) {
+  .gx-facts__table td { font-size: 16px; }
+  .gx-facts__table td strong { font-size: 19px; }
 }

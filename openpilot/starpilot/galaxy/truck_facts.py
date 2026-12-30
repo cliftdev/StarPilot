@@ -11,9 +11,10 @@ What the slow messages mean was checked on 97 recorded drives:
 - Oil pressure: zero with the engine off, higher with the engine's speed, lower with warm oil. Its unit isn't proven. So it
   is kept as the truck sends it, and the page only says whether it changed.
 - Exhaust cleaning: while the flag is on the engine burns three times the fuel at the same idle and the exhaust is hotter.
-  The filter's steps climb from 0 to 4 over about 330 miles and fall back to 0 only with the flag on. Nobody has seen a 5,
-  so 4 is where it cleans itself and not known to be full.
-- DEF: falls evenly with the fuel burned, 0.6 to 0.9% a gallon, and rose once by 48%, a 2.5 gallon jug in a 5 gallon tank.
+  The filter's steps climb from 0 to 4 over about 330 miles and fall back to 0 with the flag on, and now and then by one
+  without it. Both cleanings began at 4, and nobody has seen a 5: 4 is not known to be full.
+- DEF: falls evenly with the fuel burned, 0.6 to 0.9% a gallon, and rose once by 48%. Never seen below 41 or above 89, so
+  where empty and full are isn't proven.
 - Oil life: the miles in the same message grow with the truck's odometer, the hours with the time recorded, and
   the percentage is those miles out of 15,000, within 1.
 - Minutes parked: against the comma's clock on 17 stands from 6 minutes to 32 hours, 2% short on all of them. Ends at 68 hours.
@@ -173,6 +174,7 @@ class TruckFacts:
     self.idle_pressure, self.cruise_pressure = _Mean(), _Mean()
     self.cleaning_seconds = self.cleaning_miles = 0.0
     self.cleaning_seen = False
+    self.cleaning_from = self.cleaning_until = None  # miles into the drive
     self.tires = [_Tire() for _ in range(4)]
     self.first: dict[str, float] = {}
     self.latest: dict[str, float] = {}
@@ -242,6 +244,8 @@ class TruckFacts:
       if slow['cleaning'] and running:
         self.cleaning_seconds += seconds
         self.cleaning_miles += miles
+        self.cleaning_until = self.whole.miles
+        self.cleaning_from = self.whole.miles - miles if self.cleaning_from is None else self.cleaning_from
     self._volts(slow['batteryVolts'], seconds, rpm)
     self._economy(seconds, miles, gallons if complete else None, speed, tow, coolant)
     self._tires(frames.get((TRUCK_BUS, TIRES)), speed)
@@ -272,7 +276,8 @@ class TruckFacts:
     self.counted = max(0, self.counted - (len(self.speeds) == STEADY_S))
     self.speeds.append((speed, miles, gallons, tow))
     if len(self.speeds) == STEADY_S and max(item[0] for item in self.speeds) - min(item[0] for item in self.speeds) <= STEADY_MPH:
-      for mph, driven, burned, towing in list(self.speeds)[self.counted:]:
+      # Not the first second: its speed is steady only at its end, and the fuel before that went into getting there.
+      for mph, driven, burned, towing in list(self.speeds)[max(1, self.counted):]:
         for index, (low, high) in enumerate(zip(SPEEDS, SPEEDS[1:], strict=False)):
           if low <= mph < high:
             self.steady[towing][index][0] += driven
@@ -319,6 +324,8 @@ class TruckFacts:
             'filterEnd': self.latest.get('filter'),
       'cleaningSeconds': round(self.cleaning_seconds) if self.cleaning_seen else None,
             'cleaningMiles': round(self.cleaning_miles, 1) if self.cleaning_seen else None,
+            'cleaningFrom': None if self.cleaning_from is None else round(self.cleaning_from, 1),
+            'cleaningUntil': None if self.cleaning_until is None else round(self.cleaning_until, 1),
       'oilLife': self.latest.get('oilLife'), 'oilHours': self.latest.get('oilHours'),
             'oilMiles': round(self.latest['oilMiles']) if 'oilMiles' in self.latest else None,
       'steady': amounts(self.steady[False]), 'steadyTow': amounts(self.steady[True]) if self.tow.seconds else None,

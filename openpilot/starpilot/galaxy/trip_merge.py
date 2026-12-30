@@ -62,7 +62,7 @@ def main(arguments: list[str]) -> int:
   counts = merge(store, Path(arguments[0]).read_bytes(), not look)
   after = set(TripStore(store.path).records)  # as Galaxy will find it
   print(f"{len(before)} drives before, {len(after)} now. " + ('Nothing written. ' if look else '') +
-        ', '.join(f'{count} {name}' for name, count in counts.items()))
+        ', '.join(f'{count} {name}' for name, count in counts.items()) + '. Galaxy reads the trip log when it starts, so the pages show them after that.')
   return 0 if look or before <= after and len(after) == len(before) + counts['added'] else 1
 
 

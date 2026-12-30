@@ -23,7 +23,8 @@ from openpilot.starpilot.galaxy.trip_log import PERIODS, READ_WHILE_DRIVING, Tri
 from openpilot.starpilot.galaxy.trip_reader import read_drive
 from openpilot.starpilot.galaxy.trip_summary import (COUNTER_ZERO, DASH_FITS, DASH_TOLERANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER,
                                                      SENT_BUS, SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, counter_of)
-from openpilot.starpilot.galaxy.truck_live import BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, OUTSIDE, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS
+from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, OUTSIDE, SPEED, TEMPERATURES, TIRES,
+                                                   TRANSMISSION, TRUCK_BUS)
 
 ROUTE = '0000002a--0123456789'
 WALL = 1_796_000_000  # 2026-11-29 in Boise
@@ -475,6 +476,13 @@ class ViewTest(unittest.TestCase):
       self.assertEqual((trips[2]['odometer'], trips[-1]['odometer']), (149_023, (zero + 700 + COUNTER_ZERO) // 10))
       starts = [trip['counterStart'] for trip in trips]
       self.assertEqual((starts, trips[-1]['counterEnd'] - starts[0]), (sorted(starts), 300 + 350), zero)
+
+  def test_the_newest_drive_without_a_clock_waits_for_the_next_one(self):
+    """Also after another instrument cluster: it doesn't slip in front of all drives."""
+    drives = [trip(name(1), startTime=self.at(2026, 12, 1), counterStart=90000, counterEnd=90100),
+              trip(name(2), startTime=self.at(2026, 12, 2), counterStart=100, counterEnd=200)]
+    newest = trip(name(3), startTime=None, counterStart=210, counterEnd=240, miles=3.0)
+    self.assertEqual([trip['routeId'] for trip in _dated([newest, *drives])], [name(1), name(2)])
 
   def test_a_long_trip_without_the_comma_is_still_seen(self):
     drives = [trip(name(1), startTime=self.at(2026, 12, 1), counterStart=90000, counterEnd=90100),

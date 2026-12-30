@@ -110,33 +110,91 @@ class ParseTest(unittest.TestCase):
 
 
 class TireTest(unittest.TestCase):
-  def page(self, *lines_):
+  def page(self, *lines_, after=0):
     trips = ready(*lines_)
-    return health(trips, today(trips))['tires']
+    return health(trips, today(trips) + timedelta(days=after))['tires']
+
+  def states(self, *lines_, **options):
+    return [row['state'] for row in self.page(*lines_, **options)['rows']]
 
   def test_too_few_cold_starts_say_nothing(self):
-    leak = lambda number: {'tiresStart': [60, 60, 60, 60 - 2 * number]}  # noqa: E731
-    self.assertEqual(self.page(*lines(7, leak))['verdict'], 'early')
-    self.assertEqual(self.page(*lines(30, lambda number: leak(number % 9) | {'parkedMinutes': 60}))['starts'], 0)
+    leak = lambda number: {'tiresStart': [60, 60, 60, 60 - number // 2]}  # noqa: E731
+    self.assertEqual(self.states(*lines(7, leak)), ['early'] * 4)
+    self.assertEqual([row['starts'] for row in self.page(*lines(30, lambda number: leak(number % 9) | {'parkedMinutes': 60}))['rows']], [0] * 4)
     warm = self.page(*lines(30, coolantStartF=150))  # the truck repeats the minutes parked when a new recording starts without a stop
-    self.assertEqual((warm['starts'], warm['verdict'], [row['psi'] for row in warm['rows']]), (0, 'early', [None] * 4))
-    self.assertEqual(self.page(*lines(20, lambda number: {'tiresStart': [None] * 4}))['rows'][0]['psi'], None)
+    self.assertEqual([(row['starts'], row['state'], row['psi']) for row in warm['rows']], [(0, 'unknown', None)] * 4)
 
-  def test_one_tire_falling_away_from_the_others_is_named(self):
-    for tire in range(4):
-      def leak(number, tire=tire):
-        return {'tiresStart': [60 - (number // 4 if index == tire else 0) for index in range(4)]}
+  def test_without_new_values_the_pressure_is_unknown(self):
+    gone = lambda number: {'tiresStart': [60, 60, 60, 60 if number < 20 else None]}  # noqa: E731
+    self.assertEqual(self.states(*lines(24, gone)), ['steady'] * 4)
+    page = self.page(*lines(25, gone))
+    self.assertEqual([row['state'] for row in page['rows']], ['steady'] * 3 + ['unknown'])
+    self.assertEqual(page['rows'][3]['last'], (FIRST + timedelta(days=19)).isoformat())
+    self.assertEqual(self.states(*lines(25, lambda number: {'tiresStart': [60 if number < 20 else None] * 4})), ['unknown'] * 4)
+    self.assertEqual(self.states(*lines(25, lambda number: {'outsideStartF': 60 if number < 20 else None})), ['unknown'] * 4)
+    self.assertEqual([self.states(*lines(20), after=days)[0] for days in (21, 22)], ['steady', 'unknown'])  # the truck stood there
+    self.assertEqual(self.states(*lines(20), *[line(number, changes={'parkedMinutes': 30}) for number in range(20, 45)]), ['unknown'] * 4)
+
+  def test_much_less_than_before_is_said_at_once(self):
+    for count in (1, 2, 3, 4):  # however many of them
+      nail = lambda number, count=count: {'tiresStart': [45 if tire < count and number == 39 else 60 for tire in range(4)]}  # noqa: E731
+      page = self.page(*lines(40, nail))
+      self.assertEqual([(row['state'], row['psi'], row['before']) for row in page['rows']], [('low', 45, 60)] * count + [('steady', 60, None)] * (4 - count))
+    for psi, state in ((56, 'low'), (57, 'steady')):
+      self.assertEqual(self.states(*lines(20, lambda number, psi=psi: {'tiresStart': [psi if number == 19 else 60, 60, 60, 60]}))[0], state)
+    self.assertEqual(self.states(*lines(2, lambda number: {'tiresStart': [60 - 6 * number, 60, 60, 60]})), ['low'] + ['early'] * 3)
+    once = lambda number: {'tiresStart': [45 if number == 15 else 60, 60, 60, 60]}  # noqa: E731
+    self.assertEqual([self.states(*lines(count, once))[0] for count in range(15, 26)], ['steady', 'low'] + ['steady'] * 9)  # pumped up or a wrong value
+    weeks_later = [*lines(30), line(45, changes={'tiresStart': [60, 60, 60, 52]})]
+    self.assertEqual(self.states(*weeks_later)[3], 'low')
+    pumped = lambda number: {'tiresStart': [60 if number < 10 else 80 if number < 13 else 70, 60, 60, 60]}  # noqa: E731
+    self.assertEqual(self.states(*lines(14, pumped))[0], 'low')  # against the pressure since the air was added
+
+  def test_air_let_out_is_no_leak(self):
+    for psi in (56, 45):
+      for count in (1, 2, 4):
+        change = lambda number, psi=psi, count=count: {'tiresStart': [psi if tire < count and number >= 20 else 60 for tire in range(4)]}  # noqa: E731
+        since = (FIRST + timedelta(days=20)).isoformat()
+        found = [(self.page(*lines(number, change))['rows'][0]) for number in range(21, 60)]
+        self.assertEqual([row['state'] for row in found], ['low'] * 2 + ['lowered'] * 5 + ['steady'] * 32, (psi, count))
+        self.assertEqual({(row['changed'], row['added'], row['since']) for row in found[2:]}, {(since, False, since)})
+        self.assertEqual({row['before'] for row in found[:2]}, {60})
+    # Let out in two halves it looks like a leak, but it doesn't stay one for good.
+    halves = lambda number: {'tiresStart': [60 if number < 20 else 58 if number < 24 else 56, 60, 60, 60]}  # noqa: E731
+    states = [self.states(*lines(number, halves))[0] for number in range(21, 70)]
+    self.assertEqual((states[-1], states.index('steady', 10) <= 26, 'leak' in states[26:]), ('steady', True, False))
+    everywhere = lambda number: {'tiresStart': [60 if number < 20 else 58 if number < 24 else 56] * 4}  # noqa: E731
+    self.assertEqual(self.states(*lines(60, everywhere)), ['steady'] * 4)
+    # A nail: much lower at once, and it is called that for as long as nobody knows whether it goes on.
+    for first in (12, 30):
+      def nail(number, first=first):
+        return {'tiresStart': [60, 60, 45 if number >= first else 60, 60]}
+      self.assertEqual([self.states(*lines(first + count, nail))[2] for count in range(6)], ['steady', 'low', 'low', 'lowered', 'lowered', 'lowered'])
+    # A leak that begins later is found, and so is one that goes on after a sudden loss.
+    later = lambda number: {'tiresStart': [60 if number < 20 else 50 - max(0, number - 30) // 3, 60, 60, 60]}  # noqa: E731
+    self.assertEqual(self.states(*lines(45, later))[0], 'leak')
+    on = lambda number: {'tiresStart': [60 if number < 20 else 52 - (number - 20), 60, 60, 60]}  # noqa: E731
+    states = [self.states(*lines(number, on))[0] for number in range(21, 32)]
+    self.assertNotIn('lowered', states[3:])
+    self.assertNotIn('steady', states)
+    self.assertEqual(states[-1], 'leak')
+
+  def test_tires_falling_away_from_the_others_are_named(self):
+    for leaking in ((0,), (3,), (1, 2), (0, 1, 3)):
+      def leak(number, leaking=leaking):
+        return {'tiresStart': [60 - (number // 4 if index in leaking else 0) for index in range(4)]}
       page = self.page(*lines(16, leak))
-      self.assertEqual((page['verdict'], [row['leaking'] for row in page['rows']]), ('leak', [index == tire for index in range(4)]))
-      self.assertEqual((page['rows'][tire]['psi'], page['rows'][tire]['drop'], page['rows'][tire]['since']), (57, -3.0, FIRST.isoformat()))
-      self.assertEqual(self.page(*lines(12, leak))['verdict'], 'steady')  # two psi can be the sensor's own steps
+      self.assertEqual([row['state'] for row in page['rows']], ['leak' if index in leaking else 'steady' for index in range(4)])
+      row = page['rows'][leaking[0]]
+      self.assertEqual((row['psi'], row['drop'], row['since']), (57, -3.0, FIRST.isoformat()))
+      self.assertEqual(self.states(*lines(12, leak)), ['steady'] * 4)  # two psi can be the sensor's own steps
 
   def test_cold_weather_is_no_leak(self):
     def winter(number):
       outside = 90 - 5 * number
       return {'outsideStartF': outside, 'tiresStart': [round((60 + 12.2) * (460 + outside) / 520 - 12.2)] * 4}
     page = self.page(*lines(18, winter))
-    self.assertEqual(page['verdict'], 'steady')
+    self.assertEqual([row['state'] for row in page['rows']], ['steady'] * 4)
     self.assertLessEqual(max(max(abs(row['drop']), abs(row['psi'] - 60)) for row in page['rows']), 1)  # the sensor shows whole psi
 
   def test_real_mornings_of_a_tire_that_held_its_air(self):
@@ -149,27 +207,27 @@ class TireTest(unittest.TestCase):
            (61, 61, 57, 56), (61, 61, 56, 56), (60, 61, 55, 56), (60, 60, 56, 56), (60, 60, 56, 56))
     for count in range(1, len(psi) + 1):
       page = self.page(*lines(count, lambda number: {'outsideStartF': outside[number], 'tiresStart': list(psi[number])}))
-      self.assertEqual((page['verdict'], [row['filled'] for row in page['rows']]), ('early' if count < 8 else 'steady', [None] * 4), count)
+      self.assertEqual([(row['state'], row['changed']) for row in page['rows']], [('early' if count < 8 else 'steady', None)] * 4, count)
 
   def test_all_four_together(self):
-    page = self.page(*lines(16, lambda number: {'tiresStart': [60 - number // 4] * 4}))
-    self.assertEqual((page['verdict'], [row['leaking'] for row in page['rows']]), ('all', [False] * 4))
+    self.assertEqual(self.states(*lines(16, lambda number: {'tiresStart': [60 - number // 4] * 4})), ['leak'] * 4)
+    self.assertEqual(self.states(*lines(12, lambda number: {'tiresStart': [60 - number // 4] * 4})), ['steady'] * 4)  # that much can be the weather
 
   def test_air_starts_a_new_count(self):
     def pumped(number, seen=True):
       return {'tiresStart': [60, 60, 60, 56 if number < 10 else 60], 'tiresFilled': [False, False, False, seen and number == 9]}
     for seen in (True, False):  # with the comma off nobody sees the pump, but the step stays
-      page = self.page(*lines(14, lambda number, seen=seen: pumped(number, seen)))
-      self.assertEqual((page['verdict'], page['rows'][3]['starts'], page['rows'][3]['drop'], page['rows'][0]['starts']), ('steady', 4, None, 14))
-      self.assertEqual(page['rows'][3]['filled'], (FIRST + timedelta(days=9 if seen else 10)).isoformat())
-      self.assertIsNone(page['rows'][0]['filled'])
-    page = self.page(*lines(28, lambda number: {'tiresStart': [60, 60, 60, 56 if number < 10 else 60 - (number - 10) // 5]}))
-    self.assertEqual((page['verdict'], page['rows'][3]['drop']), ('leak', -3.0))  # and a leak after the air is found again
+      rows = self.page(*lines(14, lambda number, seen=seen: pumped(number, seen)))['rows']
+      self.assertEqual((rows[3]['state'], rows[3]['starts'], rows[3]['drop'], rows[0]['starts']), ('early', 4, None, 14))
+      self.assertEqual((rows[3]['changed'], rows[3]['added']), ((FIRST + timedelta(days=9 if seen else 10)).isoformat(), True))
+      self.assertIsNone(rows[0]['changed'])
+    row = self.page(*lines(28, lambda number: {'tiresStart': [60, 60, 60, 56 if number < 10 else 60 - (number - 10) // 5]}))['rows'][3]
+    self.assertEqual((row['state'], row['drop']), ('leak', -3.0))  # and a leak after the air is found again
     twice = self.page(*lines(40, lambda number: {'tiresStart': [60, 60, 60, 52 if number < 8 else 56 if number < 24 else 60],
-                                                 'tiresFilled': [False, False, False, number == 23]}))
-    self.assertEqual((twice['rows'][3]['filled'], twice['rows'][3]['starts']), ((FIRST + timedelta(days=23)).isoformat(), 16))  # the last air counts
-    one = self.page(*lines(20, lambda number: {'tiresStart': [60, 60, 60, 64 if number == 10 else 60]}))  # one start in the sun
-    self.assertEqual((one['rows'][3]['filled'], one['verdict']), (None, 'steady'))
+                                                 'tiresFilled': [False, False, False, number == 23]}))['rows'][3]
+    self.assertEqual((twice['changed'], twice['starts']), ((FIRST + timedelta(days=23)).isoformat(), 16))  # the last air counts
+    one = self.page(*lines(20, lambda number: {'tiresStart': [60, 60, 60, 64 if number == 10 else 60]}))['rows'][3]  # one start in the sun
+    self.assertEqual((one['changed'], one['state']), (None, 'steady'))
 
 
 class HealthTest(unittest.TestCase):
@@ -182,6 +240,15 @@ class HealthTest(unittest.TestCase):
       page = self.page(*lines(30, lambda number, degrees=degrees: {'coolantF': 191.0 + number % 3 + (degrees if number >= 20 else 0)}))['coolant']
       self.assertAlmostEqual(page['change'], change, delta=1)
     self.assertIsNone(self.page(*lines(19))['coolant']['change'])
+    # Only against drives when it was as warm outside: a summer is no fault, and one is still seen in it.
+    def seasons(number, fault=0):
+      outside = 40 if number < 30 or number >= 70 else 85
+      return {'coolantF': 190.0 + (outside - 40) / 5 + (fault if number >= 65 else 0), 'whole': {'outsideF': outside}}
+    for count, change in ((30, 0), (35, None), (40, None), (50, 0), (65, 0), (75, None), (80, 0)):
+      self.assertEqual(self.page(*lines(count, seasons))['coolant']['change'], change, count)
+    self.assertEqual(self.page(*lines(70, lambda number: seasons(number, 6)))['coolant']['change'], 3)  # five of the last ten
+    self.assertEqual(self.page(*lines(80, lambda number: seasons(number, 6)))['coolant']['change'], 6)
+    self.assertIsNone(self.page(*lines(40, lambda number: {'whole': {'outsideF': None}}))['coolant']['change'])
     none = self.page(*lines(3, lambda number: {'coolantF': None, 'whole': {'coolantMaxF': None}}))['coolant']
     self.assertEqual((none['usual'], none['highest'], none['highestDay'], none['weeks']), (None, None, None, [{'usual': None, 'highest': None}]))
 
@@ -190,6 +257,9 @@ class HealthTest(unittest.TestCase):
     self.assertEqual([page['coolant'][key] for key in ('highest', 'highestDay', 'highestTow')], [215, (FIRST + timedelta(days=4)).isoformat(), True])
     self.assertEqual([week['highest'] for week in page['coolant']['weeks']], [215, 200])
     self.assertFalse(page['oilTemperature']['highestTow'])
+    # It wasn't the trailer when it was hotter before or after it on the same drive.
+    page = self.page(*lines(9, lambda number: {'whole': {'coolantMaxF': 215 if number == 4 else 200}, 'tow': part(coolantMaxF=199) if number == 4 else None}))
+    self.assertEqual([page['coolant'][key] for key in ('highest', 'highestTow')], [215, False])
 
   def test_oil(self):
     page = self.page(*lines(30, lambda number: {'oilMiles': 14000 + 40 * number if number < 20 else 40 * (number - 20),
@@ -197,7 +267,7 @@ class HealthTest(unittest.TestCase):
     self.assertEqual((page['life'], page['miles'], page['changed'], page['left'], page['pressure']),
                      (98, 360, (FIRST + timedelta(days=20)).isoformat(), 14600, 'same'))
     # 15,000 miles in all. If the truck ever counts faster than that, its percentage decides.
-    for miles, life, left in ((3000, 80, 12000), (3847, 75, 11200), (3920, 75, 11100), (0, 100, 15000), (15400, 0, 0), (3000, 60, 4500), (300, 60, None),
+    for miles, life, left in ((3000, 80, 12000), (3847, 75, 11200), (3920, 75, 11100), (0, 100, 15000), (15400, 0, 0), (3000, 60, 4400), (300, 60, None),
                               (3000, 97, None)):
       self.assertEqual(self.page(line(0, changes={'oilMiles': miles, 'oilLife': life}))['oil']['left'], left, (miles, life))
     for factor, word in ((.9, 'lower'), (1.1, 'higher'), (.97, 'same')):
@@ -209,30 +279,40 @@ class HealthTest(unittest.TestCase):
     page = lambda change, count=30: self.page(*lines(count, change))['battery']  # noqa: E731
     self.assertEqual([page(lambda number: {})[key] for key in ('verdict', 'charging', 'start', 'lowest')], ['same', 14.1, 11.8, 11.8])
     self.assertEqual([page(lambda number, volts=volts: {'batteryV': volts if number >= 20 else 14.1})['verdict'] for volts in (13.5, 13.7)],
-                     ['charging', 'same'])
-    self.assertEqual(page(lambda number: {'batteryStartV': 11.3 if number >= 25 else 11.8})['verdict'], 'same')
-    low = page(lambda number: {'batteryStartV': 11.0 if number >= 25 else 11.8})
-    self.assertEqual((low['verdict'], low['start'], low['lowest'], low['lowestDay']), ('start', 11.0, 11.0, (FIRST + timedelta(days=25)).isoformat()))
-    self.assertEqual(page(lambda number: {'batteryStartV': 10.0 if number == 28 else 11.8})['verdict'], 'same')  # one cold morning
-    self.assertEqual((page(lambda number: {'parkedMinutes': 30})['starts'], page(lambda number: {}, 5)['verdict']), (0, None))
+                     ['lower', 'same'])
+    # The lowest at a start goes with the cold and the time it stood, and the engine runs already. It is shown and never judged.
+    low = page(lambda number: {'batteryStartV': 10.0 if number >= 25 else 11.8})
+    self.assertEqual((low['verdict'], low['start'], low['lowest'], low['lowestDay']), ('same', 10.0, 10.0, (FIRST + timedelta(days=25)).isoformat()))
+    never = page(lambda number: {'parkedMinutes': 30})
+    self.assertEqual((never['start'], never['lowest'], never['lowestDay']), (None, None, None))
+    self.assertEqual((page(lambda number: {}, 5)['verdict'], page(lambda number: {'batteryV': None})['verdict']), (None, None))
 
   def test_fluid_for_the_exhaust(self):
     level = lambda number: 60 - 2 * number if number < 10 else 90 - 2 * (number - 10)  # noqa: E731
     page = self.page(*lines(16, lambda number: {'defStart': level(number), 'defEnd': level(number)}))['fluid']
-    self.assertEqual((page['percent'], page['filled'], page['left']), (80, (FIRST + timedelta(days=10)).isoformat(), 400))  # 50 miles took 10%
+    self.assertEqual([page[key] for key in ('percent', 'filled', 'used', 'usedMiles')], [80, (FIRST + timedelta(days=10)).isoformat(), 10, 50])
+    for used, shown in ((4, None), (5, 5)):
+      page = self.page(line(0, changes={'defEnd': 60}), line(1, changes={'defEnd': 60 - used}))['fluid']
+      self.assertEqual((page['used'], page['usedMiles']), (shown, shown and 10))
     slow = self.page(*lines(4, lambda number: {'defStart': 40, 'defEnd': 40 if number < 2 else 88}))['fluid']
-    self.assertEqual((slow['filled'], slow['left']), ((FIRST + timedelta(days=2)).isoformat(), None))
+    self.assertEqual((slow['filled'], slow['used'], slow['usedMiles']), ((FIRST + timedelta(days=2)).isoformat(), None, None))
     moving = self.page(*lines(9, lambda number: {'defStart': 60 + 3 * (number % 2), 'defEnd': 60 + 3 * (number % 2)}))['fluid']  # it moves in its tank
     self.assertEqual((moving['percent'], moving['filled']), (60, None))
     self.assertIsNone(self.page(line(0, changes={'defEnd': None}))['fluid'])
 
   def test_cleanings_of_the_exhaust_filter(self):
     busy = {5: 300, 6: 200, 8: 400, 38: 900}
-    page = self.page(*lines(42, lambda number: {'filterEnd': number % 5, 'cleaningSeconds': busy.get(number, 0),
-                                                'cleaningMiles': busy.get(number, 0) / 100}))['filter']
+    def change(number):  # from three miles into the drive to its sixth, the last time from five
+      seconds = busy.get(number, 0)
+      return {'filterEnd': number % 5, 'cleaningSeconds': seconds, 'cleaningMiles': seconds / 100,
+              'cleaningFrom': (5.0 if number == 72 else 3.0) if seconds else None, 'cleaningUntil': 6.0 if seconds else None}
+    page = self.page(*lines(42, change))['filter']
     self.assertEqual(page['cleanings'], [{'first': '2026-11-12', 'last': '2026-11-12', 'seconds': 900, 'miles': 9},
                                          {'first': '2026-10-10', 'last': '2026-10-13', 'seconds': 900, 'miles': 9}])
-    self.assertEqual((page['step'], page['every'], page['ago']), (1, 330, 30))
+    self.assertEqual((page['step'], page['every'], page['ago']), (1, None, 34))  # one stretch between two of them says nothing yet
+    busy[72] = 900
+    page = self.page(*lines(74, change))['filter']
+    self.assertEqual((page['every'], page['ago'], len(page['cleanings'])), (336, 14, 3))
     self.assertEqual({key: self.page(line(0))['filter'][key] for key in ('every', 'ago', 'cleanings')}, {'every': None, 'ago': None, 'cleanings': []})
 
   def test_the_pages_after_the_old_counter_started_over(self):
@@ -240,7 +320,7 @@ class HealthTest(unittest.TestCase):
     def page(version):
       def change(number):
         return {'defStart': 80 - number, 'defEnd': 79 - number, 'filterEnd': number % 5, 'cleaningSeconds': 300 if number in (5, 15, 35) else 0,
-                'cleaningMiles': 3.0, 'gaugeStart': 25.0 - number % 20, 'gaugeEnd': 24.0 - number % 20}
+                'cleaningMiles': 3.0, 'cleaningFrom': 7.0, 'cleaningUntil': 10.0, 'gaugeStart': 25.0 - number % 20, 'gaugeEnd': 24.0 - number % 20}
       own = [line(number, changes=change(number), version=version, counterStart=97950 + 100 * number, counterEnd=98050 + 100 * number) for number in range(40)]
       if version < 5:
         own = [item | {key: item[key] % 100_000 for key in ('counterStart', 'counterEnd')} for item in own]
@@ -248,15 +328,15 @@ class HealthTest(unittest.TestCase):
       return health(trips, today(trips)), fuel(trips, PRICE, today(trips))
     (body, tanks), old = page(5), page(4)
     self.assertEqual((body, tanks), old)
-    self.assertEqual((body['all']['odometer'], body['fluid']['left'], body['filter']['every'], body['filter']['ago'], tanks['tanks'][0]['miles']),
-                     (150_195, 400, 150, 40, 200))
+    self.assertEqual((body['all']['odometer'], body['fluid']['usedMiles'], body['filter']['every'], body['filter']['ago'], tanks['tanks'][0]['miles']),
+                     (150_195, 390, 150, 40, 200))
 
   def test_the_pages_after_the_instrument_cluster_was_replaced(self):
     for zero in (-1_400_000, 500_000):
       trips = ready(*[line(number, changes={'defStart': 80 - number, 'defEnd': 79 - number}, counterStart=(90000 if number < 20 else zero) + 100 * number,
                            counterEnd=(90000 if number < 20 else zero) + 100 * number + 100) for number in range(40)])
       body = health(trips, today(trips))
-      self.assertEqual((body['all']['odometer'], body['fluid']['left']), ((zero + 4000 + 1_400_004) // 10, 400))
+      self.assertEqual((body['all']['odometer'], body['fluid']['usedMiles']), ((zero + 4000 + 1_400_004) // 10, 390))
 
   def test_all_drives_together(self):
     page = self.page(line(1, horsepowerMax=350), line(2, horsepowerMax=360, seconds=600.0, cruiseSeconds=None),
@@ -293,6 +373,16 @@ class TowingTest(unittest.TestCase):
                      {'id': name(2), 'day': '2026-10-07', 'time': '08:00', 'miles': 6.0, 'driveMiles': 10.0, 'mpg': 12.0, 'cost': 2.0, 'averageMph': 30,
                       'coolantMaxF': 207,
                       'hardSeconds': 42, 'gears': [10, 20, 30, 40, 50, 60]})
+
+  def test_the_sums_and_the_highest_are_each_their_own(self):
+    own = lambda number: part(miles=6.0, gallons=.5, seconds=700 + number, brakingSeconds=10 + number, hardSeconds=40, coolantMaxF=201 + number,  # noqa: E731
+                              oilMaxF=211, transmissionMaxF=171, boostMaxPsi=31, horsepowerMax=361, torqueMaxLbFt=801)
+    trips = ready(*[line(number, changes={'tow': own(number)}, towMiles=6.0) for number in (1, 2)])
+    page = towing(trips, PRICE)
+    self.assertEqual({key: page[key] for key in ('count', 'miles', 'mpg', 'seconds', 'gallons', 'cost', 'brakingSeconds', 'coolantMaxF', 'oilMaxF',
+                                                 'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')},
+                     {'count': 2, 'miles': 12.0, 'mpg': 12.0, 'seconds': 1403, 'gallons': 1.0, 'cost': 4.0, 'brakingSeconds': 23, 'coolantMaxF': 203,
+                      'oilMaxF': 211, 'transmissionMaxF': 171, 'boostMaxPsi': 31, 'horsepowerMax': 361, 'torqueMaxLbFt': 801})
 
   def test_nothing_towed_and_very_much(self):
     self.assertEqual({key: towing(ready(line(1)), [])[key] for key in ('count', 'drives', 'miles', 'mpg', 'cost', 'coolantMaxF', 'brakingSeconds')},
@@ -376,11 +466,16 @@ class FuelTest(unittest.TestCase):
     self.assertEqual([(item['drives'], item['mpg']) for item in self.page(*lines(4))['lengths']][2], (4, None))
     self.assertIsNone(self.page(line(1), line(2))['warmUp'])
     self.assertIsNone(self.page(*lines(6, coolantStartF=150))['warmUp'])
+    # Downhill a cold engine can burn less than a warm one. That saves nothing for the others.
+    downhill = self.page(*[line(number, changes={'cold': [300, 2.0, 0.0 if number < 3 else .3]}) for number in range(6)])['warmUp']
+    self.assertEqual((downhill['gallons'], downhill['each']), (.6, .1))
 
   def test_best_worst_and_idling(self):
     page = self.page(line(1, gallons=.5), line(2, gallons=1.0), line(3, miles=2.0, gallons=1.0), line(4))
     self.assertEqual((page['best']['id'], page['best']['mpg'], page['worst']['id'], page['worst']['mpg']), (name(1), 20.0, name(2), 10.0))
     self.assertEqual((page['idle']['seconds'], page['idle']['gallons'], page['idle']['cost']), (240, .04, .16))
+    unknown = self.page(*lines(3, idleGallons=None))['idle']
+    self.assertEqual((unknown['seconds'], unknown['gallons'], unknown['percent'], unknown['cost']), (180, None, None, None))
     alone = self.page(line(1, idleSeconds=None, idleGallons=None))
     self.assertEqual((alone['best'], alone['worst'], alone['idle']), (None, None, None))
 
@@ -483,6 +578,24 @@ class PagesTest(unittest.TestCase):
     self.assertEqual(again._prices(), pages._prices())
     again.price(price(5.0))  # a line cut off by a power cut spoils nothing that is written after it
     self.assertEqual(self.pages()._prices()[-1], (date(2026, 11, 4), 5.0))
+
+  def test_a_price_typed_in_while_the_clock_was_ahead(self):
+    self.add(line(1), line(2))
+    self.now = day(60)
+    pages, price = self.pages(), lambda value, zone='America/Boise': {'price': value, 'timezone': zone}
+    pages.price(price(9.0))
+    self.now = day(20)
+    shown = lambda: pages.page('fuel', 'America/Boise')['fuel']['price']  # noqa: E731
+    pages.made.clear()
+    self.assertEqual(shown(), {'now': 9.0, 'since': '2026-12-04', 'first': '2026-12-04'})  # nothing better is known
+    pages.price(price(3.5))
+    self.assertEqual(shown(), {'now': 3.5, 'since': '2026-10-25', 'first': '2026-10-25'})
+    self.assertEqual({value for _, value in pages._prices()}, {3.5})  # and it doesn't come back in December
+    self.now = day(20, 23)
+    pages.price(price(3.6, 'Asia/Tokyo'))  # there it is tomorrow
+    self.assertEqual(shown()['now'], 3.5)
+    pages.price(price(3.7))
+    self.assertEqual((shown()['now'], pages._prices()[1]), (3.7, (date(2026, 10, 26), 3.7)))
 
   def test_a_clock_that_is_behind_never_dates_a_price_before_the_drives(self):
     self.add(line(1), line(15))
@@ -600,7 +713,7 @@ class MergeTest(unittest.TestCase):
       self.assertEqual([trip_merge.main(arguments) for arguments in ([], ['a', 'b'], [str(file), '--look'])], [2, 2, 0])
       self.assertFalse(self.path.exists())
       self.assertEqual([trip_merge.main([str(file)]) for _ in range(2)], [0, 0])
-    self.assertEqual([call.args[0] for call in said.call_args_list[-2:]],
+    self.assertEqual([call.args[0].split('. Galaxy reads the trip log when it starts')[0] for call in said.call_args_list[-2:]],
                      ['0 drives before, 2 now. 2 added, 0 completed, 0 there, 0 damaged', '2 drives before, 2 now. 0 added, 0 completed, 2 there, 0 damaged'])
 
 
@@ -613,8 +726,8 @@ class HTTPTest(unittest.TestCase):
       log.store.append(line(1))
       live = types.SimpleNamespace(snapshot=lambda: {'schemaVersion': 1, 'state': 'current', 'values': {'gear': gear[0]}}, close=lambda: None)
       statistics = types.SimpleNamespace(snapshot=lambda: {'recentDrives': []})
-      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log, truck=live, drive_stats=statistics,
-                           truck_pages=TruckPages(log, Path(folder) / 'fuel-prices.jsonl', clock=lambda: day(3)))
+      pages = TruckPages(log, Path(folder) / 'fuel-prices.jsonl', clock=lambda: day(3))
+      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log, truck=live, drive_stats=statistics, truck_pages=pages)
       threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True).start()
       state = {'cookie': None}
 
@@ -634,6 +747,7 @@ class HTTPTest(unittest.TestCase):
       try:
         for page in TruckPages.NAMES:
           self.assertEqual(request(f'/api/truck/{page}', Forwarded='for=203.0.113.8')[0], 503)
+        self.assertEqual(pages.made, {})  # a stranger doesn't even make it work
         price = {'price': 3.5, 'timezone': 'America/Boise'}
         self.assertIn(request('/api/truck/fuel/price', 'POST', price, Forwarded='for=203.0.113.8')[0], (401, 403, 503))
         self.assertEqual(request('/api/auth/session')[0], 200)

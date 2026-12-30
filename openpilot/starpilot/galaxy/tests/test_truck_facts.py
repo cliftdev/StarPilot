@@ -1,15 +1,18 @@
 """What a drive says about the truck: made-up drives with known answers. The pages made of it: test_truck_pages."""
 
+import hashlib
 import json
 import unittest
 from unittest import mock
 
 from openpilot.starpilot.galaxy.tests.test_trip_log import drive, frames, summarize, word
-from openpilot.starpilot.galaxy.trip_summary import FUEL_FLOW, TripSummary
+from openpilot.starpilot.galaxy.trip_summary import FUEL_FLOW, TRIP_VERSION, TripSummary
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SOURCES, slow_values
 from openpilot.starpilot.galaxy.truck_live import BATTERY, FUEL, GEAR, LITERS_PER_GALLON, TEMPERATURES, TIRES, TRUCK_BUS
 
 GALLONS = 1 / LITERS_PER_GALLON
+# What the made-up drive of test_other_numbers_need_another_version looks like in the trip log, by TRIP_VERSION.
+FINGERPRINTS = {5: '534496f445d19699'}
 STANDING = {'mph': 0, 'liters_per_hour': 2, 'rpm': 700, 'torque_nm': 50, 'cruise': False}
 
 
@@ -111,17 +114,29 @@ class DriveTest(unittest.TestCase):
 class EconomyTest(unittest.TestCase):
   def test_only_a_steady_speed_with_a_warm_engine_counts(self):
     result = facts(moment(100, mph=60), moment(100, mph=70, liters_per_hour=30))
-    self.assertAlmostEqual(result['steady'][3][0], 100 / 60, delta=.03)
-    self.assertAlmostEqual(result['steady'][3][1], 20 / 36 * GALLONS, delta=.003)
-    self.assertAlmostEqual(result['steady'][4][0], 70 / 36, delta=.03)
+    self.assertAlmostEqual(result['steady'][3][0], 98.5 / 60, delta=.02)  # all but the first second
+    self.assertAlmostEqual(result['steady'][3][1], 20 * 98.5 / 3600 * GALLONS, delta=.003)
+    self.assertAlmostEqual(result['steady'][4][0], 70 * 99 / 3600, delta=.03)
     self.assertEqual([part for index, part in enumerate(result['steady']) if index not in (3, 4)], [[0, 0]] * 4)
     self.assertEqual(facts(moment(200, mph=60, coolant_c=60))['steady'], [[0, 0]] * 6)
     self.assertEqual(facts(*[moment(2, mph=30 + 4 * step) for step in range(10)])['steady'], [[0, 0]] * 6)  # going faster all the time
     self.assertEqual(facts(moment(9, mph=60))['steady'], [[0, 0]] * 6)
 
+  def test_getting_to_a_speed_is_not_blamed_on_it(self):
+    # Hard on the gas until the speed is reached: only what comes after the first second counts.
+    result = facts(moment(10, mph=0), *[moment(1, {'liters_per_hour': 100}, mph=6 * step, liters_per_hour=100) for step in range(1, 5)], moment(60, mph=30))
+    miles, gallons = result['steady'][0]
+    self.assertAlmostEqual(gallons / miles, 20 / 30 * GALLONS, delta=.004)
+    self.assertAlmostEqual(miles, 30 * 59.5 / 3600, delta=.02)
+
+  def test_a_cold_engine_is_one_below_160_degrees(self):
+    for celsius, cold in ((70, True), (72, False), (75, False)):
+      result = facts(moment(60, mph=60, coolant_c=celsius))
+      self.assertEqual((result['cold'] is not None, result['hot'] is not None, result['steady'][3][0] > 0), (cold, not cold, not cold), celsius)
+
   def test_with_tow_haul_on_it_goes_to_its_own_list(self):
     result = facts(moment(100, mph=60), moment(100, mph=60, tow=True, liters_per_hour=40))
-    self.assertAlmostEqual(result['steady'][3][0], 100 / 60, delta=.03)
+    self.assertAlmostEqual(result['steady'][3][0], 98.5 / 60, delta=.02)
     self.assertAlmostEqual(result['steadyTow'][3][1], 40 / 36 * GALLONS, delta=.01)
 
   def test_a_hole_in_the_log_is_no_steady_speed(self):
@@ -198,7 +213,10 @@ class FluidTest(unittest.TestCase):
     self.assertAlmostEqual(result['cleaningSeconds'], 120, delta=2)
     self.assertAlmostEqual(result['cleaningMiles'], 2, delta=.1)
     self.assertEqual([result[key] for key in ('filterStart', 'filterEnd', 'defStart', 'defEnd')], [4, 0, 50, 49])
-    self.assertEqual(facts(moment(60))['cleaningSeconds'], 0)
+    self.assertAlmostEqual(result['cleaningFrom'], 1, delta=.1)
+    self.assertAlmostEqual(result['cleaningUntil'], 3, delta=.1)
+    without = facts(moment(60))
+    self.assertEqual([without[key] for key in ('cleaningSeconds', 'cleaningFrom', 'cleaningUntil')], [0, None, None])
 
   def test_oil_life_and_the_time_parked(self):
     result = facts(moment(60, {'kilometers': 1609, 'life': 90, 'hours': 30, 'parked': 700}),
@@ -211,7 +229,8 @@ class SafetyTest(unittest.TestCase):
     complete = facts(moment(400, tow=True))
     unknown = lambda *keys: dict.fromkeys(keys)  # noqa: E731
     for address, missing in ((GEARBOX, unknown('transmissionF')),
-                             (FLUIDS, unknown('defStart', 'defEnd', 'filterStart', 'filterEnd', 'cleaningSeconds', 'cleaningMiles')),
+                             (FLUIDS, unknown('defStart', 'defEnd', 'filterStart', 'filterEnd', 'cleaningSeconds', 'cleaningMiles',
+                                              'cleaningFrom', 'cleaningUntil')),
                              (SERVICE, unknown('oilLife', 'oilHours', 'oilMiles')), (PARKED, unknown('parkedMinutes')),
                              (BATTERY, unknown('batteryV', 'batteryStartV')),
                              (FUEL, unknown('gaugeStart', 'gaugeEnd', 'fill')), (TIRES, {'tiresStart': [None] * 4}), (GEAR, {})):
@@ -231,9 +250,20 @@ class SafetyTest(unittest.TestCase):
       with mock.patch(f'openpilot.starpilot.galaxy.truck_facts.TruckFacts.{name}', side_effect=ZeroDivisionError):
         self.assertEqual(summarize([moment(60)]), good | {'truck': None}, name)
 
+  def test_other_numbers_need_another_version(self):
+    """The comma only reads a drive once more when TRIP_VERSION went up. If this fails, a drive now gives other numbers than the lines of this version
+    on the comma. Then raise TRIP_VERSION and put the new fingerprint above, or, if no comma has lines of this version yet, only the fingerprint."""
+    summary = summarize([moment(30, **STANDING, coolant_c=40), moment(60, mph=30, coolant_c=60, steering=True),
+                         moment(120, mph=60, steering=True, counter=1010),
+                         moment(90, {'load': 4, 'cleaning': 1, 'gear': 5}, mph=50, tow=True, liters_per_hour=60, torque_nm=1000, rpm=2000, counter=1030),
+                         moment(30, mph=40, tow=True, exhaust_brake=True, liters_per_hour=0, torque_nm=-300, cruise=False),
+                         moment(40, {'tank': 28, 'fluid': 59}, **STANDING, counter=1050)], bookmarks=(100,))
+    digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()[:16]
+    self.assertEqual(digest, FINGERPRINTS.get(TRIP_VERSION), self._testMethodDoc)
+
   def test_it_is_small_and_knows_no_place(self):
     result = facts(moment(600, tow=True), moment(60, **STANDING))
-    self.assertLess(len(json.dumps(result)), 2500)
+    self.assertLess(len(json.dumps(result)), 2600)
     keys = {key.lower() for part in (result, result['whole'], result['tow']) for key in part}
     self.assertFalse([key for key in keys for place in ('latitude', 'longitude', 'position', 'gps', 'place', 'road', 'altitude') if place in key])
 

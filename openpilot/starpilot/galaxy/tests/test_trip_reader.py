@@ -275,6 +275,14 @@ class PowerTest(FolderCase):
     state_path(self.folder, OTHER).write_bytes(good)  # of another drive
     self.assertEqual(DriveReader(self.root, OTHER, self.folder).files, 0)
 
+  def test_a_state_only_fits_the_program_that_wrote_it(self):
+    self.assertEqual(trip_reader.PROGRAM, trip_reader.program())
+    modules = {sys.modules[module].__file__ for module, _ in trip_reader.KNOWN if module.startswith('openpilot.')} | {log_follow.__file__, trip_reader.__file__}
+    self.assertGreaterEqual(len(modules), 6)
+    for file in modules:  # another version of any of them
+      other = trip_reader.program(lambda path, file=file: path.read_bytes() + b' ' * (str(path) == file))
+      self.assertNotEqual(other, trip_reader.PROGRAM, file)
+
   def test_only_numbers_can_be_in_a_state(self):
     class Bad:
       def __reduce__(self):

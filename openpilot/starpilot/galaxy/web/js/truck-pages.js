@@ -25,10 +25,10 @@ const temperature = { usual: "number?", drives: "number", change: "number?", hig
 const peak = maybe({ value: "number", day: "day" })
 const HEALTH = {
   weeks: ["day"], tireWeeks: ["day"], coolant: { ...temperature, hotter: "number" }, oilTemperature: temperature, transmission: temperature,
-  tires: { verdict: "text", starts: "number", needed: "number", rows: [{ psi: "number?", starts: "number", drop: "number?", since: "day?", leaking: "flag", filled: "day?", points: [["number"]] }] },
+  tires: { needed: "number", rows: [{ psi: "number?", last: "day?", state: "text", starts: "number", before: "number?", drop: "number?", since: "day?", changed: "day?", added: "flag?", points: [["number"]] }] },
   oil: maybe({ life: "number", miles: "number", hours: "number?", changed: "day?", left: "number?", pressure: "text?", pressureChange: "number?" }),
   battery: { charging: "number?", verdict: "text?", start: "number?", lowest: "number?", lowestDay: "day?", starts: "number", weeks: [{ charging: "number?", start: "number?" }] },
-  fluid: maybe({ percent: "number", filled: "day?", left: "number?", weeks: ["number?"] }),
+  fluid: maybe({ percent: "number", filled: "day?", used: "number?", usedMiles: "number?", weeks: ["number?"] }),
   filter: maybe({ step: "number", every: "number?", ago: "number?", cleanings: [{ first: "day", last: "day", seconds: "number", miles: "number" }] }),
   peaks: { horsepowerMax: peak, torqueMaxLbFt: peak, boostMaxPsi: peak, rpmMax: peak },
   all: { drives: "number", miles: "number", seconds: "number", odometer: "number?", idlePercent: "number?", cruisePercent: "number?", gears: maybe(["number"]) },
@@ -47,7 +47,7 @@ const FUEL = {
   speeds: [{ from: "number", to: "number", off: SHARE, on: SHARE }], outside: [{ from: "number?", to: "number?", miles: "number", mpg: "number?" }],
   lengths: [{ from: "number", to: "number?", drives: "number", mpg: "number?" }],
   warmUp: maybe({ starts: "number", gallons: "number", each: "number", cost: "number?", seconds: "number", miles: "number", mpg: "number?", warmMpg: "number?" }),
-  idle: maybe({ seconds: "number", gallons: "number", percent: "number?", cost: "number?" }), best: maybe(DRIVE), worst: maybe(DRIVE), drives: [DRIVE], count: "number",
+  idle: maybe({ seconds: "number", gallons: "number?", percent: "number?", cost: "number?" }), best: maybe(DRIVE), worst: maybe(DRIVE), drives: [DRIVE], count: "number",
 }
 const FOUR = data => data.health.tires.rows.length === 4 && data.health.tires.rows.every(row => row.points.every(point => point.length === 2))
 export const valid = (name, shape, more = () => true) => data => data?.schemaVersion === 1 && ["ready", "reading", "other-vehicle"].includes(data.state) &&
@@ -63,6 +63,13 @@ export const pageFeed = (name, check) => class extends SnapshotFeed {
   static invalid = "This page is unavailable."
   static valid = check
   static get endpoint() { return `./api/truck/${name}?timezone=${encodeURIComponent(zone())}` }
+  static again = 5000  // after a lost answer it doesn't wait for the next look
+  async load() {
+    await super.load()
+    this.cancelTimer(this.retry)
+    this.retry = this.active && this.status === "unavailable" ? this.later(() => this.load(), this.constructor.again) : null
+  }
+  stop() { this.cancelTimer(this.retry); super.stop() }
 }
 
 // ---- Writing numbers
@@ -101,36 +108,51 @@ export const Gears = {
 }
 
 // ---- Truck health
-const STILL = "steady", LOST_PSI = -2.5  // as in truck_pages.py: less is the sensor's own whole psi and the weather
-export const tireTitle = tires => ({ early: "Too early to see a leak", all: "All four are losing air slowly", steady: "No slow leak seen",
-  leak: `${tireName(tires.rows.findIndex(row => row.leaking))} is losing air` })[tires.verdict] ?? ""
-export const tireNote = (row, needed) => row.filled && row.starts < needed ? ["air added", onDay(row.filled)] : row.starts < needed ? [`${row.starts} of ${needed}`, "cold starts"] :
-  known(row.drop) && row.drop <= LOST_PSI ? [`down ${number(-row.drop, 1)} psi`, `since ${onDay(row.since)}`] : [STILL, row.filled ? `air ${onDay(row.filled)}` : ""]
+// What the comma found for a tire: low (much less than a few starts ago), leak (falls and falls), lowered (one step down that stayed), early, steady, unknown.
+const tireNames = numbers => numbers.length === 4 ? "All four tires" : `Tire${numbers.length > 1 ? "s" : ""} ${numbers[0] + 1}${numbers.slice(1).map((number, index) => (index === numbers.length - 2 ? " and " : ", ") + (number + 1)).join("")}`
+export function tireTitle({ rows }) {
+  const having = state => rows.flatMap((row, index) => row.state === state ? [index] : []), one = (list, single, more) => `${tireNames(list)} ${list.length === 1 ? single : more}`
+  const low = having("low"), leak = having("leak"), lowered = having("lowered"), unknown = having("unknown")
+  if (low.length === 1) return `${tireNames(low)}: ${rows[low[0]].psi} psi now, ${rows[low[0]].before} before`
+  if (low.length) return one(low, "", "are lower than before")
+  if (leak.length) return one(leak, "is losing air", leak.length === 4 ? "are losing air slowly" : "are losing air")
+  if (unknown.length === 4) return "Tire pressure unknown"
+  if (lowered.length) return `${one(lowered, "is", "are")} lower since ${onDay(rows[lowered[0]].changed)}`
+  if (unknown.length) return `${one(unknown, "is", "are")} unknown`
+  return rows.some(row => row.state === "steady") ? "No slow leak seen" : "Too early to see a leak"
+}
+export function tireNote(row, needed) {
+  const change = row.changed ? `${row.added ? "air" : "lower since"} ${onDay(row.changed)}` : ""
+  return { unknown: ["unknown", row.last ? `last ${onDay(row.last)}` : ""], low: [`${number(row.before - row.psi)} psi lower`, `${number(row.before)} before`],
+    leak: [`down ${number(-row.drop, 1)} psi`, `since ${onDay(row.since)}`], lowered: ["lower", `since ${onDay(row.changed)}`],
+    early: row.added ? ["air added", onDay(row.changed)] : [`${row.starts} of ${needed}`, "cold starts"] }[row.state] ?? ["steady", change]
+}
 export const warmTitle = ({ usual, drives, change, hotter }) => !known(usual) ? "No warm drive yet" : !known(change) ? "Too early to compare" :
   change >= hotter ? `Runs ${Math.round(change)} °F hotter than before` : change <= -hotter ? `Runs ${Math.round(-change)} °F cooler than before` : "Engine as warm as always"
-export const batteryTitle = battery => ({ charging: "Charges lower than before", start: "Lower at a cold start than before", same: "Battery as always" })[battery.verdict] ?? "Battery"
+export const batteryTitle = battery => ({ lower: "Charges lower than before", same: "Charging as always" })[battery.verdict] ?? "Battery"
 export const pressureLine = oil => !oil.pressure ? "Oil pressure: too early to compare." : oil.pressure === "same" ? `Oil pressure as always with a warm engine, within ${Math.max(1, Math.ceil(oil.pressureChange * 100))}%.` :
   `Oil pressure ${Math.round(oil.pressureChange * 100)}% ${oil.pressure} than before with a warm engine.`
 
 const TireLine = {
-  props: { row: { type: Object, required: true }, weeks: { type: Array, required: true }, low: { type: Number, required: true }, high: { type: Number, required: true }, air: { type: Number, default: null } },
+  props: { row: { type: Object, required: true }, weeks: { type: Array, required: true }, low: { type: Number, required: true }, high: { type: Number, required: true }, changed: { type: Number, default: null } },
   computed: {
     x() { return day => 24 + day / (this.weeks.length * 7) * 130 },
     y() { return psi => 42 - (psi - this.low) / (this.high - this.low) * 40 },
     dots() { return this.row.points.map(point => [this.x(point[0]), this.y(point[1])]) },
-    // The middle of five neighbors, so one start in the sun doesn't look like a change. A new line begins when the tire got air.
+    // The middle of five neighbors, so one start in the sun doesn't look like a change. A new line begins when the tire got air or lost it in one step.
     lines() {
-      const { points } = this.row, parts = known(this.air) ? [points.filter(point => point[0] <= this.air), points.filter(point => point[0] > this.air)] : [points]
+      const { points } = this.row, last = this.row.added ? this.changed : this.changed - 1
+      const parts = known(this.changed) ? [points.filter(point => point[0] <= last), points.filter(point => point[0] > last)] : [points]
       const middle = (list, index) => { const near = list.slice(Math.max(0, index - 2), index + 3).map(point => point[1]).sort((a, b) => a - b); return near[near.length >> 1] }
       return parts.filter(list => list.length).map(list => list.map((point, index) => [this.x(point[0]), this.y(middle(list, index))]))
     },
-    end() { return this.lines.at(-1)?.at(-1) },
+    end() { return this.row.state === "low" ? this.dots.at(-1) : this.lines.at(-1)?.at(-1) },
     middle() { return Math.round((this.low + this.high) / 10) * 5 },
   },
   methods: { known, path: line => line.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)} ${point[1].toFixed(1)}`).join("") },
   template: `<svg viewBox="0 0 162 44" aria-hidden="true"><line x1="20" x2="156" :y1="y(middle)" :y2="y(middle)" class="is-grid" /><text x="0" :y="y(middle) + 4">{{ middle }}</text>
     <circle v-for="(dot, index) in dots" :key="index" :cx="dot[0]" :cy="dot[1]" r="1.6" class="is-start" /><template v-for="(line, index) in lines" :key="index"><path v-if="line.length > 1" :d="path(line)" /></template>
-    <path v-if="known(air) && air >= 0" class="is-air" :d="'M' + (x(air) - 3) + ' 43l3 -5l3 5'" /><circle v-if="end" :cx="end[0]" :cy="end[1]" r="4.5" class="is-now" /></svg>`,
+    <path v-if="row.added && changed >= 0" class="is-air" :d="'M' + (x(changed) - 3) + ' 43l3 -5l3 5'" /><circle v-if="end && row.state !== 'unknown'" :cx="end[0]" :cy="end[1]" r="4.5" class="is-now" /></svg>`,
 }
 
 export const HealthView = {
@@ -162,11 +184,11 @@ export const HealthView = {
     cleaning() { return this.page.filter?.cleanings[0] ?? null },
   },
   methods: { known, number, degrees, duration, onDay, days, percent, tireName, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine,
-    air(row) { return row.filled ? (Date.parse(row.filled + "T00:00:00Z") - Date.parse(this.page.tireWeeks[0] + "T00:00:00Z")) / 86400000 : null } },
+    changed(row) { return row.changed ? (Date.parse(row.changed + "T00:00:00Z") - Date.parse(this.page.tireWeeks[0] + "T00:00:00Z")) / 86400000 : null } },
   template: `
     <div class="gx-facts gx-trips">
       <section class="gx-card"><h3>{{ tireTitle(page.tires) }}</h3>
-        <div class="gx-facts__tires"><div v-for="(row, index) in page.tires.rows" :key="index"><span>{{ tireName(index) }}</span><p><strong>{{ row.psi ?? '—' }}</strong> psi</p><TireLine :row="row" :weeks="page.tireWeeks" :low="low" :high="high" :air="air(row)" />
+        <div class="gx-facts__tires"><div v-for="(row, index) in page.tires.rows" :key="index"><span>{{ tireName(index) }}</span><p><strong>{{ row.state === 'unknown' ? '—' : row.psi }}</strong> psi</p><TireLine :row="row" :weeks="page.tireWeeks" :low="low" :high="high" :changed="changed(row)" />
           <small><b>{{ tireNote(row, page.tires.needed)[0] }}</b>{{ tireNote(row, page.tires.needed)[1] }}</small></div>
           <div v-if="months.length" class="is-axis"><svg viewBox="0 0 162 14" aria-hidden="true"><text v-for="month in months" :key="month.x" :x="month.x" y="11">{{ month.name }}</text></svg></div></div>
         <small>Cold, before a drive, as if it were always 60 °F. Which wheel is which isn't known yet.</small></section>
@@ -178,20 +200,20 @@ export const HealthView = {
         <p class="gx-facts__key"><span><i class="is-usual"></i>usual</span><span><i class="is-high"></i>highest</span><span>by week</span></p></section>
 
       <section v-if="page.oil" class="gx-card"><h3>Engine oil: {{ page.oil.life }}% life left</h3><div class="gx-facts__bar"><i :style="{ width: percent(page.oil.life) }"></i></div>
-        <div class="gx-facts__pair"><p><strong>{{ number(page.oil.miles) }}</strong> mi<small>since the oil change{{ page.oil.changed ? ', ' + onDay(page.oil.changed) : '' }}</small></p><p><strong>{{ number(page.oil.hours) }}</strong> h<small>engine hours since then</small></p></div>
-        <small><template v-if="known(page.oil.left)">It lasts about {{ number(page.oil.left) }} more miles. </template>{{ pressureLine(page.oil) }}</small></section>
+        <div class="gx-facts__pair"><p><strong>{{ number(page.oil.miles) }}</strong> mi<small>since the reset{{ page.oil.changed ? ', ' + onDay(page.oil.changed) : '' }}</small></p><p>{{ known(page.oil.hours) ? 'about ' : '' }}<strong>{{ number(page.oil.hours) }}</strong> h<small>engine hours since then</small></p></div>
+        <small><template v-if="known(page.oil.left)">About {{ number(page.oil.left) }} miles left. </template>{{ pressureLine(page.oil) }}</small></section>
 
       <section class="gx-card"><h3>{{ batteryTitle(page.battery) }}</h3>
-        <div class="gx-facts__pair"><p><strong>{{ number(page.battery.charging, 1) }}</strong> V<small>usual while charging</small></p><p><strong>{{ number(page.battery.start, 1) }}</strong> V<small>lowest at the last cold start</small></p></div>
-        <WeekDots :weeks="page.weeks" :items="voltDots" :step="1" label="Battery by week: charging, and lowest at a cold start" />
-        <p class="gx-facts__key"><span><i class="is-usual"></i>charging</span><span><i class="is-high"></i>lowest at a cold start</span></p>
-        <small>Cold start: in the first seconds, before it charges, after ten hours of standing.<template v-if="page.battery.lowestDay"> Lowest so far {{ number(page.battery.lowest, 1) }} V, {{ onDay(page.battery.lowestDay) }}.</template></small></section>
+        <div class="gx-facts__pair"><p><strong>{{ number(page.battery.charging, 1) }}</strong> V<small>usual while charging</small></p><p v-if="known(page.battery.start)"><strong>{{ number(page.battery.start, 1) }}</strong> V<small>before charging begins</small></p></div>
+        <WeekDots :weeks="page.weeks" :items="voltDots" :step="1" label="Battery by week: charging, and before charging begins" />
+        <p class="gx-facts__key"><span><i class="is-usual"></i>charging</span><span v-if="known(page.battery.start)"><i class="is-high"></i>before charging begins</span></p>
+        <small v-if="known(page.battery.start)">Before charging begins: the lowest in the first seconds with the engine running, after ten hours of standing.<template v-if="page.battery.lowestDay"> Lowest so far {{ number(page.battery.lowest, 1) }} V, {{ onDay(page.battery.lowestDay) }}.</template></small></section>
 
       <section v-if="page.fluid || page.filter" class="gx-card"><h3>DEF and exhaust filter</h3>
         <div class="gx-facts__pair"><p><strong>{{ page.fluid ? page.fluid.percent : '—' }}</strong> %<small>DEF{{ page.fluid?.filled ? ', filled ' + onDay(page.fluid.filled) : '' }}</small></p>
           <p><strong>{{ page.filter ? page.filter.step : '—' }}</strong><small>filter load, it cleans itself at 4</small></p></div>
         <div v-if="page.fluid" class="gx-facts__bar"><i :style="{ width: percent(page.fluid.percent) }"></i></div>
-        <small v-if="known(page.fluid?.left)">The DEF lasts about {{ number(page.fluid.left) }} more miles at this rate.</small>
+        <small v-if="known(page.fluid?.used)">DEF: {{ page.fluid.used }}% used in the last {{ number(page.fluid.usedMiles) }} miles.</small>
         <small v-if="cleaning">Last cleaning of the filter: {{ days(cleaning.first, cleaning.last) }}, {{ duration(cleaning.seconds) }} over {{ cleaning.miles }} miles{{ known(page.filter.ago) ? ', ended ' + number(page.filter.ago) + ' miles ago' : '' }}.<template v-if="known(page.filter.every)"> It starts about every {{ number(Math.round(page.filter.every / 10) * 10) }} miles.</template></small>
         <small v-else-if="page.filter">No cleaning of the filter seen yet.</small></section>
 
@@ -316,19 +338,19 @@ export const FuelView = {
         <small>Gallons are the engine's own count. The tank gauge falls a bit faster.</small></section>
 
       <section class="gx-card"><header class="gx-facts__head"><h3>MPG by speed</h3><p v-if="towed" class="gx-facts__key"><span><i class="is-off"></i>tow/haul off</span><span><i class="is-on"></i>on</span></p></header>
-        <div class="gx-facts__speed"><div v-for="item in page.speeds" :key="item.from"><span>{{ item.from }}–{{ item.to }}</span><div><p v-for="key in towed ? ['off', 'on'] : ['off']" :key="key"><i v-if="known(item[key].mpg)" :class="'is-' + key" :style="{ width: item[key].mpg / fastest * 84 + '%' }"></i><b v-if="known(item[key].mpg)">{{ number(item[key].mpg, 1) }}</b><small v-else>too few miles</small></p></div></div></div>
+        <div class="gx-facts__speed"><div v-for="item in page.speeds" :key="item.from"><span>{{ item.from }}–{{ item.to }}</span><div><p v-for="key in towed ? ['off', 'on'] : ['off']" :key="key"><i v-if="known(item[key].mpg)" :class="'is-' + key" :style="{ width: item[key].mpg / fastest * 82 + '%' }"></i><b v-if="known(item[key].mpg)">{{ number(item[key].mpg, 1) }}</b><small v-else>too few miles</small></p></div></div></div>
         <small>Steady speed in mph, engine warm. Starts, stops and idling pull the average down.</small></section>
 
       <section v-if="page.outside.length > 1" class="gx-card"><h3>MPG by outside temperature</h3>
-        <div class="gx-facts__speed"><div v-for="item in page.outside" :key="item.to"><span>{{ band(item, '°') }}</span><div><p><i class="is-off" :style="{ width: item.mpg / fastest * 84 + '%' }"></i><b>{{ number(item.mpg, 1) }}</b></p></div></div></div>
+        <div class="gx-facts__speed"><div v-for="item in page.outside" :key="item.to"><span>{{ band(item, '°') }}</span><div><p><i class="is-off" :style="{ width: item.mpg / fastest * 82 + '%' }"></i><b>{{ number(item.mpg, 1) }}</b></p></div></div></div>
         <small>Steady 55 to 75 mph, engine warm, tow/haul off.</small></section>
 
       <section v-if="page.warmUp || lengths.length > 1" class="gx-card"><h3>Short drives and the cold engine</h3>
         <div v-if="page.warmUp" class="gx-facts__pair"><p><strong>{{ known(page.warmUp.cost) ? money(page.warmUp.cost / page.warmUp.starts) : number(page.warmUp.each, 2) }}</strong>{{ known(page.warmUp.cost) ? '' : ' gal' }}<small>extra for each warm-up</small></p><p><strong>{{ number(page.warmUp.gallons, 1) }}</strong> gal<small>extra in {{ page.warmUp.starts }} warm-ups{{ known(page.warmUp.cost) ? ', ' + money(page.warmUp.cost) : '' }}</small></p></div>
-        <div class="gx-facts__speed"><div v-for="item in lengths" :key="item.from"><span>{{ band(item, '') }}</span><div><p><i v-if="known(item.mpg)" class="is-off" :style="{ width: item.mpg / fastest * 84 + '%' }"></i><b v-if="known(item.mpg)">{{ number(item.mpg, 1) }}</b><small v-else>too few drives</small></p></div></div></div>
+        <div class="gx-facts__speed"><div v-for="item in lengths" :key="item.from"><span>{{ band(item, '') }}</span><div><p><i v-if="known(item.mpg)" class="is-off" :style="{ width: item.mpg / fastest * 82 + '%' }"></i><b v-if="known(item.mpg)">{{ number(item.mpg, 1) }}</b><small v-else>too few drives</small></p></div></div></div>
         <small>MPG by the length of the drive in miles, tow/haul off.<template v-if="page.warmUp"> A cold engine gets {{ number(page.warmUp.mpg, 1) }} mpg, a warm one {{ number(page.warmUp.warmMpg, 1) }}. It takes about {{ duration(page.warmUp.seconds) }} to get warm.</template></small></section>
 
-      <section v-if="page.idle" class="gx-card"><h3>Idling: {{ duration(page.idle.seconds) }}</h3><div v-if="known(page.idle.percent)" class="gx-facts__bar"><i :style="{ width: percent(Math.max(1, page.idle.percent)) }"></i></div><small>{{ number(page.idle.gallons, 1) }} gal{{ known(page.idle.cost) ? ', ' + money(page.idle.cost) : '' }}.<template v-if="known(page.idle.percent)"> That is {{ page.idle.percent }}% of all fuel.</template></small></section>
+      <section v-if="page.idle" class="gx-card"><h3>Idling: {{ duration(page.idle.seconds) }}</h3><div v-if="known(page.idle.percent)" class="gx-facts__bar"><i :style="{ width: percent(Math.max(1, page.idle.percent)) }"></i></div><small>{{ known(page.idle.gallons) ? number(page.idle.gallons, 1) + ' gal' : 'Fuel unknown' }}{{ known(page.idle.cost) ? ', ' + money(page.idle.cost) : '' }}.<template v-if="known(page.idle.percent)"> That is {{ page.idle.percent }}% of all fuel.</template></small></section>
 
       <section v-if="page.best" class="gx-card gx-facts__drives"><h3>Best and worst drive</h3><button v-for="item in [['Best', page.best], ['Worst', page.worst]]" :key="item[0]" type="button" @click="$emit('drive', item[1].id)"><span><strong>{{ item[0] }}</strong><small>{{ tripName(item[1]).day }}</small></span><span>{{ number(item[1].miles, 1) }} mi<small>{{ item[1].tow ? 'tow/haul' : '' }}</small></span><strong>{{ number(item[1].mpg, 1) }}<em>mpg</em></strong></button>
         <small>Of all drives of five miles and more.</small></section>

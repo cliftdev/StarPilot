@@ -49,14 +49,19 @@ MAX_STATE_BYTES = 1 << 26
 BEHIND_S = 3.0  # not farther behind the recorder than this: up to date
 SOON_MPH, SOON_S, SOON_MILES = 10.0, 20.0, .2  # the truck may be about to park, so the phone gets the report in advance
 
-# A saved state only fits the program that wrote it.
-PROGRAM = hashlib.sha256(b''.join(Path(module.__file__).read_bytes() for module in (drive_report, log_follow, trip_summary, truck_facts, truck_live)) +
-                         Path(__file__).read_bytes()).digest()
+# What a saved state is made of. It only fits the program that wrote it, so every one of these files is part of its name.
+SAVED = {trip_summary: ('TripSummary', 'DriveStatistics', '_Switch'), truck_live: ('Pedals',), drive_report: ('DriveReport', '_Series', '_Found'),
+         truck_facts: [kind.__name__ for kind in truck_facts.CLASSES]}
+
+
+def program(read=Path.read_bytes) -> bytes:
+  return hashlib.sha256(b''.join(read(Path(file)) for file in (*(module.__file__ for module in (*SAVED, log_follow)), __file__))).digest()
+
+
+PROGRAM = program()
 KNOWN = {('collections', 'deque'), ('array', '_array_reconstructor'), ('array', 'array'),
          *(('builtins', name) for name in ('bytearray', 'set', 'frozenset')),
-         *((module.__name__, name) for module, names in ((trip_summary, ('TripSummary', 'DriveStatistics', '_Switch')), (truck_live, ('Pedals',)),
-                                                         (drive_report, ('DriveReport', '_Series', '_Found')),
-                                                         (truck_facts, [kind.__name__ for kind in truck_facts.CLASSES])) for name in names)}
+         *((module.__name__, name) for module, names in SAVED.items() for name in names)}
 
 
 class _Unpickler(pickle.Unpickler):
