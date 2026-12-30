@@ -35,7 +35,7 @@ import time
 
 import zstandard
 
-from openpilot.starpilot.galaxy import drive_report, log_follow, trip_summary, truck_live
+from openpilot.starpilot.galaxy import drive_report, log_follow, trip_summary, truck_facts, truck_live
 from openpilot.starpilot.galaxy.log_follow import LogFollower
 from openpilot.starpilot.galaxy.trip_reader_start import CORES, give_way, settle_down
 from openpilot.starpilot.galaxy.trip_summary import RETAIN, OtherVehicle, TripSummary
@@ -50,12 +50,13 @@ BEHIND_S = 3.0  # not farther behind the recorder than this: up to date
 SOON_MPH, SOON_S, SOON_MILES = 10.0, 20.0, .2  # the truck may be about to park, so the phone gets the report in advance
 
 # A saved state only fits the program that wrote it.
-PROGRAM = hashlib.sha256(b''.join(Path(module.__file__).read_bytes() for module in (drive_report, log_follow, trip_summary, truck_live)) +
+PROGRAM = hashlib.sha256(b''.join(Path(module.__file__).read_bytes() for module in (drive_report, log_follow, trip_summary, truck_facts, truck_live)) +
                          Path(__file__).read_bytes()).digest()
 KNOWN = {('collections', 'deque'), ('array', '_array_reconstructor'), ('array', 'array'),
          *(('builtins', name) for name in ('bytearray', 'set', 'frozenset')),
          *((module.__name__, name) for module, names in ((trip_summary, ('TripSummary', 'DriveStatistics', '_Switch')), (truck_live, ('Pedals',)),
-                                                         (drive_report, ('DriveReport', '_Series', '_Found'))) for name in names)}
+                                                         (drive_report, ('DriveReport', '_Series', '_Found')),
+                                                         (truck_facts, [kind.__name__ for kind in truck_facts.CLASSES])) for name in names)}
 
 
 class _Unpickler(pickle.Unpickler):

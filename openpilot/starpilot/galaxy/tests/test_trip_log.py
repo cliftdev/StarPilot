@@ -35,8 +35,8 @@ def word(value):
 
 
 def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69, exhaust_brake=False, tow=False, coolant_c=90, outside_f=50,
-           tires=(60, 61, 56, 57), counter=1000, cruise=True, openpilot_speed=False, gear=4, without=()):
-  """One moment of a made-up drive, as the truck would send it."""
+           tires=(60, 61, 56, 57), counter=1000, cruise=True, openpilot_speed=False, gear=4, without=(), extra=()):
+  """One moment of a made-up drive, as the truck would send it. extra: more messages of the truck's bus, or others than these, as (address, data) pairs."""
   torque = round((torque_nm + 500) / .25)
   result = {
     (TRUCK_BUS, SPEED): (0, 0, 0, 0, *word(mph * MPH), 0, 0),
@@ -52,6 +52,7 @@ def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69,
     (SENT_BUS, CRUISE): (0x8e, 0x95, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf5) if openpilot_speed else
                         (0x91, 0xb2, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf7),
   }
+  result |= {(TRUCK_BUS, address): data for address, data in extra}
   return {key: bytes(data) for key, data in result.items() if key[1] not in without}
 
 
@@ -132,7 +133,7 @@ class SummaryTest(unittest.TestCase):
                       'outsideMinF': 40, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': 1000, 'counterEnd': 1150})
     # The wrong time from before the comma knew it is not used.
     self.assertAlmostEqual(summary['startTime'], WALL, delta=.2)
-    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks', 'parked', 'statistics', 'report'})
+    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks', 'parked', 'statistics', 'report', 'truck'})
 
   def test_what_was_never_seen_is_unknown_and_never_zero(self):
     for address, keys in ((FUEL_FLOW, ('gallons', 'idleGallons')), (ENGINE, ('idleSeconds', 'horsepowerMax', 'torqueMaxLbFt')),
@@ -143,7 +144,7 @@ class SummaryTest(unittest.TestCase):
       self.assertEqual({key: summary[key] for key in keys}, dict.fromkeys(keys), hex(address))
       self.assertAlmostEqual(summary['miles'], 1.5, delta=.01)
     self.assertIsNone(summarize([(5, {})], clock=False)['startTime'])
-    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'statistics', 'report')) | {'marks': [], 'parked': False})
+    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'statistics', 'report', 'truck')) | {'marks': [], 'parked': False})
 
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
@@ -320,13 +321,14 @@ class StoreTest(unittest.TestCase):
     self.path.parent.mkdir()
     self.path.write_text(json.dumps(old) + '\n' + json.dumps(new) + '\n')
     records = TripStore(self.path).records
-    self.assertEqual(records[name(1)], dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'parked', 'statistics', 'report')) | {'segments': 0, 'marks': []} | old)
+    self.assertEqual(records[name(1)], dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'parked', 'statistics', 'report', 'truck')) | {'segments': 0,
+                                                                                                                                 'marks': []} | old)
     self.assertEqual(records[name(2)]['miles'], 10.0)
     self.assertNotIn('somethingNew', records[name(2)])
     # An old summary counts with what it knows and spoils nothing it doesn't.
     week = view([records[name(1)] | {'startTime': WALL}, trip(name(2), startTime=WALL)], ZoneInfo('UTC'), datetime.fromtimestamp(WALL, UTC).date())['weeks'][-1]
-    self.assertEqual({key: week[key] for key in ('drives', 'miles', 'gallons', 'mpg', 'steeringPercent', 'tiresPsi')},
-                     {'drives': 2, 'miles': 15.0, 'gallons': 1.0, 'mpg': 10.0, 'steeringPercent': 50, 'tiresPsi': [60, 61, 56, 57]})
+    self.assertEqual({key: week[key] for key in ('drives', 'miles', 'gallons', 'mpg', 'steeringPercent')},
+                     {'drives': 2, 'miles': 15.0, 'gallons': 1.0, 'mpg': 10.0, 'steeringPercent': 50})
 
   def test_damaged_and_impossible_values_are_unknown(self):
     for line in (b'', b'[]', b'null', b'{"miles":1}', b'{"routeId":""}', b'{"routeId":7}', b'\xff\xfe', b'{"routeId":"a"', b'[' * 100_000):
@@ -341,7 +343,8 @@ class StoreTest(unittest.TestCase):
     self.assertFalse([key for key in SUMMARY_KEYS if any(part in key.lower() for part in places)])
     store = TripStore(self.path)
     store.append(trip(name(1)))
-    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks', 'parked', 'statistics', 'report'})
+    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks', 'parked', 'statistics', 'report',
+                                                   'truck'})
 
 
 class ViewTest(unittest.TestCase):
@@ -372,14 +375,14 @@ class ViewTest(unittest.TestCase):
   def test_sums_extremes_and_shares(self):
     trips = [trip(name(1), startTime=self.at(2026, 12, 1, 8)),
              trip(name(2), startTime=self.at(2026, 12, 1, 9), miles=30.0, gallons=2.0, seconds=2400.0, steeringSeconds=0.0,
-                  outsideMinF=20, outsideMaxF=70, coolantStartF=180, tiresPsi=[70, 70, 70, 70], horsepowerMax=370)]
+                  outsideMinF=20, outsideMaxF=70, horsepowerMax=370)]
     week = view(trips, self.zone, self.today)['weeks'][-1]
     expected = {'drives': 2, 'miles': 40.0, 'gallons': 3.0, 'mpg': 13.3, 'steeringPercent': 17, 'cruisePercent': 17, 'takeovers': 2,
-                'outsideMinF': -5, 'outsideMaxF': 70, 'horsepowerMax': 370, 'tiresPsi': [60, 61, 56, 57]}
+                'outsideMinF': -5, 'outsideMaxF': 70, 'horsepowerMax': 370}
     self.assertEqual({key: week[key] for key in expected}, expected)
-    # Warm tires never enter the trend, and a few hundred feet have no miles per gallon.
-    alone = view([trip(name(1), startTime=self.at(2026, 12, 1), coolantStartF=180, miles=.5)], self.zone, self.today)['weeks'][-1]
-    self.assertEqual((alone['tiresPsi'], alone['mpg'], alone['miles']), (None, None, .5))
+    # A few hundred feet have no miles per gallon.
+    alone = view([trip(name(1), startTime=self.at(2026, 12, 1), miles=.5)], self.zone, self.today)['weeks'][-1]
+    self.assertEqual((alone['mpg'], alone['miles']), (None, .5))
 
   def test_miles_nobody_recorded_show_up_and_a_smaller_counter_does_not(self):
     start = self.at(2026, 12, 1)
@@ -621,6 +624,29 @@ class LogTest(unittest.TestCase):
       self.assertEqual(json.loads(log.store.records[name(1)]['report']), kept)
       self.assertEqual(TripStore(log.store.path).records, log.store.records)
     self.assertEqual(log.report()['report']['hands'], 5)
+
+  def test_a_look_of_the_same_length_fills_in_what_a_shorter_one_may_not(self):
+    for seconds, gallons, cruise, truck in ((1199.0, .5, 300.0, {'oilLife': 75}), (900.0, None, None, None)):
+      with self.subTest(seconds), tempfile.TemporaryDirectory() as folder:
+        store = TripStore(Path(folder) / 'trip-log.jsonl')
+        store.append({'routeId': name(1), 'miles': 10.0, 'seconds': 1200.0, 'startTime': WALL, 'version': TRIP_VERSION - 1, 'segments': 1})
+        log = types.SimpleNamespace(store=store, lock=threading.Lock(), cached=None, kept=0)
+        TripLog._keep(log, name(1), 1, {'miles': 9.0, 'seconds': seconds, 'gallons': .5, 'cruiseSeconds': 300.0, 'truck': {'oilLife': 75}})
+        record = TripStore(store.path).records[name(1)]
+        self.assertEqual((record['miles'], record['seconds'], record['gallons'], record['cruiseSeconds'], record['truck'] and json.loads(record['truck'])),
+                         (10.0, 1200.0, gallons, cruise, truck))
+        self.assertEqual((record, log.kept, record['version']), (store.records[name(1)], 1, TRIP_VERSION))
+
+  def test_an_older_version_in_between_costs_no_facts_about_the_truck(self):
+    self.recorded(1)
+    self.results[name(1)] = {'miles': 5.0, 'seconds': 600.0, 'startTime': WALL, 'truck': {'oilLife': 75}}
+    log = self.log()
+    self.scan(log)
+    for seconds, facts in ((630.0, {'oilLife': 75}), (1200.0, None)):  # twice as long: the facts would be those of the first half
+      with log.store.path.open('ab') as target:  # the older version knows no facts
+        target.write(json.dumps({'routeId': name(1), 'miles': 5.1, 'seconds': seconds, 'version': TRIP_VERSION - 1, 'segments': 1}).encode() + b'\n')
+      record = TripStore(log.store.path).records[name(1)]
+      self.assertEqual((record['seconds'], record['truck'] and json.loads(record['truck'])), (seconds, facts))
 
   def test_drives_the_version_before_has_read_get_their_report(self):
     self.recorded(1)

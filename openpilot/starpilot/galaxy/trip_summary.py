@@ -17,12 +17,14 @@ from openpilot.starpilot.galaxy.drive_report import BUTTONS, KINDS, LANE_BUTTON,
 from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
 from openpilot.starpilot.galaxy.log_follow import can_frames
-from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, KM_PER_MILE, LITERS_PER_GALLON, OUTSIDE, SENT_BUS, SOURCES,
-                                                   SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS, VALUE_MAX_AGE_S, Pedals, _word, decode)
+from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
+from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
+                                                   OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS, VALUE_MAX_AGE_S,
+                                                   Pedals, _word, decode)
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
-TRIP_VERSION = 4
+TRIP_VERSION = 5
 FUEL_FLOW, DISTANCE = 0x2a0, 0x3ac
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
@@ -30,7 +32,7 @@ SIGNALS = {
   (TRUCK_BUS, SPEED): ('speed, bytes 4-5', "the truck's distance counter: within 0.15 miles on each of 79 whole drives"),
   (TRUCK_BUS, DISTANCE): ('distance, bytes 2-4, tenths of a mile, never resets, also counts miles nobody recorded', 'the speed above'),
   (TRUCK_BUS, FUEL_FLOW): ('fuel, bytes 4-5, liters per hour in 1/128, ten times a second, zero while the truck pushes the engine. Our own decoding',
-                           "the dash's average economy (DASH_FITS) and the tank gauge (GAUGE_FELL_FASTER)"),
+                           "the dash's average economy (DASH_FITS) and the tank gauge (GAUGE_FELL_FASTER). Bytes 2 and 3 are the oil's, see truck_facts"),
   (TRUCK_BUS, ENGINE): ('engine speed and torque', 'see truck_live. The peaks end at 372 hp and 849 lb-ft, the engine is rated 370 and 850'),
   (TRUCK_BUS, TRANSMISSION): ('tow/haul', 'see truck_live'),
   (TRUCK_BUS, BOOST): ('boost and the exhaust brake switch, not whether it is braking', 'see truck_live'),
@@ -42,6 +44,13 @@ SIGNALS = {
                        'see truck_live.Pedals'),
   (TRUCK_BUS, BUTTONS): ('cancel and the two cruise buttons on the wheel, byte 0 bits 0, 6 and 7', 'the cruise goes off within 0.1 s of them'),
   (TRUCK_BUS, LANE_BUTTON): ('the lane keeping button, byte 7 bit 1', 'the steering goes off with it'),
+  (TRUCK_BUS, BATTERY): ('battery, byte 6, tenths of a volt', 'see truck_live'),
+  (TRUCK_BUS, GEAR): ('the gear it is really in, byte 2, upper half', 'see truck_live'),
+  (TRUCK_BUS, FUEL): ('tank gauge, byte 1, half liters', 'see truck_live'),
+  (TRUCK_BUS, GEARBOX): ('transmission temperature, byte 1, degrees Celsius plus 50', 'see truck_facts'),
+  (TRUCK_BUS, FLUIDS): ('exhaust cleaning, steps of its filter and DEF in percent, bytes 0, 1 and 5', 'see truck_facts'),
+  (TRUCK_BUS, SERVICE): ('kilometers, percent of oil life and engine hours since the oil change, bytes 0-4', 'see truck_facts'),
+  (TRUCK_BUS, PARKED): ('minutes the truck stood before this start, bytes 6-7', "the comma's clock, see truck_facts"),
 }
 # The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).
 DASH_FITS = ((301, 7.78), (93, 7.84), (75, 7.91))
@@ -51,7 +60,7 @@ DASH_TOLERANCE = .02
 GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
-  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8}
+  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES
 ADDRESSES = np.isin(np.arange(0x800), [address for _, address in WANTED])
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -190,6 +199,7 @@ class TripSummary:
     self.cruise_on = False
     self.report: DriveReport | None = DriveReport()
     self.miles = dict.fromkeys(MILES, 0.0)
+    self.facts: TruckFacts | None = TruckFacts()
 
   def press(self, marks: Iterable[int]):
     """More presses of the phone's button. One that comes late is still put where it belongs if that was in the last minute."""
@@ -333,18 +343,37 @@ class TripSummary:
     self._extreme('boostMaxPsi', values['boostPsi'], max)
     if self.coolant_start is None:
       self.coolant_start = values['coolantF']
+    power = None
     if values['horsepower'] is not None:
       # Averaged over a second: a gear change makes the torque jump for a few hundredths of one.
       self.power.append((values['horsepower'], values['torqueLbFt']))
       if len(self.power) == self.power.maxlen:
-        for name, column in (('horsepowerMax', 0), ('torqueMaxLbFt', 1)):
-          self._extreme(name, max(0, round(sum(pair[column] for pair in self.power) / len(self.power))), max)
+        power = [max(0, round(sum(pair[column] for pair in self.power) / len(self.power))) for column in (0, 1)]
+        for name, highest in zip(('horsepowerMax', 'torqueMaxLbFt'), power, strict=True):
+          self._extreme(name, highest, max)
     if (tires := self._frame(stamp, (TRUCK_BUS, TIRES), VALUE_MAX_AGE_S)) is not None and all(5 <= pressure <= 120 for pressure in tires[3:7]):
       # The lowest per tire: a sensor that has not reported yet still shows the warm value from before. The truck's own order is kept.
       self.tires = [min(pair) for pair in zip(tires[3:7], self.tires or tires[3:7], strict=True)]
     if (counter := self._frame(stamp, (TRUCK_BUS, DISTANCE), VALUE_MAX_AGE_S)) is not None:
       self.counter_end = counter[2] << 16 | counter[3] << 8 | counter[4]
       self.counter_start = self.counter_end if self.counter_start is None else self.counter_start
+    self._facts(stamp, step, speed, gallons, values, power)
+
+  def _facts(self, stamp, step, speed, gallons, values, power):
+    """Like the report: an extra that can fail without costing the trip log anything."""
+    if self.facts is not None:
+      try:
+        self.facts.add(step, speed, gallons, values, power)
+        if self.facts.due():
+          self.facts.second(speed, values, {key: data for key in SLOW_KEYS if (data := self._frame(stamp, key, VALUE_MAX_AGE_S)) is not None})
+      except Exception:
+        self.facts = None
+
+  def _facts_result(self) -> dict | None:
+    try:
+      return self.facts.result() if self.facts is not None and self.first is not None else None
+    except Exception:
+      return None
 
   def _mark(self, stamp, source):
     spells = [spell for spell in self.driving if spell[0] <= stamp]
@@ -373,5 +402,5 @@ class TripSummary:
     marks = [mark | {'atSeconds': round((mark['monoNs'] - self.first) / 1e9, 1)} for mark in self.marks] if self.first is not None else []
     return summary | {'startTime': start and round(start, 1), 'coolantStartF': self.coolant_start, 'tiresPsi': self.tires,
                       'counterStart': self.counter_start, 'counterEnd': self.counter_end, 'marks': marks, 'parked': self.gear == 'P',
-                      'statistics': self.statistics.result(),
+                      'statistics': self.statistics.result(), 'truck': self._facts_result(),
                       'report': self._report(lambda report: report.result(self.first, self.miles)) if self.first is not None else None}

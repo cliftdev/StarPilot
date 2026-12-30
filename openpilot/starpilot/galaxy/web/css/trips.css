@@ -1,14 +1,13 @@
 /* Trip log. Chart colors were checked for color blindness on both card surfaces. */
-.gx-trips { --trip-1: #9d72ff; --trip-2: #d08a1e; --trip-3: #20a898; --trip-4: #3f7fe8; --trip-surface: #110f21; display: grid; gap: var(--sp-3); max-width: 720px; margin: 0 auto; }
-[data-theme="light"] .gx-trips { --trip-1: #7849e8; --trip-2: #c9821f; --trip-3: #0c9b9b; --trip-4: #2563eb; --trip-surface: #fbfbfe; }
+.gx-trips { --trip-1: #9d72ff; --trip-2: #d08a1e; --trip-surface: #110f21; display: grid; gap: var(--sp-3); max-width: 720px; margin: 0 auto; }
+[data-theme="light"] .gx-trips { --trip-1: #7849e8; --trip-2: #c9821f; --trip-surface: #fbfbfe; }
 .gx-trips > .gx-card { margin: 0; padding: var(--sp-4); min-width: 0; display: grid; gap: var(--sp-3); }
 .gx-trips p, .gx-trips dl, .gx-trips dd, .gx-trips h3 { margin: 0; }
+/* A phone keeps the hover color after a tap, and the chosen one must still stand out. */
+.gx-trips .gx-tabs > button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .gx-trips h3 { font-size: var(--fs-lg); }
 .gx-trips small { color: var(--on-surface-variant); font-size: var(--fs-sm); line-height: 1.45; }
 .gx-trips .is-one { --trip: var(--trip-1); }
-.gx-trips .is-two { --trip: var(--trip-2); }
-.gx-trips .is-three { --trip: var(--trip-3); }
-.gx-trips .is-four { --trip: var(--trip-4); }
 .gx-trips__period > header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; text-align: center; margin: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-2)) 0; }
 .gx-trips__headline { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; align-items: baseline; gap: 0 var(--sp-3); color: var(--on-surface-variant); }
 .gx-trips__headline p { white-space: nowrap; }
@@ -67,16 +66,10 @@
 .gx-trips__dot { position: absolute; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--trip); box-shadow: 0 0 0 2px var(--trip-surface); }
 .gx-trips__dot.is-selected { width: 12px; height: 12px; margin: -6px; }
 .gx-trips__targets { position: absolute; inset: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); cursor: pointer; }
-.gx-trips__legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
-.gx-trips__legend dt { display: flex; align-items: center; gap: 6px; color: var(--on-surface-variant); font-size: 13px; white-space: nowrap; }
-.gx-trips__legend i { width: 10px; height: 3px; border-radius: 2px; background: var(--trip); }
-.gx-trips__legend dd { font-size: 20px; font-weight: 700; }
 @media (min-width: 640px) { .gx-trips__facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 359px) {
   .gx-trips__headline strong { font-size: 19px; }
   .gx-trips__headline .is-miles strong { font-size: 48px; }
   .gx-trips__facts { gap: var(--sp-3); }
   .gx-trips__facts strong { font-size: 18px; }
-  .gx-trips__legend i { display: none; }
-  .gx-trips__legend dt { border-bottom: 3px solid var(--trip); }
 }

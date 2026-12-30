@@ -5,7 +5,7 @@ import { DashboardFeed, validateDashboard } from "../web/js/dashboard.js"
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 const amounts = { miles: 9.1, seconds: 900, gallons: .6, mpg: 14.6, idleSeconds: 60, idleGallons: 0, towMiles: 0, towSeconds: 0, exhaustBrakeMiles: 0, exhaustBrakeSeconds: 0,
-  steeringPercent: 60, cruisePercent: 70, takeovers: 2, coolantMaxF: 199, boostMaxPsi: 20, horsepowerMax: 300, torqueMaxLbFt: 700, outsideMinF: 20, outsideMaxF: 25, unrecordedMiles: 0, tiresPsi: null }
+  steeringPercent: 60, cruisePercent: 70, takeovers: 2, coolantMaxF: 199, boostMaxPsi: 20, horsepowerMax: 300, torqueMaxLbFt: 700, outsideMinF: 20, outsideMaxF: 25, unrecordedMiles: 0 }
 const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, newest: true, calm: { word: "none", minutes: 0, ratio: null }, before: [], marks: [],
   drive: { id: "a", day: "2026-12-29", time: "18:10", parked: true, ...amounts, ...changes },
   trend: [{ id: "a", day: "2026-12-29", time: "18:10", miles: 9.1, steeringMiles: 1, calm: null, newSoftware: false }],

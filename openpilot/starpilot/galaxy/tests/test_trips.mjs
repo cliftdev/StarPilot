@@ -4,11 +4,11 @@ import { TripFeed, TripsPage, TripsView, WORDS, driving, duration, facts, headli
 
 const amounts = { miles: 123.4, seconds: 14520, gallons: 8.81, mpg: 14, idleSeconds: 3240, idleGallons: .52, towMiles: 19.9, towSeconds: 3840, exhaustBrakeMiles: 0,
   exhaustBrakeSeconds: 0, steeringPercent: 16, cruisePercent: 22, takeovers: 31, coolantMaxF: 207, boostMaxPsi: 25, horsepowerMax: 351, torqueMaxLbFt: 790,
-  outsideMinF: -4, outsideMaxF: 49, unrecordedMiles: 11.7, tiresPsi: [60, 60.5, 56, 56] }
+  outsideMinF: -4, outsideMaxF: 49, unrecordedMiles: 11.7 }
 const nothing = Object.fromEntries(Object.keys(amounts).map(key => [key, key === "unrecordedMiles" ? 0 : null]))
 const week = (start, end, changes = {}) => ({ start, end, drives: 2, ...amounts, ...changes })
 const empty = (start, end) => ({ start, end, drives: 0, ...nothing })
-const weeks = [week("2026-11-30", "2026-12-06"), week("2026-12-07", "2026-12-13", { mpg: null, tiresPsi: null }), week("2026-12-14", "2026-12-20"), empty("2026-12-21", "2026-12-27"), empty("2026-12-28", "2027-01-03")]
+const weeks = [week("2026-11-30", "2026-12-06"), week("2026-12-07", "2026-12-13", { mpg: null }), week("2026-12-14", "2026-12-20"), empty("2026-12-21", "2026-12-27"), empty("2026-12-28", "2027-01-03")]
 const months = [empty("2026-11-01", "2026-11-30"), week("2026-12-01", "2026-12-31")]
 const drive = (id, day, changes = {}) => ({ id, day, time: "20:22", ...amounts, ...changes })
 const drives = [...Array(7)].map((_, index) => drive(`d${index}`, "2026-12-17")).concat(drive("old", "2026-12-01"))
@@ -21,7 +21,7 @@ assert.ok(validTrips(answer()))
 assert.ok(validTrips(answer({ drives: [], state: "reading", pending: 3 })))
 for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?" }), answer({ pending: "1" }), answer({ weeks: [] }), answer({ months: null }), answer({ drives: null }),
   answer({ weeks: [week("Dec 14", "2026-12-20")] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { miles: "9" })] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { mpg: undefined })] }),
-  answer({ drives: [drive("a", "2026-12-17", { tiresPsi: [60, 60] })] }), answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] }),
+  answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] }),
   answer({ marks: undefined }), ...[{ id: 7 }, { day: "Dec 17" }, { time: "5 PM" }, { source: "?" }, { speedMph: "68" }, { driving: ["you"] }, { driving: [true, "nobody"] }, { driving: undefined },
     { before: [1, "you"] }, { word: null }].map(changes => answer({ marks: [mark("m", "2026-12-17", changes)] }))]) {
   assert.ok(!validTrips(wrong), JSON.stringify(wrong)?.slice(0, 80))
@@ -97,13 +97,11 @@ view.select(99)
 assert.equal(view.selected, 0)
 assert.deepEqual(view.bars.map(bar => Math.round(bar.height)), [100, 100, 100, 0, 0])
 assert.match(view.bars[3].name, /: 0 miles$/)
-assert.deepEqual(view.tires.map(tire => tire.value), [60, 61, 56, 56])
 view.select(1)
-assert.deepEqual(view.tires.map(tire => tire.value), ["—", "—", "—", "—"])
 view.show("months")
 assert.deepEqual([view.name, view.ago, view.ticks], ["December 2026", "This month", ["Nov", "Dec"]])
-const silent = mount(answer({ weeks: weeks.map(item => ({ ...item, mpg: null, tiresPsi: null })) }))
-assert.deepEqual([silent.hasMpg, silent.hasTires], [false, false])
+const silent = mount(answer({ weeks: weeks.map(item => ({ ...item, mpg: null })) }))
+assert.equal(silent.hasMpg, false)
 assert.equal(mount(answer({ weeks: weeks.slice(3) })).selected, 0)
 assert.deepEqual(mount(answer({ weeks: Array.from({ length: 10 }, () => weeks[0]) })).ticks.filter(Boolean).length, 4)
 

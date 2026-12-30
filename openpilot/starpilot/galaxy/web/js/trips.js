@@ -1,7 +1,7 @@
 import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
-import { TruckFeed, tireName } from "./truck.js"
+import { TruckFeed } from "./truck.js"
 
 // The Ram's trip log: weeks, months, single drives and marked moments, read after the fact. Quiet: no alerts, no reminders.
 // Only one thing can be changed, and only while parked: the word for a marked moment.
@@ -12,8 +12,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const SHORT_LIST = 5
 const finite = value => typeof value === "number" && Number.isFinite(value)
 const known = value => value !== null && value !== undefined
-const amounts = item => VALUES.every(key => item[key] === null || finite(item[key])) && finite(item.unrecordedMiles) &&
-  (item.tiresPsi === null || Array.isArray(item.tiresPsi) && item.tiresPsi.length === 4 && item.tiresPsi.every(finite))
+const amounts = item => VALUES.every(key => item[key] === null || finite(item[key])) && finite(item.unrecordedMiles)
 const period = item => item && DAY.test(item.start) && DAY.test(item.end) && Number.isSafeInteger(item.drives) && amounts(item)
 export const trip = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && amounts(item)
 const driver = value => value === null || Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && ["you", "cruise", "openpilot"].includes(value[1])
@@ -218,9 +217,6 @@ export const TripsView = {
     listed() { return this.all ? this.drives : this.drives.slice(0, SHORT_LIST) },
     mpgSeries() { return [{ key: "one", values: this.periods.map(item => item.mpg) }] },
     hasMpg() { return this.periods.some(item => known(item.mpg)) },
-    hasTires() { return this.periods.some(item => item.tiresPsi) },
-    tireSeries() { return ["one", "two", "three", "four"].map((key, tire) => ({ key, values: this.periods.map(item => item.tiresPsi?.[tire] ?? null) })) },
-    tires() { return this.tireSeries.map((line, tire) => ({ key: line.key, name: tireName(tire), value: known(line.values[this.selected]) ? Math.round(line.values[this.selected]) : "—" })) },
   },
   methods: {
     known, number, miles, tripName,
@@ -257,10 +253,6 @@ export const TripsView = {
       <section v-if="hasMpg" class="gx-card gx-trips__trend"><header><h3>Fuel economy</h3><p><strong>{{ known(period.mpg) ? number(period.mpg, 1) : '—' }}</strong> mpg</p></header>
         <TripChart :series="mpgSeries" :step="1" :selected="selected" :ticks="ticks" @select="select" />
         <small>The engine's own fuel count. It matches the dash's average within 2%. Over almost a full tank the gauge fell 9% faster, so expect a bit less at the pump.</small></section>
-      <section v-if="hasTires" class="gx-card gx-trips__trend"><header><h3>Cold tires</h3><p>psi</p></header>
-        <dl class="gx-trips__legend"><div v-for="tire in tires" :key="tire.key" :class="'is-' + tire.key"><dt><i aria-hidden="true"></i>{{ tire.name }}</dt><dd>{{ tire.value }}</dd></div></dl>
-        <TripChart :series="tireSeries" :step="2" :selected="selected" :ticks="ticks" @select="select" />
-        <small>Cold weather lowers all four together. One line falling away from the others means a slow leak. Which wheel is which isn't known yet.</small></section>
     </div>`,
 }
 

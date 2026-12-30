@@ -13,7 +13,6 @@ import json
 import math
 import os
 from pathlib import Path
-from statistics import median
 import threading
 import time
 from zoneinfo import ZoneInfo
@@ -43,8 +42,9 @@ MIN_MPG_MILES = 1.0
 SPEED_BY = ('you', 'cruise', 'openpilot')
 TREND_DRIVES, TREND_MILES = 10, 3.0
 COMPARED_DRIVES, LOOK_BACK_DRIVES = 5, 60
+SAME_SECONDS = 2.0  # two looks at the same logs can differ by a moment at the end
+TEXTS = ('report', 'truck')  # kept as text: a few kilobytes per drive that only some pages need, see parse_report and truck_pages.parse_facts
 STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
-COLD_COOLANT_F = 110  # below it the truck stood for hours, so its tires were cold too
 
 
 def parse_json(line: bytes) -> dict | None:
@@ -53,6 +53,22 @@ def parse_json(line: bytes) -> dict | None:
   except (ValueError, RecursionError):
     return None
   return value if isinstance(value, dict) else None
+
+
+def joined(best: dict, other: dict) -> dict:
+  """One line out of two looks at the same drive, both as parse_record gives them. The best one counts, the other one adds its marks and a report.
+
+  Only a look of the same length also fills in what the best one doesn't know: the fuel of half a drive would pass for that of the whole.
+  """
+  marks = {mark['monoNs']: mark for mark in (*other['marks'], *best['marks'])}
+  same = abs((best['seconds'] or 0) - (other['seconds'] or 0)) <= SAME_SECONDS
+  return {key: other[key] if value is None and (same or key == 'report') else value for key, value in best.items()} | {
+    'marks': [marks[stamp] for stamp in sorted(marks)]}
+
+
+def written(record: dict) -> dict:
+  """A line of the log from what parse_record made of one."""
+  return record | {key: json.loads(record[key]) if record[key] else None for key in TEXTS}
 
 
 class TripStore:
@@ -75,11 +91,18 @@ class TripStore:
       raw = b''  # No drive yet, or a damaged folder: that must never keep Galaxy from starting.
     for line in raw.split(b'\n'):
       if (record := self.parse(line)) is not None:
-        self.records[record[self.KEY]] = record
+        self.records[record[self.KEY]] = self.follow(self.records.get(record[self.KEY]), record)
 
   @staticmethod
   def parse(line: bytes) -> dict | None:
     return parse_record(line)
+
+  @staticmethod
+  def follow(before: dict | None, record: dict) -> dict:
+    """The newest line counts. But an older version of this program leaves out what it doesn't know when it writes a drive once more."""
+    if before is not None and record['truck'] is None and (before['seconds'] or 0) >= .9 * (record['seconds'] or 0):
+      return record | {'truck': before['truck']}
+    return record
 
   def append(self, record: dict):
     line = json.dumps(record, separators=(',', ':'), allow_nan=False).encode() + b'\n'
@@ -99,7 +122,7 @@ class TripStore:
         os.fsync(folder)
       finally:
         os.close(folder)
-    self.records[record[self.KEY]] = self.parse(line) or record
+    self.records[record[self.KEY]] = self.follow(self.records.get(record[self.KEY]), self.parse(line) or record)
 
 
 def _number(value, minimum=-1e9):
@@ -116,8 +139,8 @@ def parse_record(line: bytes) -> dict | None:
   record['tiresPsi'] = tires if isinstance(tires, list) and len(tires) == 4 and all(_number(item, 0) is not None for item in tires) else None
   marks = value.get('marks')
   record['marks'] = [mark for item in marks[:MAX_MARKS] if (mark := _parse_mark(item)) is not None] if isinstance(marks, list) else []
-  # Kept as text: a few kilobytes per drive that only its own page needs, see parse_report.
-  record['report'] = json.dumps(value['report'], separators=(',', ':')) if isinstance(value.get('report'), dict) else None
+  for key in TEXTS:
+    record[key] = json.dumps(value[key], separators=(',', ':')) if isinstance(value.get(key), dict) else None
   record['parked'] = value['parked'] if type(value.get('parked')) is bool else None
   statistics = value.get('statistics')
   record['statistics'] = ({key: _number(statistics.get(key), 0) for key in STATISTICS} if isinstance(statistics, dict) and
@@ -160,8 +183,6 @@ def totals(trips: list[dict]) -> dict:
   result: dict = {key: _total(trips, key) for key in SUMS}
   for keys, pick in ((HIGHEST, max), (LOWEST, min)):
     result |= {key: pick((trip[key] for trip in trips if trip[key] is not None), default=None) for key in keys}
-  cold = [trip['tiresPsi'] for trip in trips if trip['tiresPsi'] and trip['coolantStartF'] is not None and trip['coolantStartF'] < COLD_COOLANT_F]
-  result['tiresPsi'] = [median(tire) for tire in zip(*cold, strict=True)] if cold else None
   return result | {'mpg': mpg(trips), 'steeringPercent': _percent(trips, 'steeringSeconds'), 'cruisePercent': _percent(trips, 'cruiseSeconds')}
 
 
@@ -213,7 +234,7 @@ def _drive(trip: dict, zone: ZoneInfo) -> dict:
   # Day and time are both named here, in one time zone: a page that worked out the time by itself could contradict the day.
   return {'id': trip['routeId'], 'day': datetime.fromtimestamp(trip['when'], zone).date().isoformat(),
           'parked': trip['parked'], 'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
-          'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip]), 'tiresPsi': trip['tiresPsi']}
+          'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip])}
 
 
 def report_view(records: Iterable[dict], zone: ZoneInfo, identifier: str | None = None, notes: dict[str, dict] | None = None) -> dict:
@@ -334,6 +355,7 @@ class TripLog:
     self.reading = False
     self.now: dict | None = None  # the drive being driven, as far as it is known
     self.made = 0
+    self.kept = 0  # drives written since the start, so whoever works something out from them knows when to do it again
     self.cached: tuple | None = None
 
   def _supported(self) -> bool | None:
@@ -398,13 +420,13 @@ class TripLog:
   def _keep(self, route: str, files: int, summary: dict):
     known = self.store.records.get(route)
     if known is not None and (known['seconds'] or 0) > (summary.get('seconds') or 0):
-      marks = {mark['monoNs']: mark for mark in (*summary.get('marks', ()), *known['marks'])}
       # Never trade a longer look at a drive for a shorter one.
-      report = json.loads(known['report']) if known['report'] else summary.get('report')
-      summary = known | {'marks': [marks[stamp] for stamp in sorted(marks)], 'report': report}
+      look = parse_record(json.dumps(summary | {'routeId': route}).encode())
+      summary = written(joined(known, look) if look is not None else known)
     with self.lock:
       self.store.append(summary | {'routeId': route, 'version': TRIP_VERSION, 'segments': files})
       self.cached = None
+      self.kept += 1
 
   def start(self):
     with self.lock:
@@ -428,6 +450,12 @@ class TripLog:
       self.reader.turn('stop', None, [], {})
     except Exception:
       self.reader.close()
+
+  def drives(self) -> tuple[int, list[dict], dict]:
+    """For truck_pages: a number that changes with every drive that is added, all drives, and what the pages say about themselves."""
+    supported = self._supported()
+    with self.lock:
+      return self.kept, list(self.store.records.values()), self._state(supported)
 
   def newest(self) -> dict | None:
     """For the Dashboard, twice a second: whether there is a new report of the drive being driven. None while the comma doesn't

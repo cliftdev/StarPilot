@@ -5,8 +5,7 @@ import { BAND, CALM_CONFIRMED, ReportPage, ReportView, SHAPES, WIDTH, calmNote, 
          used, validReport } from "../web/js/drive-report.js"
 
 const amounts = { miles: 20.4, seconds: 1500, gallons: 1.4, mpg: 14.6, idleSeconds: 60, idleGallons: 0, towMiles: 0, towSeconds: 0, exhaustBrakeMiles: 0, exhaustBrakeSeconds: 0,
-  steeringPercent: 60, cruisePercent: 70, takeovers: 2, coolantMaxF: 199, boostMaxPsi: 20, horsepowerMax: 300, torqueMaxLbFt: 700, outsideMinF: 20, outsideMaxF: 25, unrecordedMiles: 0,
-  tiresPsi: null }
+  steeringPercent: 60, cruisePercent: 70, takeovers: 2, coolantMaxF: 199, boostMaxPsi: 20, horsepowerMax: 300, torqueMaxLbFt: 700, outsideMinF: 20, outsideMaxF: 25, unrecordedMiles: 0 }
 const drive = { id: "0000002a--0123456789", day: "2026-12-17", time: "20:22", ...amounts }
 const spot = (kind, t, changes = {}) => ({ kind, t, until: t, mph: 70, n: 1, ...changes })
 const report = (changes = {}) => ({ hands: 4, gas: 1, brake: 1, itself: 0, attention: 0, unknown: 0, why: { swing: 2, unknown: 1, along: 1 }, step: 1,

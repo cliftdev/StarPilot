@@ -68,6 +68,7 @@ class MarkStore(TripStore):
   """The trip log's kind of file: lines are only added, the newest one of a mark counts, a power cut costs at most the last."""
   KEY = 'id'
   parse = staticmethod(parse_mark)
+  follow = staticmethod(lambda before, record: record)
 
 
 class TripMarks:
