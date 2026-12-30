@@ -108,8 +108,9 @@ export const Gears = {
 }
 
 // ---- Truck health
-// What the comma found for a tire: low (much less than a few starts ago), leak (falls and falls), lowered (one step down that stayed), early, steady, unknown.
+// What the comma found for a tire: low (much less than a few starts ago), leak (goes on falling), lowered (fell and holds still, until the air is back), early, steady, unknown.
 const tireNames = numbers => numbers.length === 4 ? "All four tires" : `Tire${numbers.length > 1 ? "s" : ""} ${numbers[0] + 1}${numbers.slice(1).map((number, index) => (index === numbers.length - 2 ? " and " : ", ") + (number + 1)).join("")}`
+export const tirePsi = row => row.state === "unknown" ? "—" : number(row.psi)
 export function tireTitle({ rows }) {
   const having = state => rows.flatMap((row, index) => row.state === state ? [index] : []), one = (list, single, more) => `${tireNames(list)} ${list.length === 1 ? single : more}`
   const low = having("low"), leak = having("leak"), lowered = having("lowered"), unknown = having("unknown")
@@ -117,14 +118,15 @@ export function tireTitle({ rows }) {
   if (low.length) return one(low, "", "are lower than before")
   if (leak.length) return one(leak, "is losing air", leak.length === 4 ? "are losing air slowly" : "are losing air")
   if (unknown.length === 4) return "Tire pressure unknown"
-  if (lowered.length) return `${one(lowered, "is", "are")} lower since ${onDay(rows[lowered[0]].changed)}`
+  if (lowered.length) return `${one(lowered, "is", "are")} lower ${new Set(lowered.map(index => rows[index].since)).size === 1 ? "since " + onDay(rows[lowered[0]].since) : "than before"}`
   if (unknown.length) return `${one(unknown, "is", "are")} unknown`
   return rows.some(row => row.state === "steady") ? "No slow leak seen" : "Too early to see a leak"
 }
+// Two short lines next to the curve, 80 px wide on a small phone.
 export function tireNote(row, needed) {
-  const change = row.changed ? `${row.added ? "air" : "lower since"} ${onDay(row.changed)}` : ""
+  const change = row.changed && row.added ? `air ${onDay(row.changed)}` : "", lost = -row.drop
   return { unknown: ["unknown", row.last ? `last ${onDay(row.last)}` : ""], low: [`${number(row.before - row.psi)} psi lower`, `${number(row.before)} before`],
-    leak: [`down ${number(-row.drop, 1)} psi`, `since ${onDay(row.since)}`], lowered: ["lower", `since ${onDay(row.changed)}`],
+    leak: [`down ${number(lost, lost < 9.95 ? 1 : 0)} psi`, `since ${onDay(row.since)}`], lowered: [`${number(lost)} psi lower`, `since ${onDay(row.since)}`],
     early: row.added ? ["air added", onDay(row.changed)] : [`${row.starts} of ${needed}`, "cold starts"] }[row.state] ?? ["steady", change]
 }
 export const warmTitle = ({ usual, drives, change, hotter }) => !known(usual) ? "No warm drive yet" : !known(change) ? "Too early to compare" :
@@ -183,12 +185,12 @@ export const HealthView = {
     },
     cleaning() { return this.page.filter?.cleanings[0] ?? null },
   },
-  methods: { known, number, degrees, duration, onDay, days, percent, tireName, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine,
+  methods: { known, number, degrees, duration, onDay, days, percent, tireName, tirePsi, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine,
     changed(row) { return row.changed ? (Date.parse(row.changed + "T00:00:00Z") - Date.parse(this.page.tireWeeks[0] + "T00:00:00Z")) / 86400000 : null } },
   template: `
     <div class="gx-facts gx-trips">
       <section class="gx-card"><h3>{{ tireTitle(page.tires) }}</h3>
-        <div class="gx-facts__tires"><div v-for="(row, index) in page.tires.rows" :key="index"><span>{{ tireName(index) }}</span><p><strong>{{ row.state === 'unknown' ? '—' : row.psi }}</strong> psi</p><TireLine :row="row" :weeks="page.tireWeeks" :low="low" :high="high" :changed="changed(row)" />
+        <div class="gx-facts__tires"><div v-for="(row, index) in page.tires.rows" :key="index"><span>{{ tireName(index) }}</span><p><strong>{{ tirePsi(row) }}</strong> psi</p><TireLine :row="row" :weeks="page.tireWeeks" :low="low" :high="high" :changed="changed(row)" />
           <small><b>{{ tireNote(row, page.tires.needed)[0] }}</b>{{ tireNote(row, page.tires.needed)[1] }}</small></div>
           <div v-if="months.length" class="is-axis"><svg viewBox="0 0 162 14" aria-hidden="true"><text v-for="month in months" :key="month.x" :x="month.x" y="11">{{ month.name }}</text></svg></div></div>
         <small>Cold, before a drive, as if it were always 60 °F. Which wheel is which isn't known yet.</small></section>

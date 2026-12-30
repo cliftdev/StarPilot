@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { FuelPage, FuelView, HealthPage, HealthView, TowingPage, TowingView, WeekDots, Gears, batteryTitle, cents, fits, money, number, pageFeed, pressureLine, short, tireNote, tireTitle, towFacts,
+import { FuelPage, FuelView, HealthPage, HealthView, TowingPage, TowingView, WeekDots, Gears, batteryTitle, cents, fits, money, number, pageFeed, pressureLine, short, tireNote, tirePsi, tireTitle, towFacts,
   validFuel, validHealth, validTowing, warmTitle } from "../web/js/truck-pages.js"
 
 const week = "2026-12-14", temperature = { usual: 191, drives: 70, change: -.4, highest: 207, highestDay: "2026-12-17", highestTow: true, weeks: [{ usual: 191.4, highest: 207 }, { usual: null, highest: null }] }
@@ -58,14 +58,15 @@ assert.deepEqual([null, 0, 42, 99, 100, 347, 5999, 7700].map(short), ["—", "0 
 // The headline goes with the worst that was found, one letter for each tire. No tire is ever called fine without a value.
 {
   const STATES = { s: tire(), e: tire({ state: "early", starts: 5, drop: null }), l: tire({ state: "low", psi: 45, before: 60 }), k: tire({ state: "leak", drop: -3.1 }),
-    o: tire({ state: "lowered", changed: "2026-12-09", added: false, starts: 4, drop: null }), u: tire({ state: "unknown", last: "2026-11-20" }), n: tire({ state: "unknown", psi: null, last: null }) }
+    o: tire({ state: "lowered", since: "2026-12-09", drop: -3.6 }), p: tire({ state: "lowered", since: "2026-11-30", drop: -15 }), u: tire({ state: "unknown", last: "2026-11-20" }), n: tire({ state: "unknown", psi: null, last: null }) }
   const title = letters => tireTitle({ rows: [...letters].map(letter => STATES[letter]) })
   for (const [letters, expected] of Object.entries({ ssss: "No slow leak seen", eeee: "Too early to see a leak", ssse: "No slow leak seen", sksl: "Tire 4: 45 psi now, 60 before", llss: "Tires 1 and 2 are lower than before",
     llll: "All four tires are lower than before", sskk: "Tires 3 and 4 are losing air", kkks: "Tires 1, 2 and 3 are losing air", kkkk: "All four tires are losing air slowly", skso: "Tire 2 is losing air", ssos: "Tire 3 is lower since Dec 9",
-    ooss: "Tires 1 and 2 are lower since Dec 9", oooo: "All four tires are lower since Dec 9", uuuu: "Tire pressure unknown", nnnn: "Tire pressure unknown", sssu: "Tire 4 is unknown", suus: "Tires 2 and 3 are unknown", ussk: "Tire 4 is losing air" })) assert.equal(title(letters), expected, letters)
-  assert.deepEqual([..."selkoun"].map(letter => tireNote(STATES[letter], 8)), [["steady", ""], ["5 of 8", "cold starts"], ["15 psi lower", "60 before"], ["down 3.1 psi", "since Nov 2"], ["lower", "since Dec 9"], ["unknown", "last Nov 20"], ["unknown", ""]])
-  assert.deepEqual([tire({ state: "early", changed: "2026-12-01", added: true }), tire({ changed: "2026-12-01", added: true }), tire({ changed: "2026-12-01", added: false }), tire({ drop: -3.4 })].map(row => tireNote(row, 8)),
-    [["air added", "Dec 1"], ["steady", "air Dec 1"], ["steady", "lower since Dec 1"], ["steady", ""]])
+    ooss: "Tires 1 and 2 are lower since Dec 9", oooo: "All four tires are lower since Dec 9", spss: "Tire 2 is lower since Nov 30", soop: "Tires 2, 3 and 4 are lower than before", oopo: "All four tires are lower than before", uuuu: "Tire pressure unknown", nnnn: "Tire pressure unknown", sssu: "Tire 4 is unknown", suus: "Tires 2 and 3 are unknown", ussk: "Tire 4 is losing air" })) assert.equal(title(letters), expected, letters)
+  assert.deepEqual([..."selkopun"].map(letter => tireNote(STATES[letter], 8)), [["steady", ""], ["5 of 8", "cold starts"], ["15 psi lower", "60 before"], ["down 3.1 psi", "since Nov 2"], ["4 psi lower", "since Dec 9"], ["15 psi lower", "since Nov 30"], ["unknown", "last Nov 20"], ["unknown", ""]])
+  assert.deepEqual([tire({ state: "early", changed: "2026-12-01", added: true }), tire({ changed: "2026-12-01", added: true }), tire({ changed: "2026-12-01", added: false }), tire({ drop: -3.4 }), tire({ state: "leak", drop: -14.4 })].map(row => tireNote(row, 8)),
+    [["air added", "Dec 1"], ["steady", "air Dec 1"], ["steady", ""], ["steady", ""], ["down 14 psi", "since Nov 2"]])
+  assert.deepEqual([..."slun"].map(letter => tirePsi(STATES[letter])), [tirePsi(tire()), "45", "—", "—"])  // an old value is not today's pressure
 }
 assert.deepEqual([{ usual: null }, { usual: 191, change: null }, { usual: 191, change: 4.9 }, { usual: 195, change: 5.2 }, { usual: 187, change: -5.2 }].map(item => warmTitle({ hotter: 5, ...item })),
   ["No warm drive yet", "Too early to compare", "Engine as warm as always", "Runs 5 °F hotter than before", "Runs 5 °F cooler than before"])
@@ -208,6 +209,18 @@ const mount = (component, props) => {
   const view = mount(FuelView, { data: answer("fuel", fuel()) })
   FuelView.beforeUnmount.call(view)
   assert.deepEqual(view.events, [["editing", false]])
+}
+
+// The tire card as it is drawn: a tire nobody knows shows a dash, not the last value and not a zero.
+{
+  const { compile } = await import("../web/vendor/vue/vue.esm-browser.js")
+  const card = HealthView.template.match(/<div v-for="\(row, index\) in page\.tires\.rows"[^]*?<\/small><\/div>/)[0]
+  const text = node => typeof node === "string" ? node : Array.isArray(node) ? node.map(text).join("") : node && node.children ? text(node.children) : ""
+  const draw = rows => text(compile(card, { decodeEntities: value => value })({ page: { ...health(), tires: { needed: 8, rows } }, TireLine: {}, low: 40, high: 70, changed: () => null, ...HealthView.methods }, []))
+  assert.equal(draw([tire()]), "Tire 160 psisteady")
+  assert.equal(draw([tire({ state: "unknown", last: "2026-11-20" })]), "Tire 1— psiunknownlast Nov 20")
+  assert.equal(draw([tire({ state: "unknown", psi: null, last: null })]), "Tire 1— psiunknown")
+  assert.equal(draw([tire({ state: "lowered", psi: 56, drop: -4, since: "2026-11-30" })]), "Tire 156 psi4 psi lowersince Nov 30")
 }
 
 // It stays quiet, and it is reachable.

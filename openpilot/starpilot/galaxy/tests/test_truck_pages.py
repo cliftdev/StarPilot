@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import tempfile
@@ -156,28 +157,115 @@ class TireTest(unittest.TestCase):
         change = lambda number, psi=psi, count=count: {'tiresStart': [psi if tire < count and number >= 20 else 60 for tire in range(4)]}  # noqa: E731
         since = (FIRST + timedelta(days=20)).isoformat()
         found = [(self.page(*lines(number, change))['rows'][0]) for number in range(21, 60)]
-        self.assertEqual([row['state'] for row in found], ['low'] * 2 + ['lowered'] * 5 + ['steady'] * 32, (psi, count))
-        self.assertEqual({(row['changed'], row['added'], row['since']) for row in found[2:]}, {(since, False, since)})
+        self.assertEqual([row['state'] for row in found], ['low'] * 2 + ['lowered'] * 37, (psi, count))  # it stays lower until somebody adds air
+        self.assertEqual({(row['drop'], row['since']) for row in found[2:]}, {(psi - 60, since)})
+        # The mark in the curve only comes once nothing can change it any more.
+        self.assertEqual([(row['changed'], row['added']) for row in found], [(None, None)] * 7 + [(since, False)] * 32)
         self.assertEqual({row['before'] for row in found[:2]}, {60})
+    little = lambda number: {'tiresStart': [60 if number < 20 else 57, 60, 60, 60]}  # noqa: E731
+    found = [self.page(*lines(number, little))['rows'][0] for number in range(21, 60)]
+    self.assertEqual([row['state'] for row in found], ['steady', 'low'] + ['lowered'] * 37)
+    self.assertEqual({row['since'] for row in found[2:]}, {(FIRST + timedelta(days=20)).isoformat()})  # the day it happened, not the one it was certain
     # Let out in two halves it looks like a leak, but it doesn't stay one for good.
     halves = lambda number: {'tiresStart': [60 if number < 20 else 58 if number < 24 else 56, 60, 60, 60]}  # noqa: E731
     states = [self.states(*lines(number, halves))[0] for number in range(21, 70)]
-    self.assertEqual((states[-1], states.index('steady', 10) <= 26, 'leak' in states[26:]), ('steady', True, False))
+    self.assertEqual((set(states[5:]) <= {'leak', 'lowered'}, set(states[26:])), (True, {'lowered'}))
     everywhere = lambda number: {'tiresStart': [60 if number < 20 else 58 if number < 24 else 56] * 4}  # noqa: E731
-    self.assertEqual(self.states(*lines(60, everywhere)), ['steady'] * 4)
+    self.assertEqual(self.states(*lines(60, everywhere)), ['lowered'] * 4)
     # A nail: much lower at once, and it is called that for as long as nobody knows whether it goes on.
     for first in (12, 30):
       def nail(number, first=first):
         return {'tiresStart': [60, 60, 45 if number >= first else 60, 60]}
       self.assertEqual([self.states(*lines(first + count, nail))[2] for count in range(6)], ['steady', 'low', 'low', 'lowered', 'lowered', 'lowered'])
+    # Air was added on the way, and the next morning there is less than ever: nothing to compare with yet.
+    filled = lambda number: {'tiresStart': [60 if number < 20 else 50, 60, 60, 60], 'tiresFilled': [number == 19, False, False, False]}  # noqa: E731
+    self.assertEqual([self.states(*lines(number, filled))[0] for number in (19, 21, 27, 28, 40)], ['steady', 'early', 'early', 'steady', 'steady'])
+    # And once more after air was let out.
+    again = lambda number: {'tiresStart': [60 if number < 20 else 50 if number < 26 else 40, 60, 60, 60]}  # noqa: E731
+    self.assertEqual([self.page(*lines(number, again))['rows'][0]['state'] for number in range(24, 32)], ['lowered'] * 3 + ['low'] * 2 + ['lowered'] * 3)
+    row = self.page(*lines(60, again))['rows'][0]  # how much is missing counts from the full tire, since the day the first part was gone
+    self.assertEqual((row['state'], row['drop'], row['since'], row['changed']),
+                     ('lowered', -20.0, *((FIRST + timedelta(days=day)).isoformat() for day in (20, 26))))
+    sooner = lambda number: {'tiresStart': [60 if number < 20 else 45 if number < 25 else 40, 60, 60, 60]}  # noqa: E731
+    self.assertEqual([self.states(*lines(number, sooner))[0] for number in (25, 26)], ['lowered', 'low'])  # a nail soon after it
+    sinking = lambda number: {'tiresStart': [max(58, 60 - number // 8) if number < 30 else 50, 60, 60, 60]}  # noqa: E731
+    for number in (35, 60):
+      row = self.page(*lines(number, sinking))['rows'][0]
+      self.assertEqual((row['state'], row['drop'], row['since']), ('lowered', -10.0, (FIRST + timedelta(days=30)).isoformat()))
     # A leak that begins later is found, and so is one that goes on after a sudden loss.
     later = lambda number: {'tiresStart': [60 if number < 20 else 50 - max(0, number - 30) // 3, 60, 60, 60]}  # noqa: E731
-    self.assertEqual(self.states(*lines(45, later))[0], 'leak')
+    row = self.page(*lines(45, later))['rows'][0]  # it lost four psi since then, not fourteen
+    self.assertEqual((row['state'], row['drop'], row['since']), ('leak', -4.0, (FIRST + timedelta(days=20)).isoformat()))
+    both = lambda number: {'tiresStart': [60 - number // 6 if number < 30 else 45 - max(0, number - 40) // 3, 60, 60, 60]}  # noqa: E731
+    row = self.page(*lines(55, both))['rows'][0]  # it leaked, was let out, and goes on leaking
+    self.assertEqual((row['state'], row['drop'], row['since']), ('leak', -4.0, (FIRST + timedelta(days=30)).isoformat()))
+    stopped = lambda number: {'tiresStart': [60 if number < 20 else 50 - min(5, max(0, number - 30) // 3), 60, 60, 60]}  # noqa: E731
+    row = self.page(*lines(75, stopped))['rows'][0]
+    self.assertEqual((row['state'], row['drop'], row['since']), ('lowered', -15.0, (FIRST + timedelta(days=20)).isoformat()))
     on = lambda number: {'tiresStart': [60 if number < 20 else 52 - (number - 20), 60, 60, 60]}  # noqa: E731
     states = [self.states(*lines(number, on))[0] for number in range(21, 32)]
     self.assertNotIn('lowered', states[3:])
     self.assertNotIn('steady', states)
     self.assertEqual(states[-1], 'leak')
+
+  def test_a_fall_in_the_first_week(self):
+    day = lambda number: (FIRST + timedelta(days=number)).isoformat()  # noqa: E731
+    for psi, count, expected in (((60, 60, 60, 60, 57, 57, 57), 7, ('lowered', -3.0, day(4))),  # in one step
+                                 ((60, 60, 60, 60, 60, 57, 55), 12, ('lowered', -5.0, day(6))),  # over two mornings
+                                 ((60, 60, 60, 57, 57, 57, 59), 10, ('steady', -1.0, day(0))),  # and nearly back
+                                 ((60, 60, 60, 57, 57, 57, 59), 9, ('lowered', -1.2, day(3))),  # one more morning has to show it
+                                 (tuple(range(60, 40, -2)), 7, ('leak', -10.0, day(0)))):  # every morning a little
+      row = self.page(*lines(count, lambda number, psi=psi: {'tiresStart': [psi[min(number, len(psi) - 1)], 60, 60, 60]}))['rows'][0]
+      self.assertEqual((row['state'], row['drop'], row['since']), expected, psi)
+
+  def test_a_tire_that_fell_is_never_steady_again_before_the_air_is_back(self):
+    # A psi in five to thirty cold starts: with only the last weeks in view the slow ones were called steady again and again.
+    for starts in (5, 14, 30):
+      for leaking in ((0,), (0, 1, 2, 3)):
+        def leak(number, starts=starts, leaking=leaking):
+          return {'tiresStart': [60 - (number // starts if index in leaking else 0) for index in range(4)]}
+        rows = [self.page(*lines(number, leak))['rows'][0] for number in range(starts * 5, starts * 12, starts)]
+        self.assertLessEqual({row['state'] for row in rows}, {'leak', 'lowered'}, (starts, leaking))
+        self.assertLessEqual(max(abs(row['drop'] - (row['psi'] - 60)) for row in rows), 1)
+    # It holds still at 56: lower, by how much and since when. Two psi up isn't enough, three psi or a filled tire is.
+    for psi, expected in ((58, 'lowered'), (59, 'steady'), (60, 'steady')):
+      still = lambda number, psi=psi: {'tiresStart': [max(56, 60 - number // 8) if number < 80 else psi, 60, 60, 60]}  # noqa: E731
+      rows = [self.page(*lines(count, still))['rows'][0] for count in (80, 95)]
+      self.assertEqual([row['state'] for row in rows], ['lowered', expected], psi)
+      self.assertEqual((rows[0]['drop'], rows[0]['since']), (-4.0, (FIRST + timedelta(days=25)).isoformat()))
+    # Three odd mornings are not enough, five are.
+    for odd in (3, 5):
+      lucky = lambda number, odd=odd: {'tiresStart': [60 if number < 20 else 58.9 if 40 <= number < 40 + odd else 57, 60, 60, 60]}  # noqa: E731
+      self.assertEqual(self.states(*lines(60, lucky))[0], 'lowered' if odd == 3 else 'steady')
+    # A step of three psi, scattered as the real mornings are: the first one after it is still halfway.
+    halfway = (59.6,) * 15 + (60.2, 60.2, 59.4, 60.6, 59.5, 58.4, 56.7, 56.6, 57.4, 57.6, 57.7, 56.5, 57.1)
+    self.assertEqual([self.states(*lines(count, lambda number: {'tiresStart': [halfway[number] if number < len(halfway) else 57, 60, 60, 60]}))[0]
+                      for count in (28, 60)], ['lowered'] * 2)
+    chance = lambda number: {'tiresStart': [60 if number < 20 else 59 if number == 21 else 57, 60, 60, 60]}  # noqa: E731
+    row = self.page(*lines(60, chance))['rows'][0]  # one odd morning right after the step
+    self.assertEqual((row['state'], row['since']), ('lowered', (FIRST + timedelta(days=20)).isoformat()))
+    # In small steps, too: within a psi of where it was is back.
+    slowly = lambda number: {'tiresStart': [max(56, 60 - number // 8) if number < 80 else min(59, 56 + (number - 80) // 4), 60, 60, 60]}  # noqa: E731
+    self.assertEqual([self.states(*lines(count, slowly))[0] for count in (85, 90, 96)], ['lowered', 'lowered', 'steady'])
+    twice = lambda number: slowly(number) if number < 110 else {'tiresStart': [max(56, 59 - (number - 110) // 4), 60, 60, 60]}  # noqa: E731
+    self.assertIn(self.states(*lines(135, twice))[0], ('leak', 'lowered'))  # and the next fall is found as well
+
+  def test_whatever_the_tires_do_a_row_is_whole(self):
+    seen = set()
+    for seed in range(250):
+      chance, psi, trips = random.Random(seed), [60.0] * 4, []
+      for number in range(chance.randrange(5, 60)):
+        moves = [chance.choice((0, 0, 0, chance.gauss(0, .5), chance.choice((-15, -4, -2.6, 3, 20)) * (chance.random() < .2))) for _ in psi]
+        psi = [max(5, min(120, one + move)) for one, move in zip(psi, moves, strict=True)]
+        trips.append(line(number, changes={'tiresStart': [None if chance.random() < .05 else round(one) for one in psi],
+                                          'tiresFilled': [chance.random() < .03 for _ in psi]}))
+      for row in self.page(*trips)['rows']:
+        seen.add(row['state'])
+        if row['state'] in ('leak', 'lowered'):
+          self.assertTrue(row['since'] is not None and row['drop'] is not None and row['drop'] <= -1.2, (seed, row))
+        if row['state'] == 'low':
+          self.assertGreater(row['before'], row['psi'], (seed, row))
+    self.assertEqual(seen, {'low', 'leak', 'lowered', 'early', 'steady'})
 
   def test_tires_falling_away_from_the_others_are_named(self):
     for leaking in ((0,), (3,), (1, 2), (0, 1, 3)):
@@ -208,6 +296,31 @@ class TireTest(unittest.TestCase):
     for count in range(1, len(psi) + 1):
       page = self.page(*lines(count, lambda number: {'outsideStartF': outside[number], 'tiresStart': list(psi[number])}))
       self.assertEqual([(row['state'], row['changed']) for row in page['rows']], [('early' if count < 8 else 'steady', None)] * 4, count)
+
+  def test_an_odd_morning_long_after_air_was_let_out_is_nothing_new(self):
+    odd = lambda number: {'tiresStart': [60 if number < 20 else 43 if number == 50 else 45] * 4}  # noqa: E731
+    self.assertEqual([self.states(*lines(count, odd)) for count in (50, 51, 52)], [['lowered'] * 4] * 3)
+
+  def test_a_tire_that_got_air_says_nothing_about_the_others(self):
+    # Three go down with the weather and one was filled: they are only compared with those that weren't.
+    fall = lambda number: 60 - min(3, number // 5)  # noqa: E731
+    for filled in ((3,), (1, 2, 3)):
+      def cold(number, filled=filled):
+        return {'tiresStart': [70 if tire in filled and number >= 10 else fall(number) for tire in range(4)]}
+      page = self.page(*lines(24, cold))
+      self.assertEqual([(row['state'], row['drop']) for row in page['rows'][:4 - len(filled)]], [('steady', -3.0)] * (4 - len(filled)), filled)
+    much = lambda number: {'tiresStart': [60 - min(4, number // 5), *[70 if number >= 10 else 60] * 3]}  # noqa: E731
+    self.assertEqual(self.states(*lines(26, much))[0], 'leak')  # so much is no weather
+    alone = lambda number: {'tiresStart': [fall(number), 60, 60, 70 if number >= 10 else 60]}  # noqa: E731
+    self.assertEqual(self.states(*lines(24, alone)), ['leak'] + ['steady'] * 3)
+
+  def test_all_four_together_also_when_one_of_them_fell_in_steps(self):
+    def leak(number):
+      return {'tiresStart': [60 - number // 5, 60 - number // 5, 60 - number // 5, 60 - 3 * (number // 15)]}
+    for count in range(24, 60):
+      self.assertNotIn('steady', self.states(*lines(count, leak)), count)
+    at_once = lambda number: {'tiresStart': [*[60 - number // 8] * 3, 60 if number < 20 else 56]}  # noqa: E731
+    self.assertEqual(self.states(*lines(31, at_once)), ['leak'] * 3 + ['lowered'])
 
   def test_all_four_together(self):
     self.assertEqual(self.states(*lines(16, lambda number: {'tiresStart': [60 - number // 4] * 4})), ['leak'] * 4)

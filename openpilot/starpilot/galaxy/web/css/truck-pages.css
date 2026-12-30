@@ -8,7 +8,7 @@
 .gx-facts svg text { fill: var(--on-surface-variant); font-size: 12px; }
 .gx-facts .is-grid { stroke: var(--glass-border); stroke-width: 1; }
 .gx-facts__tires { display: grid; }
-.gx-facts__tires > div { display: grid; grid-template-columns: 46px 68px minmax(0, 1fr) 82px; align-items: center; gap: 6px; min-height: 52px; }
+.gx-facts__tires > div { display: grid; grid-template-columns: 46px minmax(68px, max-content) minmax(0, 1fr) minmax(82px, max-content); align-items: center; gap: 6px; min-height: 52px; }
 .gx-facts__tires > div + div:not(.is-axis) { border-top: 1px solid var(--glass-border); }
 .gx-facts__tires .is-axis { min-height: 16px; }
 .gx-facts__tires .is-axis svg { grid-column: 3; }
@@ -103,7 +103,7 @@
 @media (max-width: 385px) {
   .gx-facts__pair strong { font-size: 34px; }
   .gx-facts__stats strong { font-size: 21px; }
-  .gx-facts__tires > div { grid-template-columns: 42px 62px minmax(0, 1fr) 80px; }
+  .gx-facts__tires > div { grid-template-columns: 42px minmax(62px, max-content) minmax(0, 1fr) minmax(80px, max-content); }
 }
 @media (max-width: 345px) {
   .gx-facts__table td { font-size: 16px; }

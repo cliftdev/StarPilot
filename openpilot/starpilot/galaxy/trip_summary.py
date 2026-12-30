@@ -30,6 +30,7 @@ FUEL_FLOW = 0x2a0
 # above 140,000 miles: what 0x3ac shows, which older versions read. That one starts over every 10,000 miles, next at 150,000, this one doesn't.
 COUNTER_ZERO = 1_400_004
 MAX_ODOMETER_MILES = 1_000_000
+COUNTER_STEP = 10  # a mile, from one message to the next. It comes once a second
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
 SIGNALS = {
@@ -205,7 +206,7 @@ class TripSummary:
     self.first = self.last = None
     self.wall_offset_ns = None
     self.vehicle = False
-    self.coolant_start = self.tires = self.counter_start = self.counter_end = None
+    self.coolant_start = self.tires = self.counter_start = self.counter_end = self.counter_seen = None
     self.cruise_on = False
     self.report: DriveReport | None = DriveReport()
     self.miles = dict.fromkeys(MILES, 0.0)
@@ -365,8 +366,11 @@ class TripSummary:
       # The lowest per tire: a sensor that has not reported yet still shows the warm value from before. The truck's own order is kept.
       self.tires = [min(pair) for pair in zip(tires[3:7], self.tires or tires[3:7], strict=True)]
     if (fuel := self._frame(stamp, (TRUCK_BUS, FUEL), VALUE_MAX_AGE_S)) is not None and (counter := counter_of(fuel)) is not None:
-      self.counter_end = counter
-      self.counter_start = self.counter_end if self.counter_start is None else self.counter_start
+      # A single damaged message must not become the beginning or the end of a drive: a value counts once the one next to it agrees.
+      seen, self.counter_seen = self.counter_seen, (self.latest[(TRUCK_BUS, FUEL)][0], counter)
+      if seen is not None and seen[0] != self.counter_seen[0] and abs(counter - seen[1]) <= COUNTER_STEP:
+        self.counter_end = counter
+        self.counter_start = seen[1] if self.counter_start is None else self.counter_start
     self._facts(stamp, step, speed, gallons, values, power)
 
   def _facts(self, stamp, step, speed, gallons, values, power):

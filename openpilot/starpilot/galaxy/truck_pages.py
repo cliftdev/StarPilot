@@ -32,9 +32,10 @@ LOW_PSI = 4.0
 MIN_STARTS, EARLY, LATE = 8, 5, 3
 LEAK_PSI, ALL_PSI = 2.5, 3.0
 # Air that was added or let out: a step that stays. A leak goes on falling. After a step the count begins anew. A step of a few starts ago can still be
-# either: then the page only says what it was before and what it is now.
+# either: then the page only says what it was before and what it is now. Losing less than BACK_UP_PSI in HOLDS_STARTS, about six weeks, is holding still.
+# A tire that fell is lower until it is back within that much of where it was, and never "steady" before.
 STEP_PSI, SMALL_STEP_PSI, STEP_STARTS, FLAT_STARTS, SCATTER_PSI, SUDDEN = 3.0, 2.5, 3, 6, 1.7, .75
-STAYS_STARTS = 20
+HOLDS_STARTS, BACK_UP_PSI, NEAR_STARTS = 20, 1.25, 11
 MISSED_STARTS, OLD_DAYS = 5, 21  # after so many cold starts without a value, or so many days, nobody knows the pressure any more
 # Temperatures and the rest: the last ten drives against all before them.
 LAST, MIN_COMPARED = 10, 20
@@ -184,75 +185,145 @@ def _let_out(values: list[float], at: int) -> bool:
   return len(since) >= FLAT_STARTS or min(before) - max(after) >= SMALL_STEP_PSI and max(after) - min(after) <= SCATTER_PSI
 
 
-def _lately(values: list[float]) -> tuple[float, float]:
-  """The biggest fall within the last starts that the newest one still shows, and the pressure before it."""
-  best = 0.0, 0.0
+def _lately(values: list[float]) -> tuple[float, float, int]:
+  """The biggest fall within the last starts that the newest one still shows, the pressure before it, and how many starts have shown it."""
+  best = 0.0, 0.0, 0
   for at in range(max(1, len(values) - FLAT_STARTS + 1), len(values)):
     before = median(values[max(0, at - STEP_STARTS):at])
     fall = before - median(values[at:])
-    if before - values[-1] >= fall / 2:
-      best = max(best, (fall, before))
+    if before - max(values[at], values[-1]) >= fall / 2:
+      best = max(best, (fall, before, len(values) - at))
   return best
 
 
-def _stays(values: list[float]) -> bool:
-  """Nothing lost any more for twenty starts, about six weeks. Whatever it was, it is no leak."""
-  return len(values) >= STAYS_STARTS and median(values[-STAYS_STARTS:][:EARLY]) - median(values[-EARLY:]) < LEAK_PSI / 2
+def _falling(values: list[float]) -> bool:
+  """Whether it still loses air. With the last twenty starts, about six weeks, a slow leak looks the same as air that was let out and stays."""
+  return median(values[-HOLDS_STARTS:][:EARLY]) - median(values[-EARLY:]) >= BACK_UP_PSI
 
 
-def _changed(trips, starts, tire) -> tuple[int, date, bool] | None:
-  """When somebody last added air or let some out: the first drive after it, the day, and whether it was added.
-  Air is also seen during a drive. With the comma off there is only the step."""
-  found = [(index + 1, trip['day'], True) for index, trip in enumerate(trips) if trip['facts']['tiresFilled'][tire]]
-  mine = [(start['index'], start['day'], start['psi'][tire]) for start in starts if start['psi'][tire] is not None]
-  values = [item[2] for item in mine]
-  step = 0  # the middle of the starts before still shows the old pressure for a while after the step
+def _steps(values: list[float], settled: int = STEP_STARTS) -> list[int]:
+  """Where air was let out, with at least so many starts after it."""
+  return [at for at in range(STEP_STARTS, len(values) - settled + 1) if _let_out(values, at)]
+
+
+def _changes(trips, starts, tire) -> list[dict]:
+  """Every time somebody added air or let some out, by drive. Air is also seen during a drive. With the comma off there is only the step.
+  Letting out only counts once it is certain: until then nothing is forgotten that was known before."""
+  mine = [start for start in starts if start['psi'][tire] is not None]
+  values, filled = [start['psi'][tire] for start in mine], [trip['facts']['tiresFilled'][tire] for trip in trips]
+  found = [{'index': index + 1, 'day': trips[index]['day'], 'added': True} for index, own in enumerate(filled) if own]
+  step = 0
   for at in range(STEP_STARTS, len(mine) - 1):
-    added = min(values[at:at + STEP_STARTS]) - median(values[at - STEP_STARTS:at]) >= STEP_PSI
-    if at >= step + STEP_STARTS and (added or _let_out(values, at)):
+    if at >= step + STEP_STARTS and min(values[at:at + STEP_STARTS]) - median(values[at - STEP_STARTS:at]) >= STEP_PSI:
       step = at
-      if not added or not any(trip['facts']['tiresFilled'][tire] for trip in trips[mine[at - 1][0]:mine[at][0]]):
-        found.append((*mine[at][:2], added))
-  return max(found, key=lambda item: item[0], default=None)
+      if not any(filled[mine[at - 1]['index']:mine[at]['index']]):
+        found.append({'index': mine[at]['index'], 'day': mine[at]['day'], 'added': True})
+  found += [{'index': mine[at]['index'], 'day': mine[at]['day'], 'added': False, 'before': median(values[at - STEP_STARTS:at])}
+            for at in _steps(values, MIN_STARTS)]
+  return sorted(found, key=lambda change: change['index'])
+
+
+def _drops(starts, changes, tire) -> dict[int, tuple[float, float | None]]:
+  """For each cold start from the eighth after a change on: how far the middle of the last three is from that of the first five,
+  and the same for the steadiest of the other tires. With the middle one of them, three leaking tires would hide each other."""
+  psi = lambda part, other: [start['psi'][other] for start in part if start['psi'][other] is not None]  # noqa: E731
+  borders = [0, *(change['index'] for change in changes[tire]), math.inf]
+  result = {}
+  for low, high in zip(borders, borders[1:], strict=False):
+    since = [start for start in starts if start['psi'][tire] is not None and low <= start['index'] < high]
+    early = since[:EARLY]
+    first = {other: median(psi(early, other)) for other in range(4) if psi(early, other)}
+    for count in range(MIN_STARTS, len(since) + 1):
+      late = since[count - LATE:count]
+      drops = {other: median(psi(late, other)) - before for other, before in first.items() if psi(late, other) and
+               (other == tire or not any(early[0]['index'] < change['index'] <= late[-1]['index'] for change in changes[other]))}
+      result[late[-1]['index']] = drops[tire], max((drop for other, drop in drops.items() if other != tire), default=None)
+  return result
+
+
+def _all_lower(starts, changes) -> set[int]:
+  """The cold starts at which every tire is below its first ones since it got air by more than the weather explains. Air let out counts, too."""
+  found = []
+  for tire in range(4):
+    lower, borders = set(), [0, *(change['index'] for change in changes[tire] if change['added']), math.inf]
+    for low, high in zip(borders, borders[1:], strict=False):
+      since = [(start['index'], start['psi'][tire]) for start in starts if start['psi'][tire] is not None and low <= start['index'] < high]
+      full = median(psi for _, psi in since[:EARLY]) if since else 0.0
+      lower |= {since[count - 1][0] for count in range(MIN_STARTS, len(since) + 1) if median(psi for _, psi in since[count - LATE:count]) - full <= -ALL_PSI}
+    found.append(lower)
+  return set.intersection(*found)
+
+
+def _lost(near, drop, rest, everywhere) -> tuple[float, int] | None:
+  """The pressure before a fall, if one shows in the last few starts or against the first ones, and how many starts it can be seen for."""
+  late, (fall, before, seen) = median(near[-LATE:]), _lately(near)
+  if drop is not None and (drop <= -LOW_PSI or drop <= -LEAK_PSI and rest is not None and drop - rest <= -LEAK_PSI or everywhere):
+    return late - drop, seen if fall >= SUDDEN * -drop else 1
+  if fall >= LOW_PSI:
+    return before, 1
+  if (steps := _steps(near)) and (before := median(near[steps[-1] - STEP_STARTS:steps[-1]])) - late >= BACK_UP_PSI:
+    return before, len(near) - steps[-1]
+  return None
+
+
+def _tire(starts, changes, drops, all_lower) -> dict:
+  """What the cold starts say about one tire. This goes through all of them since air was added, each with only the ones before it, and remembers a fall
+  until the pressure is back up: who looks only at the last weeks calls a slow leak steady again and again."""
+  added = max((change['index'] for change in changes if change['added']), default=0)
+  let_out = {change['index']: change for change in changes if not change['added']}
+  values: list[float] = []  # since the last change
+  days: list[date] = []
+  full: list[float] = []  # the first ones since air was added
+  drop = fell = lost = None  # the pressure before a fall. fell: since air was added, with the day it could be seen first. lost: since the last change
+  for start in starts:
+    if start['index'] < added:
+      continue
+    if start['index'] in let_out and values:  # right after air was added there is nothing before it to compare with
+      values, days, lost, fell = [], [], None, fell or (max(let_out[start['index']]['before'], median(full)), start['day'])
+    values.append(start['own'])
+    days.append(start['day'])
+    full = [*full, start['own']][:EARLY]
+    drop, rest = drops.get(start['index'], (None, None))
+    # Air is back when four of the last five show it: some mornings are all on the high side, and the first one after a step can still be halfway.
+    back = sorted(values[-EARLY:])[1] if len(values) >= EARLY else -math.inf
+    if lost is not None and back > lost - BACK_UP_PSI:
+      lost = None
+    if fell is not None and back > fell[0] - BACK_UP_PSI:
+      fell = None
+    if lost is None and (found := _lost(values[-NEAR_STARTS:], drop, rest, fell is None and start['index'] in all_lower)) is not None:
+      lost, seen = found
+      fell = fell or (max(lost, median(full)), days[-seen])
+  result = {'values': values, 'since': days[0] if days else None, 'drop': drop}
+  if fell is None:
+    return result | {'state': 'early' if result['drop'] is None else 'steady'}
+  late, near = median(values[-LATE:]), values[-NEAR_STARTS:]
+  if lost is not None:
+    # After a step that is over only what came after it counts: that can be a nail, too.
+    steps = _steps(near)
+    after = near[steps[-1]:] if steps else values
+    fall, before, _ = _lately(after)
+    if fall >= SUDDEN * max((median(after[:STEP_STARTS]) if steps else lost) - late, LEAK_PSI):
+      return result | {'state': 'low', 'before': before}
+    if not steps and _falling(values):
+      return result | {'state': 'leak', 'drop': late - lost}
+  return result | {'state': 'lowered', 'drop': min(late - fell[0], -BACK_UP_PSI), 'since': fell[1]}
 
 
 def tires(trips: list[dict], first_day: date, today: date) -> dict:
   starts = cold_starts(trips)
-  changed = [_changed(trips, starts, tire) for tire in range(4)]
-  rows, fallen, stays = [], [], []
-  for tire, change in enumerate(changed):
-    mine = [start for start in starts if start['psi'][tire] is not None]
-    since = [start for start in mine if change is None or start['index'] >= change[0]]
-    values = [start['psi'][tire] for start in since]
-    fall, before = _lately(values)
-    drop = rest = None
-    if len(since) >= MIN_STARTS:
-      early, late = since[:EARLY], since[-LATE:]
-      drop = median(start['psi'][tire] for start in late) - median(start['psi'][tire] for start in early)
-      # Against the steadiest of the others: with the middle one of them, three leaking tires would hide each other.
-      rest = max((median(new) - median(old) for other, theirs in enumerate(changed) if other != tire and (theirs is None or theirs[0] <= early[0]['index']) and
-                  (new := [start['psi'][other] for start in late if start['psi'][other] is not None]) and
-                  (old := [start['psi'][other] for start in early if start['psi'][other] is not None])), default=None)
-    fallen.append(drop)
-    stays.append(_stays(values))
+  changes = [_changes(trips, starts, tire) for tire in range(4)]
+  all_lower = _all_lower(starts, changes)
+  rows = []
+  for tire in range(4):
+    mine = [start | {'own': start['psi'][tire]} for start in starts if start['psi'][tire] is not None]
+    found, change = _tire(mine, changes[tire], _drops(starts, changes, tire), all_lower), changes[tire][-1] if changes[tire] else None
     if not mine or sum(start['index'] > mine[-1]['index'] for start in starts) >= MISSED_STARTS or (today - mine[-1]['day']).days > OLD_DAYS:
-      state = 'unknown'
-    elif drop is not None and not stays[-1] and (drop <= -LOW_PSI or drop <= -LEAK_PSI and rest is not None and drop - rest <= -LEAK_PSI):
-      state = 'low' if fall >= -SUDDEN * drop else 'leak'
-    elif fall >= LOW_PSI:
-      state = 'low'
-    elif drop is None:
-      state = 'lowered' if change is not None and not change[2] else 'early'
-    else:
-      state = 'steady'
+      found['state'] = 'unknown'
     rows.append({'psi': round(mine[-1]['psi'][tire]) if mine else None, 'last': mine[-1]['day'].isoformat() if mine else None,
-                 'state': state, 'starts': len(since),
-                 'before': round(before) if state == 'low' else None, 'drop': None if drop is None else round(drop, 1),
-                 'since': since[0]['day'].isoformat() if since else None, 'changed': change and change[1].isoformat(), 'added': change and change[2],
+                 'state': found['state'], 'starts': len(found['values']), 'before': round(found['before']) if found['state'] == 'low' else None,
+                 'drop': None if found['drop'] is None else round(found['drop'], 1), 'since': found['since'] and found['since'].isoformat(),
+                 'changed': change and change['day'].isoformat(), 'added': change and change['added'],
                  'points': [[(start['day'] - first_day).days, round(start['psi'][tire], 1)] for start in mine if start['day'] >= first_day]})
-  if all(row['state'] == 'steady' for row in rows) and max(fallen) <= -ALL_PSI and not any(stays):
-    for row in rows:
-      row['state'] = 'leak'
   return {'needed': MIN_STARTS, 'rows': rows}
 
 

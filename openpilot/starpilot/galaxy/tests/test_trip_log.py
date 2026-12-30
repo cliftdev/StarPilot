@@ -168,6 +168,20 @@ class SummaryTest(unittest.TestCase):
     self.assertEqual({key: value for key, value in summarize([(30, {'counter': 99990}), (30, {'counter': 100010})]).items() if key.startswith('counter')},
                      {'counterStart': 99990, 'counterEnd': 100010})
 
+  def test_a_damaged_odometer_value_is_no_beginning_and_no_end(self):
+    def ends(*moments):
+      """(seconds, counter) pairs. None: for that long the truck sends no odometer, it comes only once a second."""
+      summary = summarize([(seconds, {'without': (FUEL,)} if counter is None else {'counter': counter}) for seconds, counter in moments])
+      return summary['counterStart'], summary['counterEnd']
+    drive_ = ((.1, 1000), (60, 1003), (60, 1010), (60, 1020))
+    self.assertEqual(ends(*drive_), (1000, 1020))
+    for wrong in (-1_300_000, 4_000_000):
+      damaged = ((.1, wrong), (2, None))
+      self.assertEqual(ends(*damaged, *drive_), (1000, 1020))
+      self.assertEqual(ends(*drive_, *damaged), (1000, 1020))
+      self.assertEqual(ends(*drive_[:2], *damaged, *drive_[2:3], *damaged, *drive_[3:]), (1000, 1020))
+    self.assertEqual(ends((60, 1000), (60, 9000)), (1000, 9000))  # a hole of many miles in the recording is no damage
+
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
     for part in (drive([(60, {})], start=100), drive([(60, {})], start=1000)):
