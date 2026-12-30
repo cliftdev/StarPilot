@@ -14,13 +14,14 @@ import time
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
+from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_STEADY_DRIVES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
 
 
 MAX_DRIVES = 1500  # the newest ones, about two years
 WEEKS, PERIODS = 10, 10
 TIRE_WEEKS = 26
-LISTED = 100
+LISTED, LISTED_TOWED = 100, 500
 
 # Tires. A start counts when the truck stood for ten hours: then the pressure follows the temperature by 1.3 to 1.6 psi per 10 F, the gas law says 1.4.
 COLD_MINUTES, COLD_COOLANT_F = 600, 110
@@ -114,8 +115,8 @@ def _facts(value: dict) -> dict:
 
 
 NOTHING = _facts({})
-KEPT = ('miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd', 'odometer',
-        'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')
+KEPT = ('when', 'shift', 'miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd',
+        'odometer', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')
 
 
 def drives(records: Iterable[dict], zone: ZoneInfo) -> list[dict]:
@@ -516,8 +517,12 @@ def _split(trips) -> tuple[float, float, float, float]:
   return off_miles, off_gallons, on_miles, on_gallons
 
 
+def with_tow_haul(trips: list[dict]) -> list[dict]:
+  return [trip for trip in trips if trip['towMiles'] >= MIN_TOW_MILES]
+
+
 def towing(trips: list[dict], prices) -> dict:
-  towed = [trip for trip in trips if trip['towMiles'] >= MIN_TOW_MILES]
+  towed = with_tow_haul(trips)
   known = [trip['tow'] for trip in towed if trip['tow'] is not None]
   off_miles, off_gallons, on_miles, on_gallons = _split(trips)
   highest = lambda key: max((part[key] for part in known if part[key] is not None), default=None)  # noqa: E731
@@ -538,6 +543,48 @@ def towing(trips: list[dict], prices) -> dict:
           'cost': _money(towed, prices, lambda trip: trip['tow'] and trip['tow']['gallons']),
           'brakingSeconds': round(_sum(known, 'brakingSeconds')) if known else None,
           **{key: highest(key) for key in ('coolantMaxF', 'oilMaxF', 'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')}}
+
+
+# ---- Trailers
+
+def _by_speed(own, alone) -> list[dict]:
+  steady = lambda part: _mpg(part[0], part[1], MIN_CLASS_MILES)  # noqa: E731
+  return [{'from': low, 'to': high, 'miles': round(own[index][0], 1), 'mpg': steady(own[index]), 'alone': steady(alone[index])}
+          for index, (low, high) in enumerate(zip(SPEEDS, SPEEDS[1:], strict=False))]
+
+
+def _per_mile(trips, prices, part) -> dict:
+  """Miles, fuel and money. Cents a mile only go by the drives that know their fuel."""
+  both = [(trip, part(trip)) for trip in trips if part(trip) is not None and part(trip)['gallons'] is not None and part(trip)['miles']]
+  miles, gallons = sum(own['miles'] for _, own in both), sum(own['gallons'] for _, own in both)
+  cost = _money([trip for trip, _ in both], prices, lambda trip: part(trip)['gallons'])
+  return {'mpg': _mpg(miles, gallons), 'gallons': round(gallons, 1) if both else None, 'cost': cost,
+          'cents': round(100 * cost / miles) if cost is not None and miles else None}
+
+
+def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str, int | None]) -> dict:
+  """Each trailer by itself and next to the truck alone. behind says which one a drive had."""
+  towed = with_tow_haul(trips)
+  plain = [trip for trip in trips if not trip['towMiles'] and trip['miles'] >= MIN_TOW_MILES and trip['facts']['whole'] is not None]
+  alone = steady_of(trips, 'steady')
+  rows, listed = [], []
+  for trip in reversed(towed[-LISTED_TOWED:]):
+    if behind[trip['id']] is not None:
+      tow = trip['tow'] or _part({})
+      cost = _cost(trip, prices, tow['gallons'])
+      listed.append({'id': trip['id'], 'trailer': behind[trip['id']], 'day': trip['day'].isoformat(), 'time': trip['time'], 'miles': round(trip['towMiles'], 1),
+                     'mpg': _mpg(tow['miles'] or 0, tow['gallons']), 'cost': None if cost is None else round(cost, 2)})
+  for trailer, name in names.items():
+    own = [trip for trip in towed if behind[trip['id']] == trailer]
+    sums = towing(own, prices)
+    rows.append({'id': trailer, 'name': name, **{key: sums[key] for key in ('count', 'miles', 'seconds', 'brakingSeconds', 'coolantMaxF', 'oilMaxF',
+                                                                          'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')},
+                 **_per_mile(own, prices, lambda trip: trip['tow']), 'first': own[0]['day'].isoformat() if own else None,
+                 'last': own[-1]['day'].isoformat() if own else None, **side([trip['tow'] for trip in own if trip['tow'] is not None]),
+                 **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone)})
+  return {'trailers': rows, 'drives': listed, 'needed': {'miles': MIN_STEADY_MILES, 'drives': MIN_STEADY_DRIVES, 'both': MIN_BOTH_MILES},
+          'alone': {'count': len(plain), 'miles': round(_sum(plain, 'miles'), 1), **_per_mile(plain, prices, lambda trip: trip),
+                    **side([trip['facts']['whole'] for trip in plain])}}
 
 
 # ---- Fuel
@@ -667,10 +714,11 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel')
+  NAMES = ('health', 'towing', 'fuel', 'trailers')
+  CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
 
   def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
-    self.trips, self.prices, self.clock = trips, PriceStore(store), clock
+    self.trips, self.prices, self.trailers, self.clock = trips, PriceStore(store), Trailers(store.with_name('trailers.jsonl')), clock
     self.lock = threading.Lock()
     self.kept: int | None = None
     self.by_zone: dict[str, list[dict]] = {}
@@ -698,9 +746,43 @@ class TruckPages:
         trips = self.by_zone[timezone]
         body = None
         if trips:
-          body = health(trips, today) if name == 'health' else towing(trips, self._prices()) if name == 'towing' else fuel(trips, self._prices(), today)
+          body = (health(trips, today) if name == 'health' else fuel(trips, self._prices(), today) if name == 'fuel' else
+                  self._towing(trips) if name == 'towing' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key]
+
+  def _trailers(self, trips) -> dict:
+    return trailers(trips, self._prices(), self.trailers.names(), self.trailers.behind(with_tow_haul(trips)))
+
+  def _towing(self, trips) -> dict:
+    result, own = towing(trips, self._prices()), self._trailers(trips)
+    behind = {drive['id']: drive['trailer'] for drive in own['drives']}
+    return result | {'drives': [drive | {'trailer': behind.get(drive['id'])} for drive in result['drives']], 'now': self.trailers.now(),
+                     'trailers': [{key: trailer[key] for key in ('id', 'name', 'count', 'miles', 'mpg', 'last')} for trailer in own['trailers']]}
+
+  def trailer(self, payload, odometer: float | None = None) -> dict:
+    """One change around the trailers. odometer is what the truck shows right now, if it is on. Errors never have a name in them."""
+    action = payload.get('action') if type(payload) is dict else None
+    if type(action) is not str or action not in self.CHANGES or set(payload) != self.CHANGES[action] | {'action'}:
+      raise ValueError('Invalid change')
+    with self.lock:
+      result = {'saved': True}
+      if action == 'add':
+        result['trailer'] = self.trailers.add(payload['name'])
+      elif action == 'rename':
+        self.trailers.rename(payload['trailer'], payload['name'])
+      elif action in ('remove', 'restore'):
+        getattr(self.trailers, action)(payload['trailer'])
+      else:
+        _, records, _ = self.trips.drives()
+        if action == 'drives':
+          self.trailers.give(payload['drives'], payload['trailer'], {record['routeId'] for record in records})
+        else:
+          # The comma's clock can be weeks behind until GPS sets it.
+          newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)
+          self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
+      self.made = {key: value for key, value in self.made.items() if key[0] not in ('towing', 'trailers')}
+    return result
 
   def price(self, payload) -> dict:
     """A new price counts from today on. The comma's clock can be behind until GPS sets it, but today isn't before the newest drive.

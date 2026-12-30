@@ -34,7 +34,7 @@ def frames(**changes):
     (TRUCK_BUS, truck_live.TEMPERATURES): bytes((60, 130, 100, 0, 0, 0, 0, 0)),
     (TRUCK_BUS, truck_live.OUTSIDE): bytes((108, 60, 0, 0)),
     (TRUCK_BUS, truck_live.BATTERY): bytes((0, 0, 0, 0, 0, 0, 141, 0)),
-    (TRUCK_BUS, truck_live.FUEL): bytes((0, 100, 0, 0, 0, 0, 0, 0)),
+    (TRUCK_BUS, truck_live.FUEL): bytes((0, 100, 0)) + (2_403_370).to_bytes(4, 'big') + b'\0',
     (TRUCK_BUS, truck_live.RANGE): bytes((0xf1, 0x42, 0, 0, 0, 0, 0, 0)),
     (TRUCK_BUS, truck_live.ECONOMY): bytes((0, 150, 0, 0, 0, 0, 0, 0)),
     (TRUCK_BUS, truck_live.TIRES): bytes((0, 0, 0, 63, 61, 72, 70, 0)),
@@ -73,7 +73,7 @@ class DecodeTest(unittest.TestCase):
     self.assertEqual(decode(frames()), {
       'speedMph': 50, 'gear': 'D5', 'engineRpm': 1500, 'torqueLbFt': 109, 'horsepower': 31, 'boostPsi': 10, 'coolantF': 194, 'intakeF': 68,
       'outsideF': 68, 'batteryVolts': 14.1, 'fuelGallons': 13.2, 'rangeMiles': 200, 'economyMpg': 15.0, 'tiresPsi': [63, 61, 72, 70],
-      'towHaul': True, 'exhaustBrake': True, 'cruise': 'active', 'cruiseSetMph': 55, 'doorsOpen': [], 'locked': True})
+      'towHaul': True, 'exhaustBrake': True, 'cruise': 'active', 'cruiseSetMph': 55, 'doorsOpen': [], 'locked': True, 'odometerMiles': 149338.5})
 
   def test_nothing_received_is_unknown_and_never_zero(self):
     self.assertEqual(decode({}), dict.fromkeys(VALUE_KEYS))

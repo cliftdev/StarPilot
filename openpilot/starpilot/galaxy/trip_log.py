@@ -238,11 +238,11 @@ def _dated(records: Iterable[dict]) -> list[dict]:
   for cluster, trip in _in_order([dict(record) for record in records if record['miles'] is not None]):
     trips.append(trip)
     start, end = trip['counterStart'], trip['counterEnd']
-    trip['unrecordedMiles'], trip['odometer'] = 0.0, None if end is None else int((end + COUNTER_ZERO) // 10)
+    trip['shift'], trip['unrecordedMiles'], trip['odometer'] = 0, 0.0, None if end is None else int((end + COUNTER_ZERO) // 10)
     if start is not None and end is not None:
       if before is not None and cluster != last:
         shift = before - start
-      trip['counterStart'], trip['counterEnd'], last = start + shift, end + shift, cluster
+      trip['counterStart'], trip['counterEnd'], trip['shift'], last = start + shift, end + shift, shift, cluster
       if before is not None and start + shift >= before:
         trip['unrecordedMiles'] += (start + shift - before) / 10
       if end >= start:

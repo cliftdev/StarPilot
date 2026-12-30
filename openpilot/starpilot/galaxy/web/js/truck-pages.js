@@ -1,12 +1,13 @@
 import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
+import { TrailerPick } from "./trailer-pick.js"
 import { duration, scale, shortDay, tripName } from "./trips.js"
 import { TruckFeed, tireName } from "./truck.js"
 
 // Truck health, Towing log and Fuel: what the drives say about the truck, for looking at in Park. Quiet: no alerts, no reminders, no badges.
 // Something unusual is only a line of text on its page. What isn't known shows a dash, never a zero.
-// The only thing that can be changed is the price of a gallon, and only while parked.
+// Only two things can be changed, and only while parked: the price of a gallon, and which trailer was on.
 const finite = value => typeof value === "number" && Number.isFinite(value)
 export const known = value => value !== null && value !== undefined
 
@@ -37,7 +38,8 @@ const TOWED = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallo
   "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax", "speedMaxMph"].map(key => [key, "number?"]))
 const TOWING = { count: "number", miles: "number", mpg: "number?", without: "number?", seconds: "number?", gallons: "number?", cost: "number?", brakingSeconds: "number?",
   coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?", horsepowerMax: "number?", torqueMaxLbFt: "number?",
-  drives: [{ id: "text", day: "day", time: "time?", miles: "number", driveMiles: "number", gears: maybe(["number"]), ...TOWED }] }
+  now: "number?", trailers: [{ id: "number", name: "text", count: "number", miles: "number", mpg: "number?", last: "day?" }],
+  drives: [{ id: "text", trailer: "number?", day: "day", time: "time?", miles: "number", driveMiles: "number", gears: maybe(["number"]), ...TOWED }] }
 const DRIVE = { id: "text", day: "day", time: "time?", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", tow: "flag" }
 const PERIOD = { start: "day", end: "day", miles: "number", gallons: "number?", mpg: "number?", cost: "number?", towMiles: "number" }
 const SHARE = { miles: "number", mpg: "number?" }
@@ -78,9 +80,9 @@ export const money = value => !known(value) ? "—" : value < 99.995 ? "$" + val
 export const cents = (cost, miles) => known(cost) && miles > 0 ? number(cost / miles * 100) : "—"
 export const short = seconds => !known(seconds) ? "—" : seconds < 100 ? `${seconds} s` : seconds < 6000 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : duration(seconds)
 export const onDay = day => known(day) ? shortDay({ day }) : ""
-const days = (first, last) => first === last ? onDay(first) : `${onDay(first)} to ${onDay(last)}`
-const percent = value => `${Math.max(0, Math.min(100, value))}%`
-const degrees = value => known(value) ? number(value) : "—"
+export const days = (first, last) => first === last ? onDay(first) : `${onDay(first)} to ${onDay(last)}`
+export const percent = value => `${Math.max(0, Math.min(100, value))}%`
+export const degrees = value => known(value) ? number(value) : "—"
 
 // ---- Charts
 // Two dots a week with a band between them: the usual value and the highest, or charging and the lowest at a start.
@@ -247,34 +249,48 @@ export function towFacts(drive) {
 
 export const TowingView = {
   name: "TowingView",
-  components: { GxState, Gears },
-  props: { data: { type: Object, required: true } },
-  emits: ["drive"],
-  data: () => ({ open: null }),
+  components: { GxState, Gears, TrailerPick },
+  props: { data: { type: Object, required: true }, note: { type: String, default: "" } },
+  emits: ["drive", "trailer", "go"],
+  data: () => ({ open: null, picking: null, at: null }),
   computed: {
     page() { return this.data.towing },
+    used() { return this.page.trailers.filter(item => item.count) },
     days() {
       const out = []
       for (const drive of this.page.drives) {
         if (out.at(-1)?.day !== drive.day) out.push({ day: drive.day, name: tripName(drive).day, drives: [] })
         out.at(-1).drives.push(drive)
       }
-      return out
+      return out.map(day => ({ ...day, trailer: day.drives.every(drive => drive.trailer === day.drives[0].trailer) ? day.drives[0].trailer : undefined }))
     },
   },
-  methods: { known, number, money, cents, short, duration, degrees, tripName, towFacts, toggle(drive) { this.open = this.open === drive.id ? null : drive.id } },
+  methods: { known, number, money, cents, short, duration, degrees, onDay, tripName, towFacts, toggle(drive) { this.open = this.open === drive.id ? null : drive.id },
+    called(trailer) { return trailer === undefined ? "several" : this.page.trailers.find(item => item.id === trailer)?.name ?? "+ Trailer" },
+    // One tap on a trailer. A new one is saved first and then put where it was asked for.
+    // A refusal is said where the tap was: at the day, or with null at the top.
+    pick(trailer, drives = null, at = null) { this.picking = null; this.at = at; this.$emit("trailer", drives ? { action: "drives", trailer, drives } : { action: "now", trailer }) },
+    add(name, drives = null, at = null) { this.picking = null; this.at = at; this.$emit("trailer", { action: "add", name }, drives ? { action: "drives", drives } : { action: "now" }) },
+    ids: day => day.drives.map(drive => drive.id) },
   template: `
-    <GxState v-if="!page.count" title="No towing yet">Every drive with tow/haul on for a mile or more shows up here.</GxState>
-    <div v-else class="gx-facts gx-trips">
-      <section class="gx-card"><p class="gx-facts__hero"><strong>{{ number(page.miles) }}</strong> miles with tow/haul on</p>
+    <div class="gx-facts gx-trips gx-trailers">
+      <section class="gx-card"><h3>Behind the truck now</h3><TrailerPick :trailers="page.trailers" :value="page.now" label="Trailer behind the truck now" @pick="id => pick(id)" @add="name => add(name)" />
+        <small role="status">{{ at === null && note || 'Stays until you change it. It counts for drives with tow/haul on.' }}</small></section>
+      <section v-if="page.trailers.length" class="gx-card gx-trailers__cards"><header class="gx-facts__head"><h3>Your trailers</h3><button v-if="used.length > 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/trailers')">Side by side</button></header>
+        <button v-for="item in page.trailers" :key="item.id" type="button" @click="$emit('go', '/truck/trailer/' + item.id)"><span><strong>{{ item.name }}</strong><small>{{ item.count ? item.count + (item.count === 1 ? ' drive' : ' drives') + ', last ' + onDay(item.last) : 'no drives yet' }}</small></span><template v-if="item.count"><span><b>{{ number(item.miles) }}</b> mi</span><span><b>{{ number(item.mpg, 1) }}</b> mpg</span></template><em aria-hidden="true">›</em></button></section>
+      <GxState v-if="!page.count" title="No towing yet">Every drive with tow/haul on for a mile or more shows up here.</GxState>
+      <section v-if="page.count" class="gx-card"><p class="gx-facts__hero"><strong>{{ number(page.miles) }}</strong> miles with tow/haul on</p>
         <div class="gx-facts__stats"><p><strong>{{ number(page.mpg, 1) }}</strong><small>mpg<br>{{ number(page.without, 1) }} without</small></p><p><strong>{{ degrees(page.coolantMaxF) }}</strong><small>°F highest<br>coolant</small></p><p><strong>{{ number(page.boostMaxPsi) }}</strong><small>psi most<br>boost</small></p><p><strong>{{ short(page.brakingSeconds) }}</strong><small>exhaust<br>brake</small></p></div>
         <div class="gx-facts__stats"><p><strong>{{ number(page.gallons, 1) }}</strong><small>gallons<br>{{ known(page.cost) ? money(page.cost) : 'no price yet' }}</small></p><p><strong>{{ degrees(page.oilMaxF) }}</strong><small>°F highest<br>engine oil</small></p><p><strong>{{ degrees(page.transmissionMaxF) }}</strong><small>°F highest<br>transm.</small></p><p><strong>{{ number(page.horsepowerMax) }}</strong><small>hp most<br>{{ number(page.torqueMaxLbFt) }} lb-ft</small></p></div></section>
-      <section class="gx-card gx-facts__table"><table><thead><tr><th></th><th>mi</th><th>mpg</th><th>coolant<br>°F</th><th>boost<br>psi</th><th>exhaust<br>brake</th></tr></thead>
-        <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6">{{ day.name }}</th></tr>
+      <section v-if="page.count" class="gx-card gx-facts__table"><table><thead><tr><th></th><th>mi</th><th>mpg</th><th>coolant<br>°F</th><th>boost<br>psi</th><th>exhaust<br>brake</th></tr></thead>
+        <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6"><div class="gx-trailers__day"><span>{{ day.name }}</span><button type="button" :class="{ 'is-empty': day.trailer === null }" :aria-expanded="picking === day.day" :aria-label="'Trailer of ' + day.name + ': ' + (day.trailer === null ? 'none' : called(day.trailer))" @click="picking = picking === day.day ? null : day.day">{{ called(day.trailer) }}</button></div>
+            <div v-if="picking === day.day" class="gx-trailers__pick"><small v-if="day.drives.length > 1">For all {{ day.drives.length }} drives of this day. Tap a single drive to change only that one.</small><TrailerPick :trailers="page.trailers" :value="day.trailer" :label="'Trailer of ' + day.name" @pick="id => pick(id, ids(day), day.day)" @add="name => add(name, ids(day), day.day)" /></div>
+            <small v-if="at === day.day && note.startsWith('Not saved')" class="gx-trailers__note" role="status">{{ note }}</small></th></tr>
           <template v-for="drive in day.drives" :key="drive.id"><tr class="is-drive" @click="toggle(drive)"><th><button type="button" :aria-expanded="open === drive.id" @click.stop="toggle(drive)">{{ tripName(drive).time || 'no time' }}</button></th><td><strong>{{ number(drive.miles, 1) }}</strong></td><td>{{ number(drive.mpg, 1) }}</td><td>{{ degrees(drive.coolantMaxF) }}</td><td>{{ number(drive.boostMaxPsi) }}</td><td>{{ short(drive.brakingSeconds) }}</td></tr>
             <tr v-if="open === drive.id" class="is-open"><td colspan="6"><dl class="gx-trips__facts"><div v-for="fact in towFacts(drive)" :key="fact.label"><dt>{{ fact.label }}</dt><dd><strong>{{ fact.value }}</strong> {{ fact.unit }}<small v-if="fact.note">{{ fact.note }}</small></dd></div></dl>
               <template v-if="drive.gears"><h4>Time in each gear, while moving</h4><Gears :gears="drive.gears" /></template>
               <small v-if="drive.driveMiles - drive.miles >= .5">All of this is for the {{ number(drive.miles, 1) }} miles with tow/haul on. The whole drive was {{ number(drive.driveMiles, 1) }}.</small>
+              <template v-if="day.drives.length > 1"><h4>Trailer on this drive</h4><TrailerPick :trailers="page.trailers" :value="drive.trailer" label="Trailer on this drive" @pick="id => pick(id, [drive.id], day.day)" @add="name => add(name, [drive.id], day.day)" /></template>
               <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', drive.id)">Report of this drive</button></td></tr></template></tbody></table>
         <small>Tap a drive for more. Exhaust brake: how long it really slowed the truck. The truck doesn't say whether a trailer is on, only tow/haul.</small>
         <small v-if="page.count > page.drives.length">The newest {{ page.drives.length }} of {{ page.count }} drives are listed. The sums above have all of them.</small></section>
@@ -364,14 +380,13 @@ export const FuelView = {
 }
 
 // ---- The pages around them
-const page = ({ name, title, view, check }) => ({
+// props: what the address says. heading: a title and a line that depend on the numbers. bind: what the view gets besides the numbers.
+export const page = ({ name, title, view, check, props = {}, heading = null, bind = () => ({}) }) => ({
   name: title.replaceAll(" ", "") + "Page",
   components: { GxState, PageView: view },
-  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
+  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true }, ...props },
   data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null }, saved: "" }),
   created() {
-    this.title = title
-    this.extra = name === "fuel"
     this.source = new (pageFeed(name, check))({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
     this.live = new TruckFeed({ publish: update => { this.truck = update }, unauthorized: this.unauthorized })  // only while a price is typed in: is the truck parked?
   },
@@ -388,6 +403,8 @@ const page = ({ name, title, view, check }) => ({
   },
   computed: {
     parked() { return this.truck.state === "off" || this.truck.values?.gear === "P" },
+    top() { return this.feed.data?.[name] && heading?.(this.feed.data[name], this.$props) || [title, this.mode === "local" && this.feed.data ? this.line : ""] },
+    extra() { return bind(this) },
     line() {
       const { state, pending, since } = this.feed.data
       return state === "reading" && pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : since ? `since ${onDay(since)}` : ""
@@ -398,29 +415,40 @@ const page = ({ name, title, view, check }) => ({
       if (open) this.saved = ""
       if (open !== this.live.active) open ? this.live.start() : this.live.stop()
     },
-    async price(value, fetcher = (...args) => fetch(...args)) {
+    async post(path, value, fetcher) {
       this.saved = "Saving…"
       try {
-        const response = await fetcher("./api/truck/fuel/price", { method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000),
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ price: value, timezone: zone() }) })
+        const response = await fetcher(path, { method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000),
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) })
         const body = await response.json().catch(() => null)
         this.saved = response.ok && body?.saved === true ? "Saved" : `Not saved. ${body?.error ?? ""}`.trim()
+        return this.saved === "Saved" ? body : null
       } catch {
         this.saved = "Not saved. No connection"
+        return null
       }
-      if (this.saved === "Saved") await this.source.load()
+    },
+    async price(value, fetcher = (...args) => fetch(...args)) {
+      if (await this.post("./api/truck/fuel/price", { price: value, timezone: zone() }, fetcher)) await this.source.load()
+    },
+    // then: what the new trailer is for. The page is asked again also after a refusal: another phone may have changed something.
+    async change(change, then = null, fetcher = (...args) => fetch(...args)) {
+      const made = await this.post("./api/truck/trailers", change, fetcher)
+      if (made && then) await this.post("./api/truck/trailers", { ...then, trailer: made.trailer }, fetcher)
+      if (this.saved === "Saved") this.saved = ""
+      await this.source.load()
     },
   },
   template: `
     <div class="gx-view">
-      <header class="gx-settings__header gx-page-header"><div><h2>{{ title }}</h2><p v-if="mode === 'local' && feed.data">{{ line }}</p></div></header>
+      <header class="gx-settings__header gx-page-header"><div><h2>{{ top[0] }}</h2><p v-if="top[1]">{{ top[1] }}</p></div></header>
       <GxState v-if="mode !== 'local'">This page is available on your device.</GxState>
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="!feed.data.since" title="No drives yet">The first ones show up after a few minutes in Park, or when the comma has power with the truck off.</GxState>
-      <PageView v-else :data="feed.data" v-bind="extra ? { parked, note: saved } : {}" @editing="editing" @price="price" @drive="id => go('/truck/drive/' + id)" />
+      <PageView v-else :data="feed.data" v-bind="extra" @editing="editing" @price="price" @trailer="change" @go="go" @drive="id => go('/truck/drive/' + id)" />
     </div>`,
 })
 export const HealthPage = page({ name: "health", title: "Truck health", view: HealthView, check: validHealth })
-export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing })
-export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel })
+export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing, bind: page => ({ note: page.saved }) })
+export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel, bind: page => ({ parked: page.parked, note: page.saved }) })

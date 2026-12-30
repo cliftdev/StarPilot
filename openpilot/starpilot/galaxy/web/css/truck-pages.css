@@ -100,6 +100,40 @@
 .gx-facts__drives > button > strong { color: var(--on-surface); font-size: 22px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gx-facts__drives em { margin-left: 4px; color: var(--on-surface-variant); font-size: 14px; font-style: normal; font-weight: 400; }
 .gx-facts__drives .is-more { justify-self: start; margin-top: var(--sp-3); }
+/* Trailers */
+.gx-trailers .gx-tabs { flex-wrap: wrap; }
+.gx-trailers .gx-tabs .gx-btn, .gx-trailers__cards header .gx-btn, .gx-trailers__buttons .gx-btn, .gx-trailers__name .gx-btn { min-height: 48px; padding-inline: 14px; }
+.gx-trailers .gx-btn, .gx-trailers strong, .gx-trailers h3 { overflow-wrap: anywhere; }
+.gx-trailers__name { display: flex; flex-wrap: wrap; gap: 8px; }
+.gx-trailers__name .gx-field { flex: 1 1 180px; min-width: 0; min-height: 48px; }
+.gx-trailers__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.gx-facts.gx-trips > .gx-trailers__cards { gap: 0; }
+.gx-trailers__cards > header { align-items: center; padding-bottom: 8px; }
+.gx-trailers__cards > button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 12px; align-items: center; gap: 14px; min-height: 60px; padding: 6px 0; border: 0; border-top: 1px solid var(--glass-border); background: none;
+  color: var(--on-surface-variant); font: inherit; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; }
+.gx-trailers__cards > button strong { display: block; color: var(--on-surface); font-size: 18px; line-height: 1.25; }
+.gx-trailers__cards > button b { color: var(--on-surface); font-size: 22px; }
+.gx-trailers__cards > button em { grid-column: 4; font-style: normal; font-size: 24px; }
+.gx-trailers__day { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gx-trailers__day span { flex: none; }
+.gx-trailers__day button { min-height: 44px; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 14px; border: 1px solid var(--glass-border); border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container);
+  font: inherit; font-size: 14px; cursor: pointer; }
+.gx-trailers__day button.is-empty { background: none; color: var(--on-surface-variant); border-style: dashed; }
+.gx-trailers__pick { display: grid; gap: 8px; padding: 8px 0 12px; white-space: normal; font-weight: 400; }
+.gx-trailers__pick small { margin: 0; }
+.gx-facts__table .gx-trailers__note { display: block; margin: 0; padding-bottom: 8px; white-space: normal; font-weight: 400; }
+.gx-trailers__range { padding-inline: 12px; }
+.gx-trailers__range > div { position: relative; height: 14px; border-radius: 7px; background: var(--band); margin-top: 6px; }
+.gx-trailers__range i { position: absolute; top: 0; bottom: 0; border-radius: 7px; background: color-mix(in srgb, var(--trip-2) 55%, transparent); }
+.gx-trailers__range b { position: absolute; top: -4px; width: 6px; height: 22px; margin-left: -3px; border-radius: 3px; background: var(--trip-2); }
+.gx-trailers__range p { position: relative; height: 16px; margin-top: 8px; font-size: 12px; color: var(--on-surface-variant); }
+.gx-trailers__range span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.gx-trailers .is-quiet, .gx-trailers .is-quiet strong { color: var(--on-surface-variant); font-weight: 400; }
+.gx-trailers__both td strong { font-size: 20px; }
+.gx-trailers__both td small, .gx-trailers__both tbody th small { display: block; margin: 0; white-space: nowrap; }
+.gx-trailers__both th { white-space: normal; padding-right: 6px; line-height: 1.25; }
+.gx-trailers__both thead th { font-size: 14px; color: var(--on-surface); font-weight: 600; overflow-wrap: anywhere; }
+.gx-trailers__both td, .gx-trailers__both thead th { min-width: 66px; padding-left: 6px; }
 @media (max-width: 385px) {
   .gx-facts__pair strong { font-size: 34px; }
   .gx-facts__stats strong { font-size: 21px; }

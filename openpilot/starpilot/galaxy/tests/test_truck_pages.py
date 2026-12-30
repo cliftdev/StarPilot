@@ -739,13 +739,14 @@ class PagesTest(unittest.TestCase):
     script = """
 import { readFileSync } from 'node:fs'
 import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
-const check = { health: validHealth, towing: validTowing, fuel: validFuel }
+import { validTrailers } from './web/js/trailers.js'
+const check = { health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers }
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
                             text=True, timeout=30, check=False)
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
-    self.assertEqual(len(answers), 15)
+    self.assertEqual(len(answers), 20)
 
 
 class MergeTest(unittest.TestCase):

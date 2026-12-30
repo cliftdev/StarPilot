@@ -63,6 +63,7 @@ from openpilot.starpilot.models.runtime import ModelStatusSource
 from openpilot.starpilot.audio.downloads import SoundDownloads, SoundDownloadError
 
 
+TRUCK_ANSWERS_S = 2.5
 WEB = Path(__file__).resolve().parent / 'web'
 INSTANCE = secrets.token_hex(8)
 
@@ -519,6 +520,13 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         truck_source = TruckLive(truck_fingerprint())
         server.truck_source = truck_source
     return truck_source.snapshot() if after is None else truck_source.snapshot(after)
+
+  def truck_now():
+    """The truck's values for a single question. When nobody looked for a while the first ones take a second."""
+    until = time.monotonic() + TRUCK_ANSWERS_S
+    while (truck := truck_status())['state'] == 'waiting' and time.monotonic() < until:
+      time.sleep(.1)
+    return truck
 
   def trips_owner():
     nonlocal trips_source
@@ -1677,7 +1685,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
-      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel'):
+      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers'):
         if not self.require_session():
           return
         try:
@@ -1919,7 +1927,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
-                      '/api/truck/marks', '/api/truck/marks/word', '/api/truck/fuel/price'):
+                      '/api/truck/marks', '/api/truck/marks/word', '/api/truck/fuel/price',
+                      '/api/truck/trailers'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -2024,6 +2033,24 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           if not (trips_owner().permitted() or (truck_status()['values'] or {}).get('gear') == 'P'):
             raise PermissionError('The price can be changed while the truck is parked')
           result = truck_pages_owner().price(payload)
+        except PermissionError as error:
+          self.json(409, {'error': str(error)})
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except (OSError, RuntimeError, AttributeError):
+          self.json(503, {'error': 'It could not be saved'})
+        else:
+          self.json(200, result)
+        return
+      if path == '/api/truck/trailers':
+        if not self.require_session():
+          return
+        try:
+          values = truck_now()['values'] or {}
+          # Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows.
+          if values.get('gear') != 'P' and (values.get('gear') is not None or not trips_owner().permitted()):
+            raise PermissionError('Trailers can be changed while the truck is parked')
+          result = truck_pages_owner().trailer(payload, values.get('odometerMiles'))
         except PermissionError as error:
           self.json(409, {'error': str(error)})
         except ValueError as error:

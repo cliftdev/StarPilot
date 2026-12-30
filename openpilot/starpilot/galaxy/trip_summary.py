@@ -19,8 +19,8 @@ from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
 from openpilot.starpilot.galaxy.log_follow import can_frames
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
-                                                   OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS, VALUE_MAX_AGE_S,
-                                                   Pedals, _word, decode)
+                                                   MAX_ODOMETER_MILES, OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS,
+                                                   VALUE_MAX_AGE_S, Pedals, _word, decode)
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
@@ -29,7 +29,6 @@ FUEL_FLOW = 0x2a0
 # Bytes 3-6 of the tank gauge's message are the odometer in tenths of a kilometer. counterStart and counterEnd are kept in tenths of a mile
 # above 140,000 miles: what 0x3ac shows, which older versions read. That one starts over every 10,000 miles, next at 150,000, this one doesn't.
 COUNTER_ZERO = 1_400_004
-MAX_ODOMETER_MILES = 1_000_000
 COUNTER_STEP = 10  # a mile, from one message to the next. It comes once a second
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.

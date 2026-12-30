@@ -47,11 +47,13 @@ SOURCES |= {(TRUCK_BUS, OUTSIDE): 4, (CAMERA_BUS, CRUISE): 8, (CAMERA_BUS, CRUIS
 
 LITERS_PER_GALLON = 3.785411784
 KM_PER_MILE = 1.609344
+MAX_ODOMETER_MILES = 1_000_000
 KPA_PER_PSI = 6.894757
 NM_PER_LBFT = 1.3558179
 DOORS = ('driver', 'passenger', 'rearLeft', 'rearRight')
 VALUE_KEYS = ('speedMph', 'gear', 'engineRpm', 'torqueLbFt', 'horsepower', 'boostPsi', 'coolantF', 'intakeF', 'outsideF', 'batteryVolts',
-              'fuelGallons', 'rangeMiles', 'economyMpg', 'tiresPsi', 'towHaul', 'exhaustBrake', 'cruise', 'cruiseSetMph', 'doorsOpen', 'locked')
+              'fuelGallons', 'rangeMiles', 'economyMpg', 'tiresPsi', 'towHaul', 'exhaustBrake', 'cruise', 'cruiseSetMph', 'doorsOpen', 'locked',
+              'odometerMiles')
 
 
 def _word(data, index):
@@ -106,6 +108,7 @@ def decode(frames):
 
   if fuel := frames.get((TRUCK_BUS, FUEL)):
     result['fuelGallons'] = round(fuel[1] * .5 / LITERS_PER_GALLON, 1) if fuel[1] < 0xfe else None
+    result['odometerMiles'] = _within(int.from_bytes(fuel[3:7], 'big') / 10 / KM_PER_MILE, .1, MAX_ODOMETER_MILES, 1)
   if distance := frames.get((TRUCK_BUS, RANGE)):
     kilometers = (distance[0] & 0x0f) << 8 | distance[1]
     result['rangeMiles'] = round(kilometers / KM_PER_MILE) if kilometers < 0xffe else None

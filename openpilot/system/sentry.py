@@ -61,6 +61,7 @@ def init(project: SentryProject = SentryProject.SELFDRIVE) -> bool:
                transport=BoundedHttpTransport, transport_queue_size=TRANSPORT_QUEUE_SIZE,
                shutdown_timeout=EXIT_FLUSH_TIMEOUT, enable_backpressure_handling=False, auto_session_tracking=False,
                max_value_length=8192, traces_sample_rate=0.0,
+               include_local_variables=False,  # they can hold what somebody typed in, such as the name of a trailer
                release=os.getenv("GIT_COMMIT", "unknown"), environment="Release")
       _initialized_pid = os.getpid()
     if sdk is None:

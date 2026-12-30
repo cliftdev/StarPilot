@@ -12,10 +12,10 @@ const health = (changes = {}) => ({ weeks: ["2026-12-07", week], tireWeeks: ["20
   fluid: { percent: 71, filled: "2026-11-30", used: 18, usedMiles: 440, weeks: [81, null] }, filter: { step: 0, every: 329, ago: 110, cleanings: [{ first: week, last: "2026-12-15", seconds: 2620, miles: 32 }] },
   peaks: { horsepowerMax: { value: 369, day: week }, torqueMaxLbFt: null, boostMaxPsi: { value: 33, day: week }, rpmMax: null },
   all: { drives: 87, miles: 833, seconds: 94110, odometer: 149338, idlePercent: 24, cruisePercent: 19, gears: [10, 0, 30, 0, 0, 60] }, ...changes })
-const towed = (changes = {}) => ({ id: "a", day: "2026-12-17", time: "16:44", miles: 13.5, driveMiles: 13.5, gears: [1, 2, 3, 4, 5, 6], mpg: 11.8, cost: 4.01, averageMph: 33, seconds: 1481, gallons: 1.145, idleSeconds: 360,
+const towed = (changes = {}) => ({ id: "a", trailer: null, day: "2026-12-17", time: "16:44", miles: 13.5, driveMiles: 13.5, gears: [1, 2, 3, 4, 5, 6], mpg: 11.8, cost: 4.01, averageMph: 33, seconds: 1481, gallons: 1.145, idleSeconds: 360,
   brakingSeconds: 89, hardSeconds: 42, coolantF: 194.6, outsideF: 38.2, coolantMaxF: 203, oilMaxF: 208, transmissionMaxF: 180, boostMaxPsi: 31, torqueMaxLbFt: 817, horsepowerMax: 368, speedMaxMph: 81, ...changes })
 const towing = (changes = {}) => ({ count: 2, miles: 46.1, mpg: 12, without: 15.2, seconds: 7700, gallons: 3.8, cost: 13.45, brakingSeconds: 347, coolantMaxF: 207, oilMaxF: 208, transmissionMaxF: 187, boostMaxPsi: 31,
-  horsepowerMax: 368, torqueMaxLbFt: 845, drives: [towed(), towed({ id: "b", time: "09:10" }), towed({ id: "c", day: "2026-12-09" })], ...changes })
+  horsepowerMax: 368, torqueMaxLbFt: 845, now: null, trailers: [], drives: [towed(), towed({ id: "b", time: "09:10" }), towed({ id: "c", day: "2026-12-09" })], ...changes })
 const drive = (id, changes = {}) => ({ id, day: "2026-12-17", time: "20:22", miles: 19, mpg: 13.6, gallons: 1.39, cost: 4.87, tow: true, ...changes })
 const period = (start, end, changes = {}) => ({ start, end, miles: 95.1, gallons: 6.42, mpg: 14.8, cost: 22.48, towMiles: 17.9, ...changes })
 const share = (miles, mpg) => ({ miles, mpg })
@@ -29,7 +29,7 @@ const answer = (name, body, changes = {}) => ({ schemaVersion: 1, state: "ready"
 const PAGES = [["health", validHealth, health], ["towing", validTowing, towing], ["fuel", validFuel, fuel]]
 
 // Only a complete, plausible answer reaches a page. Whatever may be unknown is null, never missing.
-const NEVER_NULL = { health: ["weeks", "tireWeeks", "coolant", "oilTemperature", "transmission", "tires", "battery", "peaks", "all"], towing: ["count", "miles", "drives"],
+const NEVER_NULL = { health: ["weeks", "tireWeeks", "coolant", "oilTemperature", "transmission", "tires", "battery", "peaks", "all"], towing: ["count", "miles", "drives", "trailers"],
   fuel: ["miles", "off", "on", "weeks", "months", "tanks", "speeds", "outside", "lengths", "drives", "count"] }
 for (const [name, valid, body] of PAGES) {
   assert.ok(valid(answer(name, body())), name)
@@ -109,7 +109,7 @@ const mount = (component, props) => {
   assert.equal(view.open, null)
   const facts = Object.fromEntries(towFacts(towed()).map(item => [item.label, `${item.value} ${item.unit}|${item.note}`]))
   assert.deepEqual([facts.Time, facts.Speed, facts["Most power"], facts.Fuel, facts.Coolant], ["25 min |6 min of it standing", "33 mph|highest 81", "368 hp|817 lb-ft", "1.15 gal|$4.01, 30 ¢ a mile", "195 °F|highest 203"])
-  const unknown = towFacts(towed(Object.fromEntries(Object.keys(towed()).filter(key => !["id", "day", "time", "miles", "driveMiles"].includes(key)).map(key => [key, null]))))
+  const unknown = towFacts(towed(Object.fromEntries(Object.keys(towed()).filter(key => !["id", "trailer", "day", "time", "miles", "driveMiles"].includes(key)).map(key => [key, null]))))
   assert.ok(unknown.every(item => item.value === "—" && item.note === ""), JSON.stringify(unknown))
 }
 
