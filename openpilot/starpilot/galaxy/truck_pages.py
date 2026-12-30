@@ -38,6 +38,8 @@ HOTTER_F = 3.0
 PRESSURE = .05
 CHARGING_VOLTS, START_VOLTS, STARTS = .5, .6, 5
 DEF_FILLED = 10
+# The truck counts the oil's life down over so many miles. If it ever runs faster than that, the miles left come from the percentage.
+OIL_MILES, OIL_ROUNDED = 15_000, 1.5
 CLEANING_GAP = 2  # drives without it in between still belong to the same cleaning
 # Towing: less than a mile is somebody touching the button. That counts as off, on every page.
 MIN_TOW_MILES = 1.0
@@ -104,15 +106,15 @@ def _facts(value: dict) -> dict:
 
 
 NOTHING = _facts({})
-KEPT = ('miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd', 'boostMaxPsi',
-        'horsepowerMax', 'torqueMaxLbFt')
+KEPT = ('miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd', 'odometer',
+        'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')
 
 
 def drives(records: Iterable[dict], zone: ZoneInfo) -> list[dict]:
   """Every drive in the order they happened, with its facts and its day by the phone's calendar."""
   result = []
-  # The trip log goes by the truck's distance counter. A drive that doesn't know it would come first there, so here the time decides, and one that
-  # knows neither can't be put anywhere.
+  # The trip log goes by the odometer, so a drive with a clock that was behind stands between others there. Here the days have to follow each other.
+  # A drive that knows neither its time nor the odometer can't be put anywhere.
   dated = sorted((trip for trip in _dated(records) if trip['startTime'] is not None or trip['counterStart'] is not None), key=lambda trip: trip['when'])
   for trip in dated[-MAX_DRIVES:]:
     facts = parse_facts(trip['truck']) or NOTHING
@@ -242,8 +244,9 @@ def _oil(trips) -> dict | None:
     change = _change(values)
     pressure[key] = None if change is None else round(change / median(values[:-LAST]), 3)
   measured = [change for change in pressure.values() if change is not None]
+  left = OIL_MILES - miles if abs(100 - 100 * miles / OIL_MILES - life) <= OIL_ROUNDED else miles * life / (100 - life) if life <= 95 and miles >= 500 else None
   return {'life': life, 'miles': round(miles), 'hours': newest['facts']['oilHours'], 'changed': changed and changed.isoformat(),
-          'left': round(miles * life / (100 - life), -2) if life <= 95 and miles >= 500 else None,
+          'left': None if left is None else max(0, round(left, -2)),
           'pressure': None if not measured else 'lower' if min(measured) <= -PRESSURE else 'higher' if max(measured) >= PRESSURE else 'same',
           'pressureChange': max((abs(change) for change in measured), default=None)}
 
@@ -327,14 +330,13 @@ def health(trips: list[dict], today: date) -> dict:
   seconds, geared = _sum(trips, 'seconds'), [trip['facts']['whole']['gears'] for trip in trips if trip['facts']['whole'] and trip['facts']['whole']['gears']]
   timed = [trip for trip in trips if trip['idleSeconds'] is not None and trip['seconds']]
   cruised = [trip for trip in trips if trip['cruiseSeconds'] is not None and trip['seconds']]
-  counters = [trip['counterEnd'] for trip in trips if trip['counterEnd'] is not None]
   return {'weeks': [monday.isoformat() for monday in weeks], 'tireWeeks': [monday.isoformat() for monday in tire_weeks], 'tires': tires(trips, tire_weeks[0]),
           'coolant': _temperature(trips, weeks, 'coolantF', 'coolantMaxF') | {'hotter': HOTTER_F},
           'oilTemperature': _temperature(trips, weeks, 'oilF', 'oilMaxF'),
           'transmission': _temperature(trips, weeks, 'transmissionF', 'transmissionMaxF'), 'oil': _oil(trips), 'battery': _battery(trips, weeks),
           'fluid': _fluid(trips, weeks), 'filter': _filter(trips), 'peaks': peaks,
           'all': {'drives': sum(trip['miles'] >= MIN_DRIVE_MILES for trip in trips), 'miles': round(_sum(trips, 'miles')), 'seconds': round(seconds),
-                  'counter': max(counters) / 10 if counters else None,
+                  'odometer': next((trip['odometer'] for trip in reversed(trips) if trip['odometer'] is not None), None),
                   'idlePercent': round(100 * _sum(timed, 'idleSeconds') / _sum(timed, 'seconds')) if timed else None,
                   'cruisePercent': round(100 * _sum(cruised, 'cruiseSeconds') / _sum(cruised, 'seconds')) if cruised else None,
                   'gears': [round(sum(gear)) for gear in zip(*geared, strict=True)] if geared else None}}

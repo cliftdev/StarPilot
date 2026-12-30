@@ -19,11 +19,11 @@ from openpilot.starpilot.galaxy import trip_log
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.log_follow import BLOCK_BYTES
 from openpilot.starpilot.galaxy.server import make_server
-from openpilot.starpilot.galaxy.trip_log import PERIODS, READ_WHILE_DRIVING, TripLog, TripStore, parse_record, view
+from openpilot.starpilot.galaxy.trip_log import PERIODS, READ_WHILE_DRIVING, TripLog, TripStore, _dated, parse_record, view
 from openpilot.starpilot.galaxy.trip_reader import read_drive
-from openpilot.starpilot.galaxy.trip_summary import (DASH_FITS, DASH_TOLERANCE, DISTANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER, SENT_BUS,
-                                                     SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary)
-from openpilot.starpilot.galaxy.truck_live import BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, OUTSIDE, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS
+from openpilot.starpilot.galaxy.trip_summary import (COUNTER_ZERO, DASH_FITS, DASH_TOLERANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER,
+                                                     SENT_BUS, SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, counter_of)
+from openpilot.starpilot.galaxy.truck_live import BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, OUTSIDE, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS
 
 ROUTE = '0000002a--0123456789'
 WALL = 1_796_000_000  # 2026-11-29 in Boise
@@ -32,6 +32,11 @@ MPH = 1.609344 / .0078125
 
 def word(value):
   return round(value) >> 8, round(value) & 0xff
+
+
+def odometer(counter):
+  """The tank gauge's message without a tank, with the odometer at so many tenths of a mile above 140,000 miles."""
+  return 0, 0xff, 0, *round((counter + COUNTER_ZERO) * 1.609344).to_bytes(4, 'big'), 0
 
 
 def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69, exhaust_brake=False, tow=False, coolant_c=90, outside_f=50,
@@ -47,7 +52,7 @@ def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69,
     (TRUCK_BUS, TEMPERATURES): (60, coolant_c + 40, 0, 0, 0, 0, 0, 0),
     (TRUCK_BUS, OUTSIDE): (outside_f + 40, round((outside_f - 32) / 1.8) + 40, 0, 0),
     (TRUCK_BUS, TIRES): (0, 0, 0, *tires, 255),
-    (TRUCK_BUS, DISTANCE): (0, 0, counter >> 16, counter >> 8 & 0xff, counter & 0xff, 0, 0, 0),
+    (TRUCK_BUS, FUEL): odometer(counter),
     (CAMERA_BUS, CRUISE): (0x91, 0xb2, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf7),
     (SENT_BUS, CRUISE): (0x8e, 0x95, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf5) if openpilot_speed else
                         (0x91, 0xb2, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf7),
@@ -139,12 +144,28 @@ class SummaryTest(unittest.TestCase):
     for address, keys in ((FUEL_FLOW, ('gallons', 'idleGallons')), (ENGINE, ('idleSeconds', 'horsepowerMax', 'torqueMaxLbFt')),
                           (BOOST, ('boostMaxPsi', 'exhaustBrakeMiles')), (TRANSMISSION, ('towMiles', 'towSeconds')),
                           (TEMPERATURES, ('coolantMaxF', 'coolantStartF')), (OUTSIDE, ('outsideMinF', 'outsideMaxF')),
-                          (TIRES, ('tiresPsi',)), (DISTANCE, ('counterStart', 'counterEnd')), (CRUISE, ('cruiseSeconds', 'takeovers'))):
+                          (TIRES, ('tiresPsi',)), (FUEL, ('counterStart', 'counterEnd')), (CRUISE, ('cruiseSeconds', 'takeovers'))):
       summary = summarize([(90, {'without': (address,)})])
       self.assertEqual({key: summary[key] for key in keys}, dict.fromkeys(keys), hex(address))
       self.assertAlmostEqual(summary['miles'], 1.5, delta=.01)
     self.assertIsNone(summarize([(5, {})], clock=False)['startTime'])
     self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'statistics', 'report', 'truck')) | {'marks': [], 'parked': False})
+
+  def test_the_odometer(self):
+    # Two real messages, July and December 2026. On December 18 the owner said the dash shows about 148,000 miles.
+    for data, miles in (('00bf200023b07807', 145334.7), ('00c4200024ac0f07', 149336.8)):
+      self.assertAlmostEqual((counter_of(bytes.fromhex(data)) + COUNTER_ZERO) / 10, miles, delta=.1)
+    for wrong in ('ff' * 8, '00' * 8, '00c420ffffffff07', '00c42000ffffff07'):
+      self.assertIsNone(counter_of(bytes.fromhex(wrong)), wrong)
+    unknown = (0, 0xff, 0, 0xff, 0xff, 0xff, 0xff, 0xff)
+    late = summarize([(30, {'extra': ((FUEL, unknown),)}), (30, {'counter': 93000}), (30, {'counter': 93005}), (30, {'extra': ((FUEL, unknown),)})])
+    self.assertEqual((late['counterStart'], late['counterEnd']), (93000, 93005))
+    for data in (unknown, (0, 40, 0, 0, 0x24)):  # one with the gauge and half an odometer
+      summary = summarize([(60, {'extra': ((FUEL, data),)})])
+      self.assertEqual((summary['counterStart'], summary['counterEnd'], round(summary['miles'])), (None, None, 1))
+    # 150,000 miles go by in the middle of a drive
+    self.assertEqual({key: value for key, value in summarize([(30, {'counter': 99990}), (30, {'counter': 100010})]).items() if key.startswith('counter')},
+                     {'counterStart': 99990, 'counterEnd': 100010})
 
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
@@ -399,6 +420,81 @@ class ViewTest(unittest.TestCase):
     trips = [trip(name(1), startTime=None), trip(name(2), startTime=start), trip(name(3), startTime=None)]
     result = view(trips, self.zone, self.today)
     self.assertEqual([(item['id'], item['time'], item['day']) for item in result['drives']], [(name(2), '08:00', '2026-12-01'), (name(1), None, '2026-12-01')])
+
+  def january(self, version):
+    """Six drives of 20 miles past 150,000 miles, 3 miles between them, as this version or one before 5 writes them: that one's counter starts over."""
+    lines = [trip(name(number), version=version, startTime=self.at(2027, 1, 20 + number), miles=20.0, counterStart=99700 + 230 * number,
+                  counterEnd=99900 + 230 * number) for number in range(6)]
+    return [line | {key: line[key] % 100_000 for key in ('counterStart', 'counterEnd')} for line in lines] if version < 5 else lines
+
+  def test_the_old_counter_starts_over_at_150_000_miles(self):
+    today = date(2027, 1, 28)
+    before = trip(name(0), version=4, startTime=self.at(2027, 1, 19), miles=20.0, counterStart=99400, counterEnd=99600)
+    results = []
+    for mixed in ([4] * 6, [5] * 6, [5, 5, 4, 4, 5, 5], [4, 4, 5, 5, 4, 4]):
+      drives = [self.january(version)[number] for number, version in enumerate(mixed)]
+      parsed = [parse_record(json.dumps(line).encode()) for line in [before | {'routeId': name(99)}, *drives]]
+      self.assertEqual([record['counterStart'] for record in parsed], [99400, *range(99700, 100900, 230)], mixed)
+      result = view(parsed, self.zone, today)
+      results.append(result)
+      self.assertEqual([item['id'] for item in result['drives']], [name(number) for number in (5, 4, 3, 2, 1, 0, 99)])
+      self.assertEqual([month['unrecordedMiles'] for month in result['months'] if month['miles']], [10 + 5 * 3])
+      # One without a clock: between two of them it takes the next one's day, after the last one it waits.
+      for counter, day in ((100_410, '2027-01-24'), (101_100, None)):
+        short = trip(name(50), version=mixed[-1], startTime=None, miles=1.0, counterStart=counter % 100_000 if mixed[-1] < 5 else counter,
+                     counterEnd=(counter + 10) % 100_000 if mixed[-1] < 5 else counter + 10)
+        found = [item['day'] for item in view([*parsed, parse_record(json.dumps(short).encode())], self.zone, today)['drives'] if item['id'] == name(50)]
+        self.assertEqual(found, [day] if day else [], (mixed, counter))
+    self.assertTrue(all(result == results[0] for result in results))
+
+  def test_the_old_counter_starts_over_in_the_middle_of_a_drive(self):
+    old = {'version': 4, 'miles': 20.0, 'counterStart': 99900, 'counterEnd': 100}
+    record = parse_record(json.dumps(trip(name(1)) | old).encode())
+    self.assertEqual((record['counterStart'], record['counterEnd']), (99900, 100100))
+    # This version's numbers are meant as they are, and so is one nobody knows.
+    for line, expected in ((old | {'version': 5}, (99900, 100)), (old | {'counterStart': None, 'counterEnd': None}, (None, None)),
+                           (old | {'counterStart': 93380, 'counterEnd': 93580}, (93380, 93580))):
+      record = parse_record(json.dumps(trip(name(1)) | line).encode())
+      self.assertEqual((record['counterStart'], record['counterEnd']), expected)
+
+  def test_another_instrument_cluster(self):
+    """Its odometer can stand anywhere. The drives stay in their order and nobody drove the difference."""
+    for zero in (-1_400_000, 500_000, 200_000):
+      drives = [trip(name(number), startTime=self.at(2026, 12, number), counterStart=90000 + 100 * number, counterEnd=90100 + 100 * number)
+                for number in (1, 2, 3)]
+      drives += [trip(name(number), startTime=self.at(2026, 12, number), counterStart=zero + 100 * number, counterEnd=zero + 100 * number + 100)
+                 for number in (4, 5, 6)]
+      drives += [trip(name(50), startTime=None, counterStart=zero + 350, counterEnd=zero + 380, miles=3.0),
+                 trip(name(51), startTime=None, counterStart=90210, counterEnd=90230, miles=2.0), trip(name(52), startTime=None, counterStart=zero + 510,
+                                                                                                          counterEnd=zero + 540, miles=3.0)]
+      result = view(reversed(drives), self.zone, date(2026, 12, 7))
+      self.assertEqual([(int(item['id'][:8], 16), item['day'][-2:]) for item in result['drives']],
+                       [(6, '06'), (52, '06'), (5, '05'), (4, '04'), (50, '04'), (3, '03'), (51, '03'), (2, '02'), (1, '01')], zero)
+      self.assertLess(sum(month['unrecordedMiles'] for month in result['months']), 20)
+      trips = _dated(drives)
+      self.assertEqual((trips[2]['odometer'], trips[-1]['odometer']), (149_023, (zero + 700 + COUNTER_ZERO) // 10))
+      starts = [trip['counterStart'] for trip in trips]
+      self.assertEqual((starts, trips[-1]['counterEnd'] - starts[0]), (sorted(starts), 300 + 350), zero)
+
+  def test_a_long_trip_without_the_comma_is_still_seen(self):
+    drives = [trip(name(1), startTime=self.at(2026, 12, 1), counterStart=90000, counterEnd=90100),
+              trip(name(2), startTime=self.at(2026, 12, 5), counterStart=115100, counterEnd=115200)]
+    self.assertEqual(view(drives, self.zone, self.today)['months'][-1]['unrecordedMiles'], 2500)
+
+  def test_a_clock_that_was_behind_does_not_change_the_order(self):
+    drives = [trip(name(number), startTime=self.at(2026, 12, number), counterStart=100 * number, counterEnd=100 * number + 100) for number in range(1, 6)]
+    drives[3]['startTime'] = self.at(2026, 11, 20)
+    self.assertEqual([trip['routeId'] for trip in _dated(drives)], [name(number) for number in range(1, 6)])
+    self.assertEqual(sum(month['unrecordedMiles'] for month in view(drives, self.zone, self.today)['months']), 0)
+
+  def test_a_drive_that_does_not_know_the_odometer_goes_by_its_time(self):
+    drives = [trip(name(number), startTime=self.at(2026, 12, number), counterStart=100 * number, counterEnd=100 * number + 100) for number in range(1, 5)]
+    drives[2] |= {'counterStart': None, 'counterEnd': None}
+    for order in (drives, drives[::-1]):
+      trips = _dated(order)
+      self.assertEqual(([trip['routeId'] for trip in trips], trips[2]['odometer']), ([name(number) for number in range(1, 5)], None))
+    alone = [drive | {'counterStart': None, 'counterEnd': None} for drive in drives[::-1]]
+    self.assertEqual([trip['routeId'] for trip in _dated(alone)], [name(number) for number in range(1, 5)])
 
   def test_day_and_time_of_a_drive_are_in_the_same_time_zone(self):
     evening = trip(name(1), startTime=self.at(2026, 12, 1, 20, 22))

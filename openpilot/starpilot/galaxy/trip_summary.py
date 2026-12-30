@@ -25,12 +25,15 @@ from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, C
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
 TRIP_VERSION = 5
-FUEL_FLOW, DISTANCE = 0x2a0, 0x3ac
+FUEL_FLOW = 0x2a0
+# Bytes 3-6 of the tank gauge's message are the odometer in tenths of a kilometer. counterStart and counterEnd are kept in tenths of a mile
+# above 140,000 miles: what 0x3ac shows, which older versions read. That one starts over every 10,000 miles, next at 150,000, this one doesn't.
+COUNTER_ZERO = 1_400_004
+MAX_ODOMETER_MILES = 1_000_000
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
 SIGNALS = {
-  (TRUCK_BUS, SPEED): ('speed, bytes 4-5', "the truck's distance counter: within 0.15 miles on each of 79 whole drives"),
-  (TRUCK_BUS, DISTANCE): ('distance, bytes 2-4, tenths of a mile, never resets, also counts miles nobody recorded', 'the speed above'),
+  (TRUCK_BUS, SPEED): ('speed, bytes 4-5', "the truck's odometer: within 0.15 miles on each of 79 whole drives"),
   (TRUCK_BUS, FUEL_FLOW): ('fuel, bytes 4-5, liters per hour in 1/128, ten times a second, zero while the truck pushes the engine. Our own decoding',
                            "the dash's average economy (DASH_FITS) and the tank gauge (GAUGE_FELL_FASTER). Bytes 2 and 3 are the oil's, see truck_facts"),
   (TRUCK_BUS, ENGINE): ('engine speed and torque', 'see truck_live. The peaks end at 372 hp and 849 lb-ft, the engine is rated 370 and 850'),
@@ -46,7 +49,8 @@ SIGNALS = {
   (TRUCK_BUS, LANE_BUTTON): ('the lane keeping button, byte 7 bit 1', 'the steering goes off with it'),
   (TRUCK_BUS, BATTERY): ('battery, byte 6, tenths of a volt', 'see truck_live'),
   (TRUCK_BUS, GEAR): ('the gear it is really in, byte 2, upper half', 'see truck_live'),
-  (TRUCK_BUS, FUEL): ('tank gauge, byte 1, half liters', 'see truck_live'),
+  (TRUCK_BUS, FUEL): ('tank gauge, byte 1, half liters, and the odometer, bytes 3-6, tenths of a kilometer',
+                      "see truck_live. The odometer: 0x3ac in 899 moments of 80 drives, always 140,000.4 miles above it, and the owner's about 148,000"),
   (TRUCK_BUS, GEARBOX): ('transmission temperature, byte 1, degrees Celsius plus 50', 'see truck_facts'),
   (TRUCK_BUS, FLUIDS): ('exhaust cleaning, steps of its filter and DEF in percent, bytes 0, 1 and 5', 'see truck_facts'),
   (TRUCK_BUS, SERVICE): ('kilometers, percent of oil life and engine hours since the oil change, bytes 0-4', 'see truck_facts'),
@@ -60,7 +64,7 @@ DASH_TOLERANCE = .02
 GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
-  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES
+  (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7}
 ADDRESSES = np.isin(np.arange(0x800), [address for _, address in WANTED])
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -88,6 +92,12 @@ SUMMARY_KEYS = (*SUMS, *HIGHEST, *LOWEST, 'coolantStartF', 'tiresPsi', 'counterS
 
 class OtherVehicle(Exception):
   pass
+
+
+def counter_of(fuel: bytes) -> int | None:
+  """The odometer out of the tank gauge's message, on the scale of counterStart. None for what no odometer shows."""
+  miles = int.from_bytes(fuel[3:7], 'big') / 10 / KM_PER_MILE
+  return round(miles * 10) - COUNTER_ZERO if 0 < miles < MAX_ODOMETER_MILES else None
 
 
 class _Switch:
@@ -354,8 +364,8 @@ class TripSummary:
     if (tires := self._frame(stamp, (TRUCK_BUS, TIRES), VALUE_MAX_AGE_S)) is not None and all(5 <= pressure <= 120 for pressure in tires[3:7]):
       # The lowest per tire: a sensor that has not reported yet still shows the warm value from before. The truck's own order is kept.
       self.tires = [min(pair) for pair in zip(tires[3:7], self.tires or tires[3:7], strict=True)]
-    if (counter := self._frame(stamp, (TRUCK_BUS, DISTANCE), VALUE_MAX_AGE_S)) is not None:
-      self.counter_end = counter[2] << 16 | counter[3] << 8 | counter[4]
+    if (fuel := self._frame(stamp, (TRUCK_BUS, FUEL), VALUE_MAX_AGE_S)) is not None and (counter := counter_of(fuel)) is not None:
+      self.counter_end = counter
       self.counter_start = self.counter_end if self.counter_start is None else self.counter_start
     self._facts(stamp, step, speed, gallons, values, power)
 

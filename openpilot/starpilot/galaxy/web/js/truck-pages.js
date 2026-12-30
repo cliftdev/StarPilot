@@ -31,7 +31,7 @@ const HEALTH = {
   fluid: maybe({ percent: "number", filled: "day?", left: "number?", weeks: ["number?"] }),
   filter: maybe({ step: "number", every: "number?", ago: "number?", cleanings: [{ first: "day", last: "day", seconds: "number", miles: "number" }] }),
   peaks: { horsepowerMax: peak, torqueMaxLbFt: peak, boostMaxPsi: peak, rpmMax: peak },
-  all: { drives: "number", miles: "number", seconds: "number", counter: "number?", idlePercent: "number?", cruisePercent: "number?", gears: maybe(["number"]) },
+  all: { drives: "number", miles: "number", seconds: "number", odometer: "number?", idlePercent: "number?", cruisePercent: "number?", gears: maybe(["number"]) },
 }
 const TOWED = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallons", "idleSeconds", "brakingSeconds", "hardSeconds", "coolantF", "outsideF", "coolantMaxF", "oilMaxF",
   "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax", "speedMaxMph"].map(key => [key, "number?"]))
@@ -179,7 +179,7 @@ export const HealthView = {
 
       <section v-if="page.oil" class="gx-card"><h3>Engine oil: {{ page.oil.life }}% life left</h3><div class="gx-facts__bar"><i :style="{ width: percent(page.oil.life) }"></i></div>
         <div class="gx-facts__pair"><p><strong>{{ number(page.oil.miles) }}</strong> mi<small>since the oil change{{ page.oil.changed ? ', ' + onDay(page.oil.changed) : '' }}</small></p><p><strong>{{ number(page.oil.hours) }}</strong> h<small>engine hours since then</small></p></div>
-        <small><template v-if="known(page.oil.left)">At this rate it lasts about {{ number(page.oil.left) }} more miles. </template>{{ pressureLine(page.oil) }}</small></section>
+        <small><template v-if="known(page.oil.left)">It lasts about {{ number(page.oil.left) }} more miles. </template>{{ pressureLine(page.oil) }}</small></section>
 
       <section class="gx-card"><h3>{{ batteryTitle(page.battery) }}</h3>
         <div class="gx-facts__pair"><p><strong>{{ number(page.battery.charging, 1) }}</strong> V<small>usual while charging</small></p><p><strong>{{ number(page.battery.start, 1) }}</strong> V<small>lowest at the last cold start</small></p></div>
@@ -189,17 +189,17 @@ export const HealthView = {
 
       <section v-if="page.fluid || page.filter" class="gx-card"><h3>DEF and exhaust filter</h3>
         <div class="gx-facts__pair"><p><strong>{{ page.fluid ? page.fluid.percent : '—' }}</strong> %<small>DEF{{ page.fluid?.filled ? ', filled ' + onDay(page.fluid.filled) : '' }}</small></p>
-          <p><strong>{{ page.filter ? page.filter.step : '—' }}</strong> of 4<small>filter load</small></p></div>
+          <p><strong>{{ page.filter ? page.filter.step : '—' }}</strong><small>filter load, it cleans itself at 4</small></p></div>
         <div v-if="page.fluid" class="gx-facts__bar"><i :style="{ width: percent(page.fluid.percent) }"></i></div>
         <small v-if="known(page.fluid?.left)">The DEF lasts about {{ number(page.fluid.left) }} more miles at this rate.</small>
         <small v-if="cleaning">Last cleaning of the filter: {{ days(cleaning.first, cleaning.last) }}, {{ duration(cleaning.seconds) }} over {{ cleaning.miles }} miles{{ known(page.filter.ago) ? ', ended ' + number(page.filter.ago) + ' miles ago' : '' }}.<template v-if="known(page.filter.every)"> It starts about every {{ number(Math.round(page.filter.every / 10) * 10) }} miles.</template></small>
-        <small v-else-if="page.filter">No cleaning of the filter seen yet. The truck starts it by itself at 4.</small></section>
+        <small v-else-if="page.filter">No cleaning of the filter seen yet.</small></section>
 
       <section v-if="peaks.length" class="gx-card"><h3>Highest so far</h3>
         <dl class="gx-trips__facts"><div v-for="item in peaks" :key="item[0]"><dt>{{ item[0] }}</dt><dd><strong>{{ number(item[1].value) }}</strong> {{ item[2] }}<small>{{ onDay(item[1].day) }}</small></dd></div></dl></section>
 
       <section class="gx-card"><h3>{{ number(page.all.miles) }} miles in {{ page.all.drives }} {{ page.all.drives === 1 ? 'drive' : 'drives' }}</h3>
-        <dl class="gx-trips__facts"><div><dt>On the odometer</dt><dd><strong>{{ number(page.all.counter) }}</strong> mi</dd></div><div><dt>Time</dt><dd><strong>{{ duration(page.all.seconds) }}</strong></dd></div>
+        <dl class="gx-trips__facts"><div><dt>On the odometer</dt><dd><strong>{{ number(page.all.odometer) }}</strong> mi</dd></div><div><dt>Time</dt><dd><strong>{{ duration(page.all.seconds) }}</strong></dd></div>
           <div><dt>Idling</dt><dd><strong>{{ page.all.idlePercent ?? '—' }}%</strong> of the time</dd></div><div><dt>Cruise on</dt><dd><strong>{{ page.all.cruisePercent ?? '—' }}%</strong> of the time</dd></div></dl>
         <template v-if="page.all.gears"><h4>Time in each gear, while moving</h4><Gears :gears="page.all.gears" /></template></section>
     </div>`,

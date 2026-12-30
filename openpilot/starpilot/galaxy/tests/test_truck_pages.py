@@ -195,8 +195,11 @@ class HealthTest(unittest.TestCase):
     page = self.page(*lines(30, lambda number: {'oilMiles': 14000 + 40 * number if number < 20 else 40 * (number - 20),
                                                 'oilLife': 6 if number < 20 else 98}))['oil']
     self.assertEqual((page['life'], page['miles'], page['changed'], page['left'], page['pressure']),
-                     (98, 360, (FIRST + timedelta(days=20)).isoformat(), None, 'same'))
-    self.assertEqual(self.page(line(0))['oil']['left'], 12000)  # 3,000 miles took a fifth
+                     (98, 360, (FIRST + timedelta(days=20)).isoformat(), 14600, 'same'))
+    # 15,000 miles in all. If the truck ever counts faster than that, its percentage decides.
+    for miles, life, left in ((3000, 80, 12000), (3847, 75, 11200), (3920, 75, 11100), (0, 100, 15000), (15400, 0, 0), (3000, 60, 4500), (300, 60, None),
+                              (3000, 97, None)):
+      self.assertEqual(self.page(line(0, changes={'oilMiles': miles, 'oilLife': life}))['oil']['left'], left, (miles, life))
     for factor, word in ((.9, 'lower'), (1.1, 'higher'), (.97, 'same')):
       page = self.page(*lines(30, lambda number, factor=factor: {'oilCruise': 87.0 * (factor if number >= 20 else 1)}))['oil']
       self.assertEqual((page['pressure'], round(page['pressureChange'], 2)), (word, round(abs(1 - factor), 2)))
@@ -232,14 +235,37 @@ class HealthTest(unittest.TestCase):
     self.assertEqual((page['step'], page['every'], page['ago']), (1, 330, 30))
     self.assertEqual({key: self.page(line(0))['filter'][key] for key in ('every', 'ago', 'cleanings')}, {'every': None, 'ago': None, 'cleanings': []})
 
+  def test_the_pages_after_the_old_counter_started_over(self):
+    """Forty drives past 150,000 miles. Written by a version before 5, the counter starts over in the middle, and nothing on the pages changes."""
+    def page(version):
+      def change(number):
+        return {'defStart': 80 - number, 'defEnd': 79 - number, 'filterEnd': number % 5, 'cleaningSeconds': 300 if number in (5, 15, 35) else 0,
+                'cleaningMiles': 3.0, 'gaugeStart': 25.0 - number % 20, 'gaugeEnd': 24.0 - number % 20}
+      own = [line(number, changes=change(number), version=version, counterStart=97950 + 100 * number, counterEnd=98050 + 100 * number) for number in range(40)]
+      if version < 5:
+        own = [item | {key: item[key] % 100_000 for key in ('counterStart', 'counterEnd')} for item in own]
+      trips = ready(*own)
+      return health(trips, today(trips)), fuel(trips, PRICE, today(trips))
+    (body, tanks), old = page(5), page(4)
+    self.assertEqual((body, tanks), old)
+    self.assertEqual((body['all']['odometer'], body['fluid']['left'], body['filter']['every'], body['filter']['ago'], tanks['tanks'][0]['miles']),
+                     (150_195, 400, 150, 40, 200))
+
+  def test_the_pages_after_the_instrument_cluster_was_replaced(self):
+    for zero in (-1_400_000, 500_000):
+      trips = ready(*[line(number, changes={'defStart': 80 - number, 'defEnd': 79 - number}, counterStart=(90000 if number < 20 else zero) + 100 * number,
+                           counterEnd=(90000 if number < 20 else zero) + 100 * number + 100) for number in range(40)])
+      body = health(trips, today(trips))
+      self.assertEqual((body['all']['odometer'], body['fluid']['left']), ((zero + 4000 + 1_400_004) // 10, 400))
+
   def test_all_drives_together(self):
     page = self.page(line(1, horsepowerMax=350), line(2, horsepowerMax=360, seconds=600.0, cruiseSeconds=None),
                      line(3, truck=None, idleSeconds=None, horsepowerMax=None))
     self.assertEqual(page['peaks']['horsepowerMax'], {'value': 360, 'day': '2026-10-07'})
-    self.assertEqual((page['all']['drives'], page['all']['miles'], page['all']['counter'], page['all']['gears']), (3, 30, 40, [20, 40, 60, 80, 100, 120]))
+    self.assertEqual((page['all']['drives'], page['all']['miles'], page['all']['odometer'], page['all']['gears']), (3, 30, 140_040, [20, 40, 60, 80, 100, 120]))
     unknown = self.page(trip(name(1), startTime=day(1), truck=None, **dict.fromkeys(('horsepowerMax', 'idleSeconds', 'cruiseSeconds', 'counterEnd'))))
     self.assertEqual((unknown['peaks']['horsepowerMax'], unknown['peaks']['rpmMax'], unknown['all']['idlePercent'], unknown['all']['cruisePercent'],
-                      unknown['all']['counter'],
+                      unknown['all']['odometer'],
                       unknown['all']['gears'], unknown['oil'], unknown['fluid'], unknown['filter']), (None,) * 9)
 
   def test_weeks_go_on_until_today(self):

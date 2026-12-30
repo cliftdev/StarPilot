@@ -11,10 +11,11 @@ What the slow messages mean was checked on 97 recorded drives:
 - Oil pressure: zero with the engine off, higher with the engine's speed, lower with warm oil. Its unit isn't proven. So it
   is kept as the truck sends it, and the page only says whether it changed.
 - Exhaust cleaning: while the flag is on the engine burns three times the fuel at the same idle and the exhaust is hotter.
-  The filter's steps climb from 0 to 4 over about 330 miles and fall back to 0 only with the flag on.
+  The filter's steps climb from 0 to 4 over about 330 miles and fall back to 0 only with the flag on. Nobody has seen a 5,
+  so 4 is where it cleans itself and not known to be full.
 - DEF: falls evenly with the fuel burned, 0.6 to 0.9% a gallon, and rose once by 48%, a 2.5 gallon jug in a 5 gallon tank.
-- Oil life: the miles in the same message grow with the truck's distance counter, the hours with the time recorded, and
-  the percentage is exactly those miles out of 15,000.
+- Oil life: the miles in the same message grow with the truck's odometer, the hours with the time recorded, and
+  the percentage is those miles out of 15,000, within 1.
 - Minutes parked: against the comma's clock on 17 stands from 6 minutes to 32 hours, 2% short on all of them. Ends at 68 hours.
 """
 

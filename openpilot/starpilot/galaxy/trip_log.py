@@ -7,6 +7,7 @@ Here is only what starts and holds it, and what the pages get. The report, the t
 all come from this one reading.
 """
 
+from bisect import bisect_left
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 import json
@@ -20,7 +21,7 @@ from zoneinfo import ZoneInfo
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
 from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, reference
 from openpilot.starpilot.galaxy.trip_reader import ReaderProcess, Road
-from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION
+from openpilot.starpilot.galaxy.trip_summary import COUNTER_ZERO, HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.storage import galaxy_storage_root
 
@@ -43,6 +44,9 @@ SPEED_BY = ('you', 'cruise', 'openpilot')
 TREND_DRIVES, TREND_MILES = 10, 3.0
 COMPARED_DRIVES, LOOK_BACK_DRIVES = 5, 60
 SAME_SECONDS = 2.0  # two looks at the same logs can differ by a moment at the end
+# Before version 5 the counter was 0x3ac, which starts over at 150,000 miles. None of its lines from before that are below 5,000 miles.
+ODOMETER_VERSION, STARTED_OVER_BELOW, STARTS_OVER_AT = 5, 50_000, 100_000
+JUMP_MILES, JUMP_MILES_A_DAY = 1000, 500  # more than this between two drives is another instrument cluster and nobody's driving
 TEXTS = ('report', 'truck')  # kept as text: a few kilobytes per drive that only some pages need, see parse_report and truck_pages.parse_facts
 STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
 
@@ -135,6 +139,11 @@ def parse_record(line: bytes) -> dict | None:
   if value is None or type(value.get('routeId')) is not str or not 0 < len(value['routeId']) <= 180:
     return None
   record = {key: _number(value.get(key), 0 if key in SUMS else -1e9) for key in SUMMARY_KEYS}
+  version = int(_number(value.get('version'), 0) or 0)
+  if version < ODOMETER_VERSION:
+    for key in ('counterStart', 'counterEnd'):
+      if record[key] is not None and 0 <= record[key] < STARTED_OVER_BELOW:
+        record[key] += STARTS_OVER_AT
   tires = value.get('tiresPsi')
   record['tiresPsi'] = tires if isinstance(tires, list) and len(tires) == 4 and all(_number(item, 0) is not None for item in tires) else None
   marks = value.get('marks')
@@ -146,7 +155,7 @@ def parse_record(line: bytes) -> dict | None:
   record['statistics'] = ({key: _number(statistics.get(key), 0) for key in STATISTICS} if isinstance(statistics, dict) and
                           all(_number(statistics.get(key), 0) is not None for key in STATISTICS[:2]) else None)
   return record | {'routeId': value['routeId'], 'startTime': _number(value.get('startTime'), 0),
-                   'version': int(_number(value.get('version'), 0) or 0), 'segments': int(_number(value.get('segments'), 0) or 0)}
+                   'version': version, 'segments': int(_number(value.get('segments'), 0) or 0)}
 
 
 def _parse_mark(value) -> dict | None:
@@ -186,23 +195,59 @@ def totals(trips: list[dict]) -> dict:
   return result | {'mpg': mpg(trips), 'steeringPercent': _percent(trips, 'steeringSeconds'), 'cruisePercent': _percent(trips, 'cruiseSeconds')}
 
 
+def _jumps(before: dict, after: dict) -> bool:
+  """Whether the odometer of two drives with a time can't be the same one."""
+  days = max(0.0, after['startTime'] - before['startTime']) / 86400
+  return abs(after['counterStart'] - before['counterEnd']) / 10 > JUMP_MILES + JUMP_MILES_A_DAY * days
+
+
+def _in_order(trips: list[dict]) -> list[tuple[int, dict]]:
+  """Drives in the order they happened, each with a number that changes when the instrument cluster was replaced.
+
+  With the same cluster the odometer decides: the comma's clock can be weeks behind until GPS sets it, and a short drive has no time at all.
+  From one cluster to the next only the time can. A drive without an odometer comes after the one before it by time, without both it comes first.
+  """
+  cluster, last, places = 0, None, {}
+  for trip in sorted((trip for trip in trips if trip['startTime'] is not None), key=lambda trip: (trip['startTime'], trip['routeId'])):
+    if None not in (trip['counterStart'], trip['counterEnd']):
+      cluster += last is not None and _jumps(last, trip)
+      last = trip
+      places[trip['routeId']] = cluster, trip['counterStart']
+    else:
+      places[trip['routeId']] = cluster, last['counterEnd'] if last is not None else -math.inf
+  known = sorted((trip['counterStart'], places[trip['routeId']][0]) for trip in trips
+                 if trip['routeId'] in places and trip['counterStart'] is not None and trip['counterEnd'] is not None)
+  for trip in trips:
+    if trip['startTime'] is None:
+      if (counter := trip['counterStart']) is None:
+        places[trip['routeId']] = 0, -math.inf
+      else:
+        at = bisect_left(known, (counter,))
+        places[trip['routeId']] = min(known[max(0, at - 1):at + 1], key=lambda item: abs(item[0] - counter), default=(0, 0))[1], counter
+  order = sorted(trips, key=lambda trip: (*places[trip['routeId']], trip['startTime'] or 0, trip['routeId']))
+  return [(places[trip['routeId']][0], trip) for trip in order]
+
+
 def _dated(records: Iterable[dict]) -> list[dict]:
-  """Drives in the order they happened, by the truck's own distance counter, with the miles nobody recorded.
+  """Drives in the order they happened, with the miles nobody recorded.
 
   The comma knows the time only after a while. A short drive that ended before that takes the time of the drive after it.
+  counterStart and counterEnd go on without a jump when the instrument cluster was replaced, odometer is what the truck shows.
   """
-  trips = [dict(record) for record in records if record['miles'] is not None]
-  trips.sort(key=lambda trip: (trip['counterStart'] or 0, trip['startTime'] or 0, trip['routeId']))
-  before = after = None
-  for trip in trips:
+  trips, before, after, shift, last = [], None, None, 0, 0
+  for cluster, trip in _in_order([dict(record) for record in records if record['miles'] is not None]):
+    trips.append(trip)
     start, end = trip['counterStart'], trip['counterEnd']
-    trip['unrecordedMiles'] = 0.0
+    trip['unrecordedMiles'], trip['odometer'] = 0.0, None if end is None else int((end + COUNTER_ZERO) // 10)
     if start is not None and end is not None:
-      if before is not None and start >= before:
-        trip['unrecordedMiles'] += (start - before) / 10
+      if before is not None and cluster != last:
+        shift = before - start
+      trip['counterStart'], trip['counterEnd'], last = start + shift, end + shift, cluster
+      if before is not None and start + shift >= before:
+        trip['unrecordedMiles'] += (start + shift - before) / 10
       if end >= start:
         trip['unrecordedMiles'] += (end - start) / 10 - trip['miles']
-      before = end
+      before = end + shift
   for trip in reversed(trips):
     trip['when'] = after = trip['startTime'] or after
   return [trip for trip in trips if trip['when'] is not None]
