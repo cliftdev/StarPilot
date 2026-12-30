@@ -510,14 +510,14 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       return str(vehicle.carFingerprint) if vehicle is not None else None
     return fingerprint
 
-  def truck_status():
+  def truck_status(after=None):
     nonlocal truck_source
     with plots_lock:
       if truck_source is None:
         from openpilot.starpilot.galaxy.truck_live import TruckLive
         truck_source = TruckLive(truck_fingerprint())
         server.truck_source = truck_source
-    return truck_source.snapshot()
+    return truck_source.snapshot() if after is None else truck_source.snapshot(after)
 
   def trips_owner():
     nonlocal trips_source
@@ -1603,11 +1603,18 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
-      elif path == '/api/truck/live':
+      elif path in ('/api/truck/live', '/api/truck/dashboard'):
         if not self.require_session():
           return
+        after = None
+        if path == '/api/truck/dashboard':
+          query = re.fullmatch('after=([0-9]{1,15})', urlsplit(self.path).query)
+          if query is None:
+            self.json(400, {'error': 'Invalid time'})
+            return
+          after = int(query[1])
         try:
-          result = truck_status()
+          result = truck_status(after)
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})

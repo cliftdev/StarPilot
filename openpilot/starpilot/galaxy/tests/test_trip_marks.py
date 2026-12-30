@@ -17,6 +17,7 @@ from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.drive_history import DriveHistory
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import ROUTE, WALL, drive, name, trip, write_segment
+from openpilot.starpilot.galaxy.tests.test_truck_live import can_event
 from openpilot.starpilot.galaxy.trip_log import TripLog, TripStore, view
 from openpilot.starpilot.galaxy.trip_marks import MARK_VERSION, MarkStore, NotRecording, TripMarks, parse_mark
 from openpilot.starpilot.galaxy.trip_summary import TripSummary, read_trip
@@ -248,23 +249,13 @@ class RecordingTest(unittest.TestCase):
       for mark in marked([(20, usual), (.2, odd), (20, usual)], phone=(20.1, 20.2, 20.3, 21)):
         self.assertEqual((mark['driving'][1], mark['before']), (who, None))
 
-  def test_frames_that_do_not_belong_together_are_not_compared(self):
-    camera, sent = (bytes((byte, 0, 0x30, 0, 0, 0, counter << 4, 0)) for byte, counter in ((1, 3), (2, 4)))
+  def test_the_trip_log_compares_the_cruise_frames_as_they_come(self):
+    # The truck's copy comes first, the camera's a moment later: one comparison, not two. An old frame is none.
+    camera, sent = (bytes((byte, 0, 0x30, 0, 0, 0, 4 << 4, 0)) for byte in (1, 2))
     summary = TripSummary()
-    for stamp, frames in ((10**9, {(2, 0x1f4): camera, (128, 0x1f4): sent}), (11 * 10**8, {(128, 0x1f4): sent}), (12 * 10**8, {(2, 0x1f4): camera[:6]})):
-      summary.latest |= {key: (stamp, data) for key, data in frames.items()}
-      summary._compare(stamp)
-    self.assertEqual((list(summary.pedals), summary._who(12 * 10**8, 'active', True), summary._who(12 * 10**8, 'ready', True)), ([], None, (True, 'you')))
-    # The truck's copy comes first, the camera's a moment later: one comparison, not two.
-    for stamp, key in ((2 * 10**9, (128, 0x1f4)), (201 * 10**7, (2, 0x1f4)), (202 * 10**7, (128, 0x1f4))):
-      summary.latest[key] = stamp, sent if key[0] == 128 else bytes((1, *sent[1:]))
-      summary._compare(stamp)
-    self.assertEqual(list(summary.pedals), [(201 * 10**7, True)])
-    self.assertIsNone(summary._who(3 * 10**9, 'active', True))
-    # Another checksum alone is no other gas or brake.
-    summary.latest |= {(2, 0x1f4): (4 * 10**9, sent), (128, 0x1f4): (4 * 10**9, bytes((*sent[:7], 9)))}
-    summary._compare(4 * 10**9)
-    self.assertEqual(list(summary.pedals), [(4 * 10**9, False)])
+    for stamp, frames in ((200, {(128, 0x1f4): sent}), (201, {(2, 0x1f4): camera}), (202, {(128, 0x1f4): sent}), (300, {(2, 0x1f4): camera})):
+      summary.add(can_event(frames, stamp * 10**7).as_reader())
+    self.assertEqual(list(summary.pedals.pairs), [(201 * 10**7, True)])
 
   def test_a_swipe_on_the_comma_is_found_in_the_recording(self):
     mark, = marked([(20, OPENPILOT), (20, ME)], swipes=(23,))

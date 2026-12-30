@@ -189,6 +189,13 @@
       "availability": "local-only",
       "children": [
         {
+          "name": "Dashboard",
+          "path": "/truck/dashboard",
+          "icon": "bi-speedometer2",
+          "description": "Full screen for a phone in a holder: who is driving, speed, car ahead, boost and coolant",
+          "availability": "local-only"
+        },
+        {
           "name": "Trip log",
           "path": "/truck/trips",
           "icon": "bi-journal-text",

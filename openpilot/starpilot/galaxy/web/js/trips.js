@@ -1,7 +1,7 @@
 import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
-import { TruckFeed } from "./truck.js"
+import { TruckFeed, tireName } from "./truck.js"
 
 // The Ram's trip log: weeks, months, single drives and marked moments, read after the fact. Quiet: no alerts, no reminders.
 // Only one thing can be changed, and only while parked: the word for a marked moment.
@@ -218,7 +218,7 @@ export const TripsView = {
     hasMpg() { return this.periods.some(item => known(item.mpg)) },
     hasTires() { return this.periods.some(item => item.tiresPsi) },
     tireSeries() { return ["one", "two", "three", "four"].map((key, tire) => ({ key, values: this.periods.map(item => item.tiresPsi?.[tire] ?? null) })) },
-    tires() { return this.tireSeries.map((line, tire) => ({ key: line.key, name: `Tire ${tire + 1}`, value: known(line.values[this.selected]) ? Math.round(line.values[this.selected]) : "—" })) },
+    tires() { return this.tireSeries.map((line, tire) => ({ key: line.key, name: tireName(tire), value: known(line.values[this.selected]) ? Math.round(line.values[this.selected]) : "—" })) },
   },
   methods: {
     known, number, miles, tripName,

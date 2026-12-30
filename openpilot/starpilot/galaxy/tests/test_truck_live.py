@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import random
 from pathlib import Path
 import signal
 import tempfile
@@ -16,7 +17,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.starpilot.galaxy import truck_live
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.server import make_server
-from openpilot.starpilot.galaxy.truck_live import CAMERA_BUS, FINGERPRINT, SOURCES, TRUCK_BUS, VALUE_KEYS, CanReader, TruckLive, decode, newest_frames
+from openpilot.starpilot.galaxy.truck_live import CAMERA_BUS, FINGERPRINT, SOURCES, TRUCK_BUS, VALUE_KEYS, CanReader, Pedals, TruckLive, decode, newest_frames
 
 NAMES = ('ENGINE', 'SPEED', 'TRANSMISSION', 'GEAR', 'BOOST', 'TEMPERATURES', 'OUTSIDE', 'BATTERY', 'FUEL', 'RANGE', 'ECONOMY', 'TIRES', 'BODY',
          'CRUISE', 'CRUISE_SPEED')
@@ -71,7 +72,7 @@ class DecodeTest(unittest.TestCase):
     self.assertEqual({(TRUCK_BUS if name[:6] != 'CRUISE' else CAMERA_BUS, getattr(truck_live, name)) for name in NAMES}, set(SOURCES))
     self.assertEqual(decode(frames()), {
       'speedMph': 50, 'gear': 'D5', 'engineRpm': 1500, 'torqueLbFt': 109, 'horsepower': 31, 'boostPsi': 10, 'coolantF': 194, 'intakeF': 68,
-      'outsideF': 68, 'batteryVolts': 14.1, 'fuelGallons': 13.2, 'rangeMiles': 200, 'economyMpg': 15.0, 'tiresPsi': [61, 63, 70, 72],
+      'outsideF': 68, 'batteryVolts': 14.1, 'fuelGallons': 13.2, 'rangeMiles': 200, 'economyMpg': 15.0, 'tiresPsi': [63, 61, 72, 70],
       'towHaul': True, 'exhaustBrake': True, 'cruise': 'active', 'cruiseSetMph': 55, 'doorsOpen': [], 'locked': True})
 
   def test_nothing_received_is_unknown_and_never_zero(self):
@@ -141,6 +142,35 @@ class DecodeTest(unittest.TestCase):
       slot.src, slot.address, slot.dat = TRUCK_BUS, truck_live.ENGINE, bytes((first, 0, 0, 0, 0, 0, 0, 0))
     self.assertEqual(self.newest([event])[(TRUCK_BUS, truck_live.ENGINE)][1][0], 2)
 
+  def test_finds_what_looking_at_every_frame_finds(self):
+    def every_one(messages, sources):
+      found = {}
+      for message in messages:
+        event = messaging.log_from_bytes(message)
+        found |= {(frame.src, frame.address): (event.logMonoTime, frame.dat) for frame in event.can
+                  if len(frame.dat) >= sources.get((frame.src, frame.address), 99)}
+      return found
+
+    chance = random.Random(5)
+    for other_layout in (False, True):
+      by_bytes = 0
+      for _ in range(60):
+        messages = []
+        for stamp in range(1, 4):
+          event = messaging.new_message('can', chance.choice((0, 1, 2, 40)), valid=True)
+          event.logMonoTime = stamp
+          for slot in event.can:
+            slot.src, slot.address = chance.choice((0, 0, 2, 128)), chance.choice((*(key[1] for key in SOURCES), 0, 1, 0x7e8))
+            slot.dat = chance.choice((bytes(8), chance.randbytes(8), truck_live._mark(truck_live.TIRES, 0), chance.randbytes(3)))
+            if other_layout:
+              slot.deprecated.busTime = 7
+          messages.append(event.to_bytes())
+          frames_ = messaging.log_from_bytes(messages[-1]).can
+          by_bytes += truck_live._start(messages[-1], frames_) is not None
+          self.assertTrue(not other_layout or truck_live._start(messages[-1], frames_) is None)
+        self.assertEqual(newest_frames(messages, messaging.log_from_bytes), every_one(messages, SOURCES))
+      self.assertEqual(by_bytes > 60, not other_layout)
+
   def test_only_messages_with_a_missing_address_are_unpacked(self):
     items = frames()
     slow = {key: items.pop(key) for key in list(items) if key[1] in (truck_live.TIRES, truck_live.FUEL)}
@@ -149,6 +179,41 @@ class DecodeTest(unittest.TestCase):
               can_event({(TRUCK_BUS, 0x7e8): bytes(8)}, 50)]
     self.assertEqual({key: data for key, (_, data) in self.newest(events, unpacked).items()}, frames())
     self.assertEqual(unpacked, [49, 1])
+
+
+class PedalsTest(unittest.TestCase):
+  CAMERA, OPENPILOT = (bytes((first, 0, 0x30, 0, 0, 0, 3 << 4, 7)) for first in (1, 2))
+
+  def seen(self, *pairs):
+    pedals = Pedals()
+    for number, (camera, sent) in enumerate(pairs):
+      pedals.compare(number * 20_000_000, camera, sent, number * 20_000_000)
+    return pedals, (len(pairs) - 1) * 20_000_000
+
+  def test_who(self):
+    for sent, who in ((self.CAMERA, 'cruise'), (self.OPENPILOT, 'openpilot'), (self.CAMERA[:6] + b'\x30\x99', 'cruise')):  # another checksum says nothing
+      pedals, now = self.seen((self.CAMERA, sent))
+      self.assertEqual([pedals.who(now, cruise) for cruise in ('active', 'ready', 'off', None)], [who, 'you', 'you', None])
+      # Nothing new for half a second: nobody knows.
+      self.assertEqual((pedals.who(now + 500_000_000, 'active'), pedals.who(now + 500_000_001, 'active')), (who, None))
+    self.assertIsNone(Pedals().who(0, 'active'))
+
+  def test_a_single_odd_frame_changes_nothing_and_a_real_change_shows_in_a_quarter_of_a_second(self):
+    cruise, openpilot = (self.CAMERA, self.CAMERA), (self.CAMERA, self.OPENPILOT)
+    for usual, other, who, then in ((cruise, openpilot, 'cruise', 'openpilot'), (openpilot, cruise, 'openpilot', 'cruise')):
+      for pairs, answer in ((25 * [usual] + [other], who), (25 * [usual] + 10 * [other], who), (25 * [usual] + 14 * [other], then)):
+        pedals, now = self.seen(*pairs)
+        self.assertEqual(pedals.who(now, 'active'), answer)
+        self.assertLessEqual(len(pedals.pairs), 26)
+
+  def test_frames_that_do_not_belong_together_are_not_compared(self):
+    other_counter = self.OPENPILOT[:6] + bytes((4 << 4, 0))
+    for camera, sent in ((self.CAMERA, other_counter), (None, self.CAMERA), (self.CAMERA, None)):
+      self.assertEqual(list(self.seen((camera, sent))[0].pairs), [])
+    pedals = Pedals()
+    for now in (10, 11):  # the same two frames once more
+      pedals.compare(now, self.CAMERA, self.OPENPILOT, 9)
+    self.assertEqual(list(pedals.pairs), [(10, True)])
 
 
 class FakeReader:
@@ -160,6 +225,9 @@ class FakeReader:
     if isinstance(self.data, Exception):
       raise self.data
     return self.data
+
+  def forget(self):
+    pass
 
   def close(self):
     self.closed.set()
