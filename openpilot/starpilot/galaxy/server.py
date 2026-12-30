@@ -523,9 +523,14 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     nonlocal trips_source
     with trips_lock:
       if trips_source is None:
+        from openpilot.common.params import Params
         from openpilot.starpilot.galaxy.trip_log import TripLog
+        from openpilot.starpilot.galaxy.trip_marks import TripMarks
+        from openpilot.starpilot.storage import galaxy_storage_root
+        params = Params()
+        marks = TripMarks(lambda: params.get('CurrentRoute'), history.root, galaxy_storage_root() / 'trip-marks.jsonl')
         # The same rule as for the drive statistics: the truck is off, or the comma was put offroad by hand.
-        trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root)
+        trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root, marks=marks)
       server.trips_source = trips_source
       return trips_source
 
@@ -1850,7 +1855,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/recordings/delete-videos', '/api/sentry/notifications', '/api/sentry/notifications/photo-test', '/api/sentry/events/delete',
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
-                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm'):
+                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
+                      '/api/truck/marks', '/api/truck/marks/word'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -1947,6 +1953,27 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Could not confirm this finding was saved. Refresh the saved settings before trying again.'})
         else:
           self.json(200 if authorized() else 401, result if authorized() else {'error': 'Sign in to Galaxy'})
+        return
+      if path in ('/api/truck/marks', '/api/truck/marks/word'):
+        if not self.require_session():
+          return
+        from openpilot.starpilot.galaxy.trip_marks import NotRecording
+        try:
+          trips = trips_owner()
+          if path == '/api/truck/marks':
+            result = trips.marks.mark(payload)
+          elif not (trips.permitted() or (truck_status()['values'] or {}).get('gear') == 'P'):
+            raise PermissionError('Words can be added while the truck is parked')
+          else:
+            result = trips.marks.word(payload, trips.marked_on_screen)
+        except (NotRecording, PermissionError) as error:
+          self.json(409, {'error': str(error)})
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except (OSError, RuntimeError, AttributeError):
+          self.json(503, {'error': 'It could not be saved'})
+        else:
+          self.json(200, result)
         return
       if path.startswith('/api/replay/'):
         replay_api.post(self, path, payload)

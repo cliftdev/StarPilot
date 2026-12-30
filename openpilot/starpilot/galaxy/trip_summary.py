@@ -6,7 +6,7 @@ recorded drives are used, see SIGNALS. A value that was never seen stays None. N
 """
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import zstandard
@@ -21,8 +21,9 @@ from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, EN
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
-TRIP_VERSION = 1
+TRIP_VERSION = 2
 FUEL_FLOW, DISTANCE = 0x2a0, 0x3ac
+SENT_BUS = 128  # what the panda passed on to the truck
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
 SIGNALS = {
@@ -37,6 +38,8 @@ SIGNALS = {
   (TRUCK_BUS, OUTSIDE): ('outside temperature', 'see truck_live. Too warm until the truck has moved, see below'),
   (TRUCK_BUS, TIRES): ('four pressures, bytes 3-6. Which wheel is which is unknown', 'see truck_live'),
   (CAMERA_BUS, CRUISE): ('cruise on', "openpilot's own cruise state: the same seconds on every drive"),
+  (SENT_BUS, CRUISE): ("the same message as the truck got it: with other gas or brake openpilot has the pedals, else the truck's cruise has them",
+                       "what openpilot sent: 6127 of 6141 frames differ with it on the pedals, 10 of 43897 without, all at a change. Eight drives"),
 }
 # The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).
 DASH_FITS = ((301, 7.78), (93, 7.84), (75, 7.91))
@@ -45,7 +48,8 @@ DASH_TOLERANCE = .02
 # over two shorter stretches it was 14% faster and 1% slower. So the count can be low, and the page says so.
 GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
-WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {(TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5}
+WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
+  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8}
 ADDRESSES = frozenset(address for _, address in WANTED)
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -56,8 +60,14 @@ RUNNING_RPM = 400
 # The outside sensor sits in the engine's heat while the truck stands. It has settled after a mile and only at some speed.
 OUTSIDE_AFTER_MILES, OUTSIDE_FROM_MPH = 1.0, 15.0
 MPS_PER_MPH = KM_PER_MILE / 3.6
-RETAIN = frozenset(('can', 'carControl', 'carParams', 'clocks'))
+RETAIN = frozenset(('can', 'carControl', 'carParams', 'clocks', 'userBookmark'))
 MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
+
+# A mark is often pressed after the event, when the driver has long taken over. So it also says who drove before that.
+MARK_LOOKBACK_S = 120.0
+MIN_DRIVING_S = 1.0  # shorter spells of cruise or steering are flicker
+PEDALS_S = 0.5  # who has the pedals goes by most frames of this time, so a single odd one changes nothing
+MAX_MARKS = 200
 
 SUMS = ('miles', 'seconds', 'gallons', 'idleSeconds', 'idleGallons', 'towMiles', 'towSeconds', 'exhaustBrakeMiles', 'exhaustBrakeSeconds',
         'steeringSeconds', 'cruiseSeconds', 'takeovers')
@@ -73,7 +83,16 @@ class OtherVehicle(Exception):
 class TripSummary:
   """Fed with events in log order; result() at the end."""
 
-  def __init__(self):
+  def __init__(self, marks: Iterable[int] = ()):
+    """marks: times (logMonoTime) at which the phone's button was pressed during this drive."""
+    self.presses = deque(sorted(marks))
+    self.marks: list[dict] = []
+    self.driving: deque[tuple[int, tuple[bool, str] | None]] = deque(maxlen=200)  # since when, who
+    self.segments: list[tuple[int, int]] = []  # first bus message, number
+    self.segment: int | None = None
+    self.mph = None
+    self.pedals: deque[tuple[int, bool]] = deque()  # when, whether openpilot had changed the camera's gas or brake
+    self.compared = 0
     self.sums = dict.fromkeys(SUMS, 0.0) | {'takeovers': 0}
     self.seen: set[str] = set()
     self.extremes: dict[str, float] = {}
@@ -89,13 +108,19 @@ class TripSummary:
   def add(self, event):
     kind, stamp = event.which(), int(event.logMonoTime)
     if kind == 'can':
+      if self.segment is not None:
+        self.segments.append((stamp, self.segment))
+        self.segment = None
       for frame in event.can:
         if frame.address in ADDRESSES and (key := (frame.src, frame.address)) in WANTED:
           self.latest[key] = stamp, bytes(frame.dat)  # a copy: the frame itself would keep the whole log in memory
+      self._compare(stamp)
       if self.last is None or stamp - self.last >= SAMPLE_NS:
         self._sample(stamp)
     elif kind == 'carControl' and event.valid:
       self.steering = stamp, bool(event.carControl.latActive)
+    elif kind == 'userBookmark':
+      self._mark(stamp, 'screen')
     elif kind == 'clocks':
       # Not valid until the comma knows the time. The last one counts for the whole drive.
       if event.valid and MIN_WALL_NS <= event.clocks.wallTimeNanos <= MAX_WALL_NS:
@@ -104,6 +129,28 @@ class TripSummary:
       if str(event.carParams.carFingerprint) != FINGERPRINT:
         raise OtherVehicle
       self.vehicle = True
+
+  def _compare(self, stamp):
+    """The camera's cruise message next to the copy the truck got. The counter in byte 6 says which belong together.
+
+    carControl.longActive can't tell whose pedals they are: on this truck it is off even while openpilot drives them.
+    """
+    camera, sent = self._frame(stamp, (CAMERA_BUS, CRUISE), .1), self._frame(stamp, (SENT_BUS, CRUISE), .1)
+    if camera is None or sent is None or camera[6] >> 4 != sent[6] >> 4 or self.compared == (received := self.latest[CAMERA_BUS, CRUISE][0]):
+      return
+    self.compared = received
+    self.pedals.append((stamp, camera[:6] != sent[:6]))
+    while stamp - self.pedals[0][0] > PEDALS_S * 1e9:
+      self.pedals.popleft()
+
+  def _who(self, stamp, cruise, steering) -> tuple[bool, str] | None:
+    if cruise is None:
+      return None
+    if cruise != 'active':
+      return steering, 'you'
+    if not self.pedals or stamp - self.pedals[-1][0] > PEDALS_S * 1e9:
+      return None  # cruise is on, but nothing says whose
+    return steering, 'openpilot' if 2 * sum(changed for _, changed in self.pedals) > len(self.pedals) else 'cruise'
 
   def _frame(self, stamp, key, max_age_s=MAX_AGE_S):
     received, data = self.latest.get(key, (None, b''))
@@ -131,17 +178,20 @@ class TripSummary:
       step = 0.0
       self.power.clear()
       self.cruise_on = False
+      self.driving.clear()
     values = decode(frames)
     speed = _word(raw_speed, 4) * .0078125 / KM_PER_MILE if raw_speed is not None else None
     if speed is not None and speed > 130:
       speed = None
+    self.mph = speed
     hours = step / 3600
     self._sum(seconds=step)
     gallons = _word(flow, 4) * FUEL_FLOW_LITERS_PER_HOUR / LITERS_PER_GALLON * hours if flow is not None else None
     if gallons is not None:
       self._sum(gallons=gallons)
     steering_at, steering = self.steering
-    if abs(stamp - steering_at) <= MAX_AGE_S * 1e9:  # another process writes these, so one can come a moment early
+    controls = abs(stamp - steering_at) <= MAX_AGE_S * 1e9  # another process writes these, so one can come a moment early
+    if controls:
       self._sum(steeringSeconds=step * steering)
     if speed is not None:
       self._sum(miles=speed * hours)
@@ -163,6 +213,13 @@ class TripSummary:
       self._sum(cruiseSeconds=step * active, takeovers=int(ended))
       self.cruise_on = active
 
+    who = self._who(stamp, values['cruise'], steering) if controls else None
+    if not self.driving or self.driving[-1][1] != who:
+      self.driving.append((stamp, who))
+    while self.presses and self.presses[0] <= stamp:
+      if stamp - (pressed := self.presses.popleft()) <= 2 * MAX_AGE_S * 1e9:  # else that moment wasn't recorded
+        self._mark(pressed, 'phone')
+
     self._extreme('coolantMaxF', values['coolantF'], max)
     self._extreme('boostMaxPsi', values['boostPsi'], max)
     if self.coolant_start is None:
@@ -180,13 +237,31 @@ class TripSummary:
       self.counter_end = counter[2] << 16 | counter[3] << 8 | counter[4]
       self.counter_start = self.counter_end if self.counter_start is None else self.counter_start
 
+  def _mark(self, stamp, source):
+    if len(self.marks) >= MAX_MARKS:
+      return
+    place = next(((start, number) for start, number in reversed(self.segments) if start <= stamp), None)
+    now = self.driving[-1][1] if self.driving else None
+    before = ended = None
+    spells = list(self.driving)
+    for (since, who), (until, _) in zip(reversed(spells[:-1]), reversed(spells[1:]), strict=True):
+      if stamp - until > MARK_LOOKBACK_S * 1e9:
+        break
+      if who is not None and who != now and until - since >= MIN_DRIVING_S * 1e9:
+        before, ended = who, max(0.0, round((stamp - until) / 1e9, 1))
+        break
+    self.marks.append({'monoNs': stamp, 'source': source, 'segment': place and place[1], 'second': place and round((stamp - place[0]) / 1e9, 1),
+                       'speedMph': None if self.mph is None else round(self.mph), 'driving': now and list(now),
+                       'before': before and list(before), 'beforeSeconds': ended})
+
   def result(self) -> dict:
     digits = {'miles': 3, 'gallons': 4, 'idleGallons': 4, 'towMiles': 3, 'exhaustBrakeMiles': 3, 'takeovers': None}
     summary = {name: round(self.sums[name], digits.get(name, 1)) if name in self.seen else None for name in SUMS}
     summary |= {name: self.extremes.get(name) for name in (*HIGHEST, *LOWEST)}
     start = (self.first + self.wall_offset_ns) / 1e9 if self.first is not None and self.wall_offset_ns is not None else None
+    marks = [mark | {'atSeconds': round((mark['monoNs'] - self.first) / 1e9, 1)} for mark in self.marks] if self.first is not None else []
     return summary | {'startTime': start and round(start, 1), 'coolantStartF': self.coolant_start, 'tiresPsi': self.tires,
-                      'counterStart': self.counter_start, 'counterEnd': self.counter_end}
+                      'counterStart': self.counter_start, 'counterEnd': self.counter_end, 'marks': marks}
 
 
 def _until_the_key_went_off(compressed: bytes, codec: str, permitted: Callable[[], bool]) -> list:
@@ -214,12 +289,12 @@ def _until_the_key_went_off(compressed: bytes, codec: str, permitted: Callable[[
   return events
 
 
-def read_trip(root: Path, route: dict, *, permitted: Callable[[], bool]) -> dict | None:
+def read_trip(root: Path, route: dict, *, permitted: Callable[[], bool], marks: Iterable[int] = ()) -> dict | None:
   """Summary of every full log that can be read, None if the drive holds nothing for this page. Raises if permission ends.
 
   The first minutes of a drive can be missing. What is there still counts; the distance counter tells how much is not.
   """
-  trip, read = TripSummary(), 0
+  trip, read = TripSummary(marks), 0
   try:
     for segment in route['segments']:
       if not permitted():
@@ -240,6 +315,7 @@ def read_trip(root: Path, route: dict, *, permitted: Callable[[], bool]) -> dict
       except LogDecodeError:
         if not (events := _until_the_key_went_off(compressed, codec, permitted)):
           continue
+      trip.segment = segment['number']
       for index, event in enumerate(events):
         if index % 512 == 0 and not permitted():
           raise LogDecodeCancelled('Trip reading cancelled')

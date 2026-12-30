@@ -1,8 +1,10 @@
 import { displayLocale } from "./localization.js"
 import { DriveStatsFeed } from "./drive-stats.js"
+import { MarkButton, markable } from "./mark.js"
 import { GxState } from "./state.js"
 
-// Live values of the Ram 2500 HD and its last drives. Read only and quiet: no alerts, no sounds, nothing is ever sent.
+// Live values of the Ram 2500 HD and its last drives. Quiet, and nothing is ever sent to the truck: no alerts, no sounds.
+// Everything here is read only except the Mark button, which writes a note on the comma.
 export const POLL_MS = 1000
 export const OLD_MS = 2000  // since the last reply: the values are marked as old
 export const HOLD_MS = 4000  // and here they go
@@ -202,11 +204,11 @@ export const TruckView = {
 
 export const TruckPage = {
   name: "TruckPage",
-  components: { GxState, TruckView },
+  components: { GxState, MarkButton, TruckView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
-  data: () => ({ live: { state: "waiting", values: null, old: false }, stats: null }),
+  data: () => ({ live: { state: "waiting", values: null, old: false }, stats: null, marking: false }),
   created() {
-    this.feed = new TruckFeed({ publish: live => { this.live = live }, unauthorized: this.unauthorized })
+    this.feed = new TruckFeed({ publish: live => { this.live = live; this.marking = markable(live.state, this.marking) }, unauthorized: this.unauthorized })
     this.history = new DriveStatsFeed({ publish: update => { this.stats = update.data }, unauthorized: this.unauthorized })
   },
   mounted() {
@@ -235,5 +237,6 @@ export const TruckPage = {
       <header class="gx-settings__header gx-page-header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
       <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" :drives-note="drivesNote" />
+      <MarkButton v-if="mode === 'local' && marking" />
     </div>`,
 }

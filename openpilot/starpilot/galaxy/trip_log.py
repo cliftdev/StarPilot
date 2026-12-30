@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
-from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, SUMMARY_KEYS, SUMS, TRIP_VERSION, read_trip
+from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION, read_trip
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.storage import galaxy_storage_root
 
@@ -31,7 +31,16 @@ PERIODS, MIN_PERIODS = 10, 5
 MAX_DRIVES = 200
 MIN_DRIVE_MILES = .2  # moving the truck in the driveway is no drive; its fuel still counts
 MIN_MPG_MILES = 1.0
+SPEED_BY = ('you', 'cruise', 'openpilot')
 COLD_COOLANT_F = 110  # below it the truck stood for hours, so its tires were cold too
+
+
+def parse_json(line: bytes) -> dict | None:
+  try:
+    value = json.loads(line)
+  except (ValueError, RecursionError):
+    return None
+  return value if isinstance(value, dict) else None
 
 
 class TripStore:
@@ -40,6 +49,7 @@ class TripStore:
   A power cut can only damage the line being written, and that drive still has its recording. Lines are never changed or
   removed, so a damaged one costs one drive and never the history. Every line has its version.
   """
+  KEY = 'routeId'
 
   def __init__(self, path: Path):
     self.path = path
@@ -52,8 +62,12 @@ class TripStore:
     except OSError:
       raw = b''  # No drive yet, or a damaged folder: that must never keep Galaxy from starting.
     for line in raw.split(b'\n'):
-      if (record := parse_record(line)) is not None:
-        self.records[record['routeId']] = record
+      if (record := self.parse(line)) is not None:
+        self.records[record[self.KEY]] = record
+
+  @staticmethod
+  def parse(line: bytes) -> dict | None:
+    return parse_record(line)
 
   def append(self, record: dict):
     line = json.dumps(record, separators=(',', ':'), allow_nan=False).encode() + b'\n'
@@ -73,7 +87,7 @@ class TripStore:
         os.fsync(folder)
       finally:
         os.close(folder)
-    self.records[record['routeId']] = parse_record(line) or record
+    self.records[record[self.KEY]] = self.parse(line) or record
 
 
 def _number(value, minimum=-1e9):
@@ -82,17 +96,27 @@ def _number(value, minimum=-1e9):
 
 def parse_record(line: bytes) -> dict | None:
   """Only what this version knows, whatever version wrote the line: anything missing or impossible is unknown, not zero."""
-  try:
-    value = json.loads(line)
-  except (ValueError, RecursionError):
-    return None
-  if not isinstance(value, dict) or type(value.get('routeId')) is not str or not 0 < len(value['routeId']) <= 180:
+  value = parse_json(line)
+  if value is None or type(value.get('routeId')) is not str or not 0 < len(value['routeId']) <= 180:
     return None
   record = {key: _number(value.get(key), 0 if key in SUMS else -1e9) for key in SUMMARY_KEYS}
   tires = value.get('tiresPsi')
   record['tiresPsi'] = tires if isinstance(tires, list) and len(tires) == 4 and all(_number(item, 0) is not None for item in tires) else None
+  marks = value.get('marks')
+  record['marks'] = [mark for item in marks[:MAX_MARKS] if (mark := _parse_mark(item)) is not None] if isinstance(marks, list) else []
   return record | {'routeId': value['routeId'], 'startTime': _number(value.get('startTime'), 0),
                    'version': int(_number(value.get('version'), 0) or 0), 'segments': int(_number(value.get('segments'), 0) or 0)}
+
+
+def _parse_mark(value) -> dict | None:
+  if not isinstance(value, dict) or type(value.get('monoNs')) is not int or not 0 <= value['monoNs'] < 1 << 63 or _number(value.get('atSeconds')) is None:
+    return None
+  who = {}
+  for key in ('driving', 'before'):
+    state = value.get(key)
+    who[key] = state if isinstance(state, list) and len(state) == 2 and type(state[0]) is bool and state[1] in SPEED_BY else None
+  return {'monoNs': value['monoNs'], 'atSeconds': value['atSeconds'], 'source': 'screen' if value.get('source') == 'screen' else 'phone', **who,
+          **{key: _number(value.get(key), 0) for key in ('segment', 'second', 'speedMph', 'beforeSeconds')}}
 
 
 def _total(trips: Iterable[dict], key: str):
@@ -150,8 +174,25 @@ def _months_back(day: date, count: int) -> date:
   return date(months // 12, months % 12 + 1, 1)
 
 
-def view(records: Iterable[dict], zone: ZoneInfo, today: date) -> dict:
-  """The last ten weeks and months since the first drive, oldest first, and the newest drives, all by the viewer's calendar."""
+def _marks(trips: list[dict], notes: dict[str, dict]) -> list[dict]:
+  """Every marked moment, newest first: those found in the drives, and presses whose drive hasn't been read or is gone."""
+  marks, found = [], set()
+  for trip in trips:
+    for mark in trip['marks']:
+      found.add(identifier := f"{trip['routeId']}:{mark['monoNs']}")
+      marks.append(mark | {'id': identifier, 'when': trip['when'] + mark['atSeconds'], 'timed': trip['startTime'] is not None})
+  for identifier, note in notes.items():
+    if identifier not in found and note['source'] == 'phone' and note['wallTime'] is not None:
+      # The comma's clock can be weeks behind until GPS sets it, but a press can't be older than its own drive or one with a lower number.
+      floor = max((trip['when'] for trip in trips if trip['routeId'] <= note['routeId']), default=0)
+      timed = note['wallTime'] >= floor
+      marks.append(dict.fromkeys(('speedMph', 'driving', 'before', 'beforeSeconds')) |
+                   {'id': identifier, 'source': 'phone', 'when': note['wallTime'] if timed else floor, 'timed': timed})
+  return sorted((mark | {'word': notes[mark['id']]['word'] if mark['id'] in notes else ''} for mark in marks), key=lambda mark: mark['when'], reverse=True)
+
+
+def view(records: Iterable[dict], zone: ZoneInfo, today: date, notes: dict[str, dict] | None = None) -> dict:
+  """The last ten weeks and months since the first drive, oldest first, and the newest drives and marks, all by the viewer's calendar."""
   trips = _dated(records)
   for trip in trips:
     trip['day'] = datetime.fromtimestamp(trip['when'], zone).date()
@@ -179,6 +220,12 @@ def view(records: Iterable[dict], zone: ZoneInfo, today: date) -> dict:
                        'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
                        'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip]), 'tiresPsi': trip['tiresPsi']}
                       for trip in drives[:MAX_DRIVES]]
+  result['marks'] = []
+  for mark in _marks(trips, notes or {})[:MAX_MARKS]:
+    moment = datetime.fromtimestamp(mark['when'], zone)
+    if moment.date() >= oldest:
+      result['marks'].append({'day': moment.date().isoformat(), 'time': moment.strftime('%H:%M') if mark['timed'] else None,
+                              **{key: mark[key] for key in ('id', 'source', 'speedMph', 'driving', 'before', 'beforeSeconds', 'word')}})
   return result
 
 
@@ -186,12 +233,13 @@ class TripLog:
   """Reads finished drives in the background and answers the page. Read only for the truck."""
 
   def __init__(self, vehicle: Callable[[], str | None], permitted: Callable[[], bool], *, root: Path | None = None, store: Path | None = None,
-               history=None, reader=read_trip, clock=time.time, monotonic=time.monotonic):  # noqa: TID251 today's date; intervals use monotonic
+               marks=None, history=None, reader=read_trip, clock=time.time, monotonic=time.monotonic):  # noqa: TID251 today's date; intervals use monotonic
     """vehicle returns the fingerprint of the running or last known vehicle; permitted is true only while the truck is off."""
     self.vehicle, self.permitted, self.reader, self.clock, self.monotonic = vehicle, permitted, reader, clock, monotonic
     self.history = history if history is not None else DriveHistory(root, max_segments_per_route=MAX_STATS_SEGMENTS_PER_ROUTE,
                                                                     max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES)
     self.store = TripStore(store if store is not None else galaxy_storage_root() / 'trip-log.jsonl')
+    self.marks = marks  # what was marked with the phone, see trip_marks.py
     self.lock = threading.Lock()
     self.closed = threading.Event()
     self.worker: threading.Thread | None = None
@@ -242,7 +290,8 @@ class TripLog:
         with self.lock:
           self.pending, self.reading = len(routes) - done, True
         try:
-          summary = self.reader(Path(self.history.root), route, permitted=self._allowed)
+          pressed = self.marks.times(route['routeId']) if self.marks is not None else ()
+          summary = self.reader(Path(self.history.root), route, permitted=self._allowed, marks=pressed)
         except LogDecodeCancelled:
           return  # The truck was started, or Galaxy stops. This drive is read from its beginning next time.
         except Exception:
@@ -258,7 +307,8 @@ class TripLog:
   def _keep(self, route, summary):
     known = self.store.records.get(route['routeId'])
     if known is not None and (known['seconds'] or 0) > (summary.get('seconds') or 0):
-      summary = known  # Never trade a longer look at a drive for a shorter one.
+      marks = {mark['monoNs']: mark for mark in (*summary.get('marks', ()), *known['marks'])}
+      summary = known | {'marks': [marks[stamp] for stamp in sorted(marks)]}  # Never trade a longer look at a drive for a shorter one.
     with self.lock:
       self.store.append(summary | {'routeId': route['routeId'], 'version': TRIP_VERSION, 'segments': self._logs(route)})
       self.cached = None
@@ -288,11 +338,17 @@ class TripLog:
       raise ValueError('Invalid timezone') from error
     supported = self._supported()
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
+    notes = self.marks.records() if self.marks is not None else {}
     with self.lock:
-      if self.cached is None or self.cached[0] != (timezone, today):
-        self.cached = (timezone, today), view(self.store.records.values(), zone, today)
+      if self.cached is None or self.cached[0] != (timezone, today, notes):
+        self.cached = (timezone, today, notes), view(self.store.records.values(), zone, today, notes)
       state = 'other-vehicle' if supported is False and not self.store.records else 'reading' if self.reading else 'ready'
       return {'schemaVersion': 1, 'state': state, 'pending': self.pending, **self.cached[1]}
+
+  def marked_on_screen(self, identifier: str) -> bool:
+    route, _, mono = identifier.rpartition(':')
+    with self.lock:
+      return route in self.store.records and any(str(mark['monoNs']) == mono for mark in self.store.records[route]['marks'])
 
   def close(self):
     self.closed.set()

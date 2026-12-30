@@ -21,8 +21,8 @@ from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.drive_history import DriveHistory
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.trip_log import PERIODS, TripLog, TripStore, parse_record, view
-from openpilot.starpilot.galaxy.trip_summary import (DASH_FITS, DASH_TOLERANCE, DISTANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER, SIGNALS,
-                                                     SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, read_trip)
+from openpilot.starpilot.galaxy.trip_summary import (DASH_FITS, DASH_TOLERANCE, DISTANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER, SENT_BUS,
+                                                     SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, read_trip)
 from openpilot.starpilot.galaxy.truck_live import BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, OUTSIDE, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS
 
 ROUTE = '0000002a--0123456789'
@@ -35,7 +35,7 @@ def word(value):
 
 
 def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69, exhaust_brake=False, tow=False, coolant_c=90, outside_f=50,
-           tires=(60, 61, 56, 57), counter=1000, cruise=True, without=()):
+           tires=(60, 61, 56, 57), counter=1000, cruise=True, openpilot_speed=False, without=()):
   """One moment of a made-up drive, as the truck would send it."""
   torque = round((torque_nm + 500) / .25)
   result = {
@@ -48,7 +48,9 @@ def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69,
     (TRUCK_BUS, OUTSIDE): (outside_f + 40, round((outside_f - 32) / 1.8) + 40, 0, 0),
     (TRUCK_BUS, TIRES): (0, 0, 0, *tires, 255),
     (TRUCK_BUS, DISTANCE): (0, 0, counter >> 16, counter >> 8 & 0xff, counter & 0xff, 0, 0, 0),
-    (CAMERA_BUS, CRUISE): (0, 0, 0x30 if cruise else 0x10, 0, 0, 0, 0, 0),
+    (CAMERA_BUS, CRUISE): (0x91, 0xb2, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf7),
+    (SENT_BUS, CRUISE): (0x8e, 0x95, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf5) if openpilot_speed else
+                        (0x91, 0xb2, 0x30 if cruise else 0x10, 0xfd, 0, 0, 0x70, 0xf7),
   }
   return {key: bytes(data) for key, data in result.items() if key[1] not in without}
 
@@ -59,8 +61,11 @@ def event(kind, seconds, size=None, valid=True):
   return message
 
 
-def drive(moments, *, start=100.0, steering=False, fingerprint=FINGERPRINT, clock=True):
-  """moments: (seconds, changes) pairs. Every tenth of a second one bus message and one control message."""
+def drive(moments, *, start=100.0, steering=False, fingerprint=FINGERPRINT, clock=True, bookmarks=()):
+  """moments: (seconds, changes) pairs. Every tenth of a second one bus message and one control message.
+
+  Changes are those of frames(), and steering. longActive is always off, as on the truck. bookmarks: seconds after the start with a swipe on the comma.
+  """
   car = event('carParams', start)
   car.carParams.carFingerprint = fingerprint
   yield car
@@ -69,17 +74,23 @@ def drive(moments, *, start=100.0, steering=False, fingerprint=FINGERPRINT, cloc
     early.clocks.wallTimeNanos, late.clocks.wallTimeNanos = 1_774_000_000 * 10**9, round((WALL + .05) * 1e9)
     yield early
     yield late
-  at = start
+  at, bookmarks = start, sorted(bookmarks)
   for seconds, changes in moments:
+    changes = {'steering': steering} | changes
+    active = changes.pop('steering')
     items = frames(**changes)
     for _ in range(round(seconds * 10)):
+      while bookmarks and at >= start + bookmarks[0] - .01:
+        bookmarks.pop(0)
+        yield event('bookmarkButton', at + .002)
+        yield event('userBookmark', at + .002)
       can = event('can', at, len(items) + 1)
       can.can[0].src, can.can[0].address, can.can[0].dat = CAMERA_BUS, SPEED, b'\xff' * 8  # the same number on another bus is something else
       for slot, ((bus, address), data) in enumerate(items.items(), 1):
         can.can[slot].src, can.can[slot].address, can.can[slot].dat = bus, address, data
       yield can
       control = event('carControl', at + .001)
-      control.carControl.latActive = steering
+      control.carControl.latActive = active
       yield control
       at += .1
 
@@ -121,7 +132,7 @@ class SummaryTest(unittest.TestCase):
                       'outsideMinF': 40, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': 1000, 'counterEnd': 1150})
     # The wrong time from before the comma knew it is not used.
     self.assertAlmostEqual(summary['startTime'], WALL, delta=.2)
-    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime'})
+    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks'})
 
   def test_what_was_never_seen_is_unknown_and_never_zero(self):
     for address, keys in ((FUEL_FLOW, ('gallons', 'idleGallons')), (ENGINE, ('idleSeconds', 'horsepowerMax', 'torqueMaxLbFt')),
@@ -132,7 +143,7 @@ class SummaryTest(unittest.TestCase):
       self.assertEqual({key: summary[key] for key in keys}, dict.fromkeys(keys), hex(address))
       self.assertAlmostEqual(summary['miles'], 1.5, delta=.01)
     self.assertIsNone(summarize([(5, {})], clock=False)['startTime'])
-    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime')))
+    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime')) | {'marks': []})
 
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
@@ -229,7 +240,8 @@ class ReadTest(unittest.TestCase):
     self.assertAlmostEqual(read[-1], 120, delta=.3)
     self.assertEqual(read, sorted(set(read)))
     for garbage in (b'\0' * 4096, b'\xff' * 4096):  # what a file system can leave behind the last good block
-      self.assertAlmostEqual(seconds(.6, garbage), read[2], delta=6)  # at most one 64 KB piece less, a tenth of a second in a real log
+      piece = 60 * 65536 / len(data)  # at most one 64 KB piece less, a tenth of a second in a real log
+      self.assertTrue(read[2] - piece - .2 <= seconds(.6, garbage) <= read[2], (piece, read[2]))
 
   def test_nothing_of_another_vehicle_or_an_unreadable_drive(self):
     write_segment(self.root, 0, drive([(5, {})], fingerprint='TOYOTA_PRIUS'))
@@ -262,7 +274,8 @@ def trip(identifier, **changes):
           'idleSeconds': 60.0, 'idleGallons': .01, 'towMiles': 0.0, 'towSeconds': 0.0, 'exhaustBrakeMiles': 0.0, 'exhaustBrakeSeconds': 0.0,
           'steeringSeconds': 600.0, 'cruiseSeconds': 300.0, 'takeovers': 1,
           'coolantMaxF': 199, 'coolantStartF': 60, 'boostMaxPsi': 20, 'horsepowerMax': 300, 'torqueMaxLbFt': 700,
-          'outsideMinF': -5, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': number * 100, 'counterEnd': number * 100 + 100} | changes
+          'outsideMinF': -5, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': number * 100, 'counterEnd': number * 100 + 100,
+          'marks': []} | changes
 
 
 def name(number):
@@ -314,7 +327,7 @@ class StoreTest(unittest.TestCase):
     self.path.parent.mkdir()
     self.path.write_text(json.dumps(old) + '\n' + json.dumps(new) + '\n')
     records = TripStore(self.path).records
-    self.assertEqual(records[name(1)], dict.fromkeys(SUMMARY_KEYS) | {'startTime': None, 'segments': 0} | old)
+    self.assertEqual(records[name(1)], dict.fromkeys(SUMMARY_KEYS) | {'startTime': None, 'segments': 0, 'marks': []} | old)
     self.assertEqual(records[name(2)]['miles'], 10.0)
     self.assertNotIn('somethingNew', records[name(2)])
     # An old summary counts with what it knows and spoils nothing it doesn't.
@@ -335,7 +348,7 @@ class StoreTest(unittest.TestCase):
     self.assertFalse([key for key in SUMMARY_KEYS if any(part in key.lower() for part in places)])
     store = TripStore(self.path)
     store.append(trip(name(1)))
-    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments'})
+    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks'})
 
 
 class ViewTest(unittest.TestCase):
@@ -423,7 +436,7 @@ class LogTest(unittest.TestCase):
     self.routes[number] = {'routeId': name(number), 'segments': [
       {'number': index, 'segmentName': f'{name(number)}--{index}', 'files': {'rlog': True}} for index in range(logs)]}
 
-  def reader(self, root, route, *, permitted):
+  def reader(self, root, route, *, permitted, marks):
     if not permitted():
       raise LogDecodeCancelled
     self.read.append(route['routeId'])

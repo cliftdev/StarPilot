@@ -1,5 +1,5 @@
 /* Truck page: large, steady numbers that read at arm's length. Tabular figures keep changing values from moving. */
-.gx-truck { display: grid; gap: var(--sp-3); max-width: 720px; margin: 0 auto; font-variant-numeric: tabular-nums; }
+.gx-truck { display: grid; gap: var(--sp-3); width: 100%; max-width: 720px; margin: 0 auto; font-variant-numeric: tabular-nums; }
 .gx-truck > .gx-card, .gx-truck__tile.gx-card { margin: 0; padding: var(--sp-4); min-width: 0; }
 .gx-truck p, .gx-truck dl, .gx-truck dd, .gx-truck h3 { margin: 0; }
 .gx-truck small, .gx-truck__label { color: var(--on-surface-variant); font-size: var(--fs-sm); }
@@ -59,4 +59,28 @@
   .gx-truck__modes div { padding: var(--sp-2); }
   .gx-truck__modes dt { font-size: 12px; white-space: normal; }
   .gx-truck__modes dd { font-size: 17px; }
+}
+/* The Mark button itself: it fills the place its page gives it, upright or sideways. */
+.gx-mark { display: block; width: 100%; min-width: 0; min-height: 64px; margin: 0; padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--radius-lg);
+  background: var(--primary); color: var(--on-primary); font: inherit; line-height: 1.2; overflow-wrap: anywhere; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.gx-mark strong { display: block; font-size: 30px; }
+.gx-mark small { display: block; margin-top: 2px; font-size: var(--fs-sm); }
+.gx-mark:active { filter: brightness(.88); }
+.gx-mark:disabled { opacity: .5; cursor: default; }
+.gx-mark.is-saved { background: #14703a; color: #fff; }
+.gx-mark.is-failed { background: #a61b1b; color: #fff; }
+
+/* Its place on the Truck page: for the thumb, always at the same spot above the bottom bar, however long the page is right now. */
+.gx-route-stage:has(.gx-view > .gx-mark) { flex: 1; }
+.gx-route:has(> .gx-view > .gx-mark) { display: grid; align-self: stretch; }
+.gx-view:has(> .gx-mark) { --mark-bottom: calc(var(--bottomnav-height) + var(--sp-5) + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; min-width: 0; }
+.gx-truck:has(+ .gx-mark) { margin-bottom: var(--sp-3); }
+.gx-view > .gx-mark { position: sticky; bottom: var(--mark-bottom); z-index: 2; flex: none; max-width: 720px; min-height: 84px;
+  margin: auto auto 0; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+@media (min-width: 768px) { .gx-view:has(> .gx-mark) { --mark-bottom: calc(var(--sp-6) + env(safe-area-inset-bottom, 0px)); } }
+/* A phone turned sideways is too low for that: here the button is a column of its own on the right and covers nothing. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .gx-view:has(> .gx-mark) { --mark-top: calc(90px + env(safe-area-inset-top, 0px)); display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 156px; column-gap: var(--sp-4);
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
+  .gx-view > .gx-mark { grid-area: 1 / 2 / span 2 / auto; top: var(--mark-top); bottom: auto; align-self: start; height: calc(100dvh - var(--mark-top) - var(--mark-bottom)); margin: 0; box-shadow: none; }
 }

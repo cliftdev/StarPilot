@@ -1,8 +1,10 @@
 import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
+import { TruckFeed } from "./truck.js"
 
-// The Ram's trip log: weeks, months and single drives, read after the fact. Read only and quiet: no alerts, no reminders.
+// The Ram's trip log: weeks, months, single drives and marked moments, read after the fact. Quiet: no alerts, no reminders.
+// Only one thing can be changed, and only while parked: the word for a marked moment.
 const STATES = ["ready", "reading", "other-vehicle"]
 const VALUES = ["miles", "seconds", "gallons", "mpg", "idleSeconds", "idleGallons", "towMiles", "towSeconds", "exhaustBrakeMiles", "exhaustBrakeSeconds",
   "steeringPercent", "cruisePercent", "takeovers", "coolantMaxF", "boostMaxPsi", "horsepowerMax", "torqueMaxLbFt", "outsideMinF", "outsideMaxF"]
@@ -14,11 +16,14 @@ const amounts = item => VALUES.every(key => item[key] === null || finite(item[ke
   (item.tiresPsi === null || Array.isArray(item.tiresPsi) && item.tiresPsi.length === 4 && item.tiresPsi.every(finite))
 const period = item => item && DAY.test(item.start) && DAY.test(item.end) && Number.isSafeInteger(item.drives) && amounts(item)
 const trip = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && amounts(item)
+const driver = value => value === null || Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && ["you", "cruise", "openpilot"].includes(value[1])
+const mark = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && ["phone", "screen"].includes(item.source) &&
+  [item.speedMph, item.beforeSeconds].every(value => value === null || finite(value)) && driver(item.driving) && driver(item.before) && typeof item.word === "string"
 
 export function validTrips(data) {
   return data?.schemaVersion === 1 && STATES.includes(data.state) && Number.isSafeInteger(data.pending) && Number.isSafeInteger(data.drivesLeftOut) &&
     [data.weeks, data.months].every(list => Array.isArray(list) && list.length > 0 && list.length <= 60 && list.every(period)) &&
-    Array.isArray(data.drives) && data.drives.length <= 500 && data.drives.every(trip)
+    Array.isArray(data.drives) && data.drives.length <= 500 && data.drives.every(trip) && Array.isArray(data.marks) && data.marks.length <= 500 && data.marks.every(mark)
 }
 
 export class TripFeed extends SnapshotFeed {
@@ -80,6 +85,20 @@ export const tripName = item => ({
   time: item.time === null ? "" : date(item.day, { hour: "numeric", minute: "2-digit" }, item.time),
 })
 
+const who = ([steering, speed]) => steering
+  ? { openpilot: "openpilot drove", cruise: "openpilot steered, truck's cruise on", you: "openpilot steered, you had the pedals" }[speed]
+  : { openpilot: "you steered, openpilot had the pedals", cruise: "you steered, truck's cruise on", you: "you drove" }[speed]
+
+// Who drove at that moment, and who until then: by the time of the press the driver has often taken over.
+export function driving(item) {
+  if (!item.driving) return ""
+  const ago = item.beforeSeconds
+  return who(item.driving).replace(/^you/, "You") + (item.before ? `. Until ${ago < 90 ? `${Math.round(ago)} s` : `${Math.round(ago / 60)} min`} before: ${who(item.before)}` : "")
+}
+
+export const WORDS = ["jerky", "braked late", "too close", "good"]
+export const MAX_WORD = 60
+
 // A vertical scale with whole steps around the data, never a flat line pressed against an edge.
 export function scale(values, step) {
   const present = values.filter(known)
@@ -132,11 +151,44 @@ const TripFacts = {
     <dd><strong>{{ fact.value }}</strong> {{ fact.unit }}<small v-if="fact.note">{{ fact.note }}</small></dd></div></dl>`,
 }
 
+const TripMarks = {
+  props: { marks: { type: Array, required: true }, parked: { type: Boolean, required: true }, note: { type: String, required: true } },
+  emits: ["open", "word"],
+  data: () => ({ opened: null, own: "" }),
+  methods: {
+    driving, tripName,
+    toggle(mark, open) {
+      if (open) { this.opened = mark.id; this.own = WORDS.includes(mark.word) ? "" : mark.word }
+      else if (this.opened === mark.id) this.opened = null
+      this.$emit("open", this.opened !== null)
+    },
+    save(mark, word) { this.$emit("word", { id: mark.id, word: word.trim() }) },
+  },
+  created() { this.words = WORDS; this.longest = MAX_WORD },
+  beforeUnmount() { this.$emit("open", false) },
+  template: `
+    <section class="gx-card gx-trips__drives gx-trips__marks" aria-label="Marked moments">
+      <h3>{{ marks.length }} marked {{ marks.length === 1 ? 'moment' : 'moments' }}</h3>
+      <details v-for="mark in marks" :key="mark.id" :open="opened === mark.id" @toggle="toggle(mark, $event.target.open)"><summary><span><strong>{{ tripName(mark).day }}</strong><small>{{ tripName(mark).time }}</small></span>
+        <span v-if="mark.speedMph !== null"><strong>{{ mark.speedMph }}</strong> mph</span>
+        <span class="gx-trips__who"><q v-if="mark.word">{{ mark.word }}</q><small>{{ driving(mark) }}</small></span></summary>
+        <div v-if="opened === mark.id" class="gx-trips__word">
+          <template v-if="parked"><div class="gx-actions"><button v-for="word in words" :key="word" type="button" class="gx-btn gx-btn--tonal" :aria-pressed="mark.word === word"
+            @click="save(mark, mark.word === word ? '' : word)">{{ word }}</button></div>
+            <form @submit.prevent="save(mark, own)"><input v-model="own" class="gx-field" type="text" :maxlength="longest" aria-label="Your own words" placeholder="Your own words"><button type="submit" class="gx-btn gx-btn--tonal">Save</button></form></template>
+          <small v-else>You can add a word when the truck is in park.</small>
+          <small role="status">{{ note }}</small>
+          <small>{{ mark.source === 'screen' ? "Marked on the comma's screen" : 'Marked on the phone' }}{{ mark.driving ? '' : '. Speed and driver are added once the drive has been read' }}</small>
+        </div></details>
+    </section>`,
+}
+
 // The page itself, without any connection, so the recorded preview shows exactly the same thing.
 export const TripsView = {
   name: "TripsView",
-  components: { TripChart, TripFacts },
-  props: { data: { type: Object, required: true } },
+  components: { TripChart, TripFacts, TripMarks },
+  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, note: { type: String, default: "" } },
+  emits: ["open", "word"],
   data: () => ({ unit: "weeks", chosen: null, all: false }),
   computed: {
     periods() { return this.data[this.unit] },
@@ -160,6 +212,7 @@ export const TripsView = {
         name: `${periodName(item, this.unit)}: ${known(item.miles) ? miles(item.miles) : 0} miles` }))
     },
     drives() { return this.data.drives.filter(item => item.day >= this.period.start && item.day <= this.period.end) },
+    marks() { return this.data.marks.filter(item => item.day >= this.period.start && item.day <= this.period.end) },
     listed() { return this.all ? this.drives : this.drives.slice(0, SHORT_LIST) },
     mpgSeries() { return [{ key: "one", values: this.periods.map(item => item.mpg) }] },
     hasMpg() { return this.periods.some(item => known(item.mpg)) },
@@ -192,6 +245,7 @@ export const TripsView = {
         <TripFacts v-if="known(period.miles)" :item="period" />
         <small v-if="missed">{{ missed }}</small>
       </section>
+      <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :parked="parked" :note="note" @open="$emit('open', $event)" @word="$emit('word', $event)" />
       <section class="gx-card gx-trips__drives" aria-label="Drives">
         <h3>{{ drives.length }} {{ drives.length === 1 ? 'drive' : 'drives' }}</h3>
         <details v-for="drive in listed" :key="drive.id"><summary><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span>
@@ -214,8 +268,11 @@ export const TripsPage = {
   name: "TripsPage",
   components: { GxState, TripsView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
-  data: () => ({ feed: { status: "loading", data: null, error: "" } }),
-  created() { this.source = new TripFeed({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized }) },
+  data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null }, saved: "" }),
+  created() {
+    this.source = new TripFeed({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
+    this.live = new TruckFeed({ publish: update => { this.truck = update }, unauthorized: this.unauthorized })  // only while a mark is open: is the truck parked?
+  },
   mounted() {
     if (this.mode !== "local") return
     this.visibility = () => { if (document.hidden) this.source.stop(); else this.source.start() }
@@ -225,13 +282,33 @@ export const TripsPage = {
   beforeUnmount() {
     if (this.visibility) document.removeEventListener("visibilitychange", this.visibility)
     this.source.stop()
+    this.live.stop()
+  },
+  methods: {
+    opened(open) {
+      this.saved = ""
+      if (open !== this.live.active) open ? this.live.start() : this.live.stop()
+    },
+    async word(change, fetcher = (...args) => fetch(...args)) {
+      this.saved = "Saving…"
+      try {
+        const response = await fetcher("./api/truck/marks/word", { method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000),
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) })
+        const body = await response.json().catch(() => null)
+        this.saved = response.ok && body?.saved === true ? "Saved" : `Not saved. ${body?.error ?? ""}`.trim()
+      } catch {
+        this.saved = "Not saved. No connection"
+      }
+      if (this.saved === "Saved") await this.source.load()
+    },
   },
   computed: {
     note() {
       const pending = this.feed.data?.state === "reading" ? this.feed.data.pending : 0
       return pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "Drives are added when the truck is off and the comma has power."
     },
-    empty() { return !this.feed.data?.weeks.some(item => known(item.miles)) && !this.feed.data?.months.some(item => known(item.miles)) },
+    parked() { return this.truck.state === "off" || this.truck.values?.gear === "P" },
+    empty() { return !this.feed.data?.marks.length && !this.feed.data?.weeks.some(item => known(item.miles)) && !this.feed.data?.months.some(item => known(item.miles)) },
   },
   template: `
     <div class="gx-view">
@@ -240,6 +317,6 @@ export const TripsPage = {
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the trip log…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="empty" title="No drives yet">The first ones show up a few minutes after the comma has power with the truck off.</GxState>
-      <TripsView v-else :data="feed.data" />
+      <TripsView v-else :data="feed.data" :parked="parked" :note="saved" @open="opened" @word="word" />
     </div>`,
 }

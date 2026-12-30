@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { TripFeed, TripsPage, TripsView, duration, facts, headline, linePaths, missed, periodName, periodTick, scale, tripName, validTrips } from "../web/js/trips.js"
+import { TripFeed, TripsPage, TripsView, WORDS, driving, duration, facts, headline, linePaths, missed, periodName, periodTick, scale, tripName, validTrips } from "../web/js/trips.js"
 
 const amounts = { miles: 123.4, seconds: 14520, gallons: 8.81, mpg: 14, idleSeconds: 3240, idleGallons: .52, towMiles: 19.9, towSeconds: 3840, exhaustBrakeMiles: 0,
   exhaustBrakeSeconds: 0, steeringPercent: 16, cruisePercent: 22, takeovers: 31, coolantMaxF: 207, boostMaxPsi: 25, horsepowerMax: 351, torqueMaxLbFt: 790,
@@ -12,14 +12,18 @@ const weeks = [week("2026-11-30", "2026-12-06"), week("2026-12-07", "2026-12-13"
 const months = [empty("2026-11-01", "2026-11-30"), week("2026-12-01", "2026-12-31")]
 const drive = (id, day, changes = {}) => ({ id, day, time: "20:22", ...amounts, ...changes })
 const drives = [...Array(7)].map((_, index) => drive(`d${index}`, "2026-12-17")).concat(drive("old", "2026-12-01"))
-const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, drivesLeftOut: 0, weeks, months, drives, ...changes })
+const mark = (id, day, changes = {}) => ({ id, day, time: "17:42", source: "phone", speedMph: 68, driving: [false, "you"], before: [true, "cruise"], beforeSeconds: 4.2, word: "", ...changes })
+const marks = [mark("m1", "2026-12-17"), mark("m2", "2026-12-16", { source: "screen", word: "jerky" }), mark("m3", "2026-12-01", { time: null, speedMph: null, driving: null, before: null, beforeSeconds: null })]
+const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, drivesLeftOut: 0, weeks, months, drives, marks, ...changes })
 
 // Only a complete, plausible answer reaches the page.
 assert.ok(validTrips(answer()))
 assert.ok(validTrips(answer({ drives: [], state: "reading", pending: 3 })))
 for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?" }), answer({ pending: "1" }), answer({ weeks: [] }), answer({ months: null }), answer({ drives: null }),
   answer({ weeks: [week("Dec 14", "2026-12-20")] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { miles: "9" })] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { mpg: undefined })] }),
-  answer({ drives: [drive("a", "2026-12-17", { tiresPsi: [60, 60] })] }), answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] })]) {
+  answer({ drives: [drive("a", "2026-12-17", { tiresPsi: [60, 60] })] }), answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] }),
+  answer({ marks: undefined }), ...[{ id: 7 }, { day: "Dec 17" }, { time: "5 PM" }, { source: "?" }, { speedMph: "68" }, { driving: ["you"] }, { driving: [true, "nobody"] }, { driving: undefined },
+    { before: [1, "you"] }, { word: null }].map(changes => answer({ marks: [mark("m", "2026-12-17", changes)] }))]) {
   assert.ok(!validTrips(wrong), JSON.stringify(wrong)?.slice(0, 80))
 }
 
@@ -53,6 +57,13 @@ assert.deepEqual([31, 1, 0, null].map(takeovers => fact("cruise", { takeovers })
 assert.equal(fact("cruise", { cruisePercent: 0 }).note, "")
 assert.deepEqual([missed({ unrecordedMiles: .9 }), missed(amounts)], ["", "11.7 more miles were driven without a recording."])
 
+// Who drove, and who until shortly before: at the press the driver has often taken over.
+assert.deepEqual([[false, "you"], [false, "cruise"], [false, "openpilot"], [true, "you"], [true, "cruise"], [true, "openpilot"]].map(state => driving(mark("m", "", { driving: state, before: null }))),
+  ["You drove", "You steered, truck's cruise on", "You steered, openpilot had the pedals", "openpilot steered, you had the pedals", "openpilot steered, truck's cruise on", "openpilot drove"])
+assert.equal(driving(marks[0]), "You drove. Until 4 s before: openpilot steered, truck's cruise on")
+assert.match(driving(mark("m", "", { beforeSeconds: 110 })), /Until 2 min before/)
+assert.equal(driving(marks[2]), "")
+
 // Charts: whole steps around the data, gaps stay gaps.
 assert.equal(scale([null, null], 1), null)
 assert.deepEqual(scale([14.2, null, 16.1], 1), { low: 14, high: 17, ticks: [14, 15, 16, 17] })
@@ -75,10 +86,12 @@ function mount(data) {
 const view = mount(answer())
 assert.deepEqual([view.name.replace(/\s/g, " "), view.ago, view.selected], ["Dec 14 – 20", "2 weeks ago", 2])  // the newest period with drives, not an empty one
 assert.deepEqual([view.drives.length, view.listed.length], [7, 5])
+assert.deepEqual(view.marks.map(item => item.id), ["m1", "m2"])
 view.all = true
 assert.equal(view.listed.length, 7)
 view.select(0)
 assert.deepEqual([view.selected, view.all, view.drives.map(item => item.id)], [0, false, ["old"]])
+assert.deepEqual(view.marks.map(item => item.id), ["m3"])
 view.select(-1)
 view.select(99)
 assert.equal(view.selected, 0)
@@ -105,11 +118,29 @@ assert.match(requests[0], /^\.\/api\/truck\/trips\?timezone=[A-Za-z_%0-9+-]+$/)
 reply = { ...answer(), weeks: null }
 await feed.load()
 assert.deepEqual([states.at(-1).status, states.at(-1).data], ["unavailable", null])
-const page = { ...TripsPage.data(), unauthorized: () => {} }
+const page = { ...TripsPage.data(), ...TripsPage.methods, unauthorized: () => {} }
 TripsPage.created.call(page)
 page.source.publish({ status: "ready", data: answer(), error: "" })
 page.source.publish({ status: "unavailable", data: null, error: "gone" })
 assert.deepEqual([page.feed.data.drives.length, page.feed.error], [8, "gone"])
+// A word for a mark: only offered while parked, and the page says whether it was saved.
+const parked = truck => TripsPage.computed.parked.call({ truck })
+assert.deepEqual([{ state: "off", values: null }, { state: "current", values: { gear: "P" } }, { state: "current", values: { gear: "D" } }, { state: "current", values: { gear: null } },
+  { state: "waiting", values: null }, { state: "unavailable", values: null }, { state: "other-vehicle", values: null }].map(parked), [true, true, false, false, false, false, false])
+let loads = 0, polls = []
+page.source.load = async () => { loads++ }
+page.live = { active: false, start() { this.active = true; polls.push("start") }, stop() { this.active = false; polls.push("stop") } }
+page.opened(true); page.opened(true); page.opened(false); page.opened(false)
+assert.deepEqual(polls, ["start", "stop"])
+const sent = []
+const say = async answered => { await page.word({ id: "m1", word: "good" }, async (url, options) => { sent.push([url, options.method, options.body]); return answered() }); return page.saved }
+assert.equal(await say(() => ({ ok: true, json: async () => ({ saved: true }) })), "Saved")
+assert.deepEqual([loads, sent[0]], [1, ["./api/truck/marks/word", "POST", '{"id":"m1","word":"good"}']])
+assert.equal(await say(() => ({ ok: false, json: async () => ({ error: "Words can be added while the truck is parked" }) })), "Not saved. Words can be added while the truck is parked")
+assert.equal(await say(() => ({ ok: true, json: async () => { throw new Error() } })), "Not saved.")
+assert.equal(await say(() => { throw new TypeError("gone") }), "Not saved. No connection")
+assert.equal(loads, 1)
+assert.deepEqual(WORDS, ["jerky", "braked late", "too close", "good"])
 reply = { status: 401 }
 await feed.load()
 assert.equal(unauthorized, 1)
@@ -118,13 +149,16 @@ const note = data => TripsPage.computed.note.call({ feed: { data } })
 assert.equal(note(answer({ state: "reading", pending: 1 })), "Reading 1 drive…")
 assert.equal(note(answer({ state: "reading", pending: 3 })), "Reading 3 drives…")
 assert.match(note(answer()), /truck is off/)
-assert.equal(TripsPage.computed.empty.call({ feed: { data: answer({ weeks: weeks.slice(3), months: months.slice(0, 1) }) } }), true)
+assert.equal(TripsPage.computed.empty.call({ feed: { data: answer({ weeks: weeks.slice(3), months: months.slice(0, 1), marks: [] }) } }), true)
+assert.equal(TripsPage.computed.empty.call({ feed: { data: answer({ weeks: weeks.slice(3), months: months.slice(0, 1) }) } }), false)  // a mark is there before its drive has been read
 
-// The page exists, is reachable, and stays quiet: it only reads.
+// The page exists, is reachable, and stays quiet: it reads, and saves one thing, a word for a mark.
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8")
 const app = read("../web/js/app.js"), source = read("../web/js/trips.js")
 assert.match(app, /route\.path === '\/truck\/trips'/)
 assert.match(read("../web/js/truck.js"), /go\('\/truck\/trips'\)/)
 assert.match(read("../web/index.html"), /css\/trips\.css/)
 assert.deepEqual(JSON.parse(read("../web/data/catalog.json")).tools.find(tool => tool.path === "/truck").children.map(child => child.path), ["/truck/trips"])
-assert.doesNotMatch(source, /Audio|vibrate|Notification|alert\(|method:|POST/)
+assert.doesNotMatch(source, /Audio|vibrate|Notification|alert\(/)
+assert.deepEqual(source.match(/\bfetcher\([^,)]*, \{ method: "POST"/g), ['fetcher("./api/truck/marks/word", { method: "POST"'])
+assert.equal(source.match(/POST/g).length, 1)
