@@ -15,13 +15,14 @@ from openpilot.cereal import log
 from openpilot.starpilot.flm.log_decode import (CHUNK_BYTES, EVENT_TRAVERSAL_WORDS, MAX_FULL_RLOG_BYTES, LogDecodeCancelled, LogDecodeError,
                                                 decode_full_rlog_segment)
 from openpilot.starpilot.galaxy.drive_analysis import _Incomplete, _closed_source
+from openpilot.starpilot.galaxy.drive_report import BUTTONS, KINDS, LANE_BUTTON, MILES, SLOW_MPH, DriveReport
 from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, KM_PER_MILE, LITERS_PER_GALLON, OUTSIDE, SENT_BUS, SOURCES,
                                                    SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS, VALUE_MAX_AGE_S, Pedals, _word, decode)
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
-TRIP_VERSION = 2
+TRIP_VERSION = 3
 FUEL_FLOW, DISTANCE = 0x2a0, 0x3ac
 FUEL_FLOW_LITERS_PER_HOUR = 1 / 128
 # Every message this file reads: what is taken from it, and what it was checked against on recorded drives.
@@ -39,6 +40,8 @@ SIGNALS = {
   (CAMERA_BUS, CRUISE): ('cruise on', "openpilot's own cruise state: the same seconds on every drive"),
   (SENT_BUS, CRUISE): ("the same message as the truck got it: with other gas or brake openpilot has the pedals, else the truck's cruise has them",
                        'see truck_live.Pedals'),
+  (TRUCK_BUS, BUTTONS): ('cancel and the two cruise buttons on the wheel, byte 0 bits 0, 6 and 7', 'the cruise goes off within 0.1 s of them'),
+  (TRUCK_BUS, LANE_BUTTON): ('the lane keeping button, byte 7 bit 1', 'the steering goes off with it'),
 }
 # The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).
 DASH_FITS = ((301, 7.78), (93, 7.84), (75, 7.91))
@@ -48,7 +51,7 @@ DASH_TOLERANCE = .02
 GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
-  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8}
+  (TRUCK_BUS, FUEL_FLOW): 6, (TRUCK_BUS, DISTANCE): 5, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8}
 ADDRESSES = frozenset(address for _, address in WANTED)
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -59,7 +62,7 @@ RUNNING_RPM = 400
 # The outside sensor sits in the engine's heat while the truck stands. It has settled after a mile and only at some speed.
 OUTSIDE_AFTER_MILES, OUTSIDE_FROM_MPH = 1.0, 15.0
 MPS_PER_MPH = KM_PER_MILE / 3.6
-RETAIN = frozenset(('can', 'carControl', 'carParams', 'clocks', 'userBookmark'))
+RETAIN = KINDS | frozenset(('can', 'carControl', 'carParams', 'clocks', 'userBookmark'))
 MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
 
 # A mark is often pressed after the event, when the driver has long taken over. So it also says who drove before that.
@@ -101,9 +104,13 @@ class TripSummary:
     self.vehicle = False
     self.coolant_start = self.tires = self.counter_start = self.counter_end = None
     self.cruise_on = False
+    self.report: DriveReport | None = DriveReport()
+    self.miles = dict.fromkeys(MILES, 0.0)
 
   def add(self, event):
     kind, stamp = event.which(), int(event.logMonoTime)
+    if kind == 'carControl' or kind in KINDS:
+      self._report(lambda report: report.add(kind, stamp, event))
     if kind == 'can':
       if self.segment is not None:
         self.segments.append((stamp, self.segment))
@@ -111,6 +118,8 @@ class TripSummary:
       for frame in event.can:
         if frame.address in ADDRESSES and (key := (frame.src, frame.address)) in WANTED:
           self.latest[key] = stamp, bytes(frame.dat)  # a copy: the frame itself would keep the whole log in memory
+          if frame.address in (BUTTONS, LANE_BUTTON) and len(frame.dat) >= WANTED[key]:
+            self._report(lambda report, key=key: report.button(stamp, key[1], self.latest[key][1]))
       if (camera := self._frame(stamp, (CAMERA_BUS, CRUISE), Pedals.MAX_AGE_S)) is not None:
         self.pedals.compare(stamp, camera, self._frame(stamp, (SENT_BUS, CRUISE), Pedals.MAX_AGE_S), self.latest[CAMERA_BUS, CRUISE][0])
       if self.last is None or stamp - self.last >= SAMPLE_NS:
@@ -127,6 +136,16 @@ class TripSummary:
       if str(event.carParams.carFingerprint) != FINGERPRINT:
         raise OtherVehicle
       self.vehicle = True
+
+  def _report(self, use):
+    """The report is an extra: whatever goes wrong in it costs the report and never the trip log's numbers."""
+    if self.report is not None:
+      try:
+        return use(self.report)
+      except LogDecodeCancelled:
+        raise
+      except Exception:
+        self.report = None
 
   def _frame(self, stamp, key, max_age_s=MAX_AGE_S):
     received, data = self.latest.get(key, (None, b''))
@@ -190,6 +209,12 @@ class TripSummary:
       self.cruise_on = active
 
     who = self.pedals.who(stamp, values['cruise'])
+    self._report(lambda report: report.who(stamp, who))
+    if speed is not None:
+      if controls:
+        self.miles['steering' if steering else 'slow'] += speed * hours * (steering or speed < SLOW_MPH)
+      if who in ('openpilot', 'cruise'):
+        self.miles[who] += speed * hours
     who = (steering, who) if controls and who is not None else None
     if not self.driving or self.driving[-1][1] != who:
       self.driving.append((stamp, who))
@@ -231,14 +256,15 @@ class TripSummary:
                        'speedMph': None if self.mph is None else round(self.mph), 'driving': now and list(now),
                        'before': before and list(before), 'beforeSeconds': ended})
 
-  def result(self) -> dict:
+  def result(self, check: Callable[[], None] = lambda: None) -> dict:
     digits = {'miles': 3, 'gallons': 4, 'idleGallons': 4, 'towMiles': 3, 'exhaustBrakeMiles': 3, 'takeovers': None}
     summary = {name: round(self.sums[name], digits.get(name, 1)) if name in self.seen else None for name in SUMS}
     summary |= {name: self.extremes.get(name) for name in (*HIGHEST, *LOWEST)}
     start = (self.first + self.wall_offset_ns) / 1e9 if self.first is not None and self.wall_offset_ns is not None else None
     marks = [mark | {'atSeconds': round((mark['monoNs'] - self.first) / 1e9, 1)} for mark in self.marks] if self.first is not None else []
     return summary | {'startTime': start and round(start, 1), 'coolantStartF': self.coolant_start, 'tiresPsi': self.tires,
-                      'counterStart': self.counter_start, 'counterEnd': self.counter_end, 'marks': marks}
+                      'counterStart': self.counter_start, 'counterEnd': self.counter_end, 'marks': marks,
+                      'report': self._report(lambda report: report.result(self.first, self.miles, check)) if self.first is not None else None}
 
 
 def _until_the_key_went_off(compressed: bytes, codec: str, permitted: Callable[[], bool]) -> list:
@@ -305,4 +331,7 @@ def read_trip(root: Path, route: dict, *, permitted: Callable[[], bool], marks: 
     return None
   if trip.first is None:
     return None
-  return trip.result() | {'segmentsRead': read}
+  def check():
+    if not permitted():
+      raise LogDecodeCancelled('Trip reading cancelled')
+  return trip.result(check) | {'segmentsRead': read}

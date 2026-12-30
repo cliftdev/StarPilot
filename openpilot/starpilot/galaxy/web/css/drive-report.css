@@ -1,0 +1,82 @@
+/* The report of one drive. Three colors with the Dashboard's meaning: openpilot, the truck's cruise, a warning tone for swaying. The driver is neutral. Checked for color blindness on both cards. */
+.gx-report, .gx-report__head { --op: #00a888; --cruise: #338ced; --you: #c9c6d6; --slow: #6d6a82; --sway: #e76624; --off: #d28e05; --band: #3a3750; --well: #211f2f; --dot-ring: #110f21; }
+[data-theme="light"] .gx-report { --cruise: #257de0; --you: #6d6a82; --slow: #a9a6ba; --sway: #e0601c; --off: #a86f00; --band: #d3d4e2; --well: #e6e7f0; --dot-ring: #fbfbfe; }
+.gx-report { display: grid; gap: var(--sp-3); max-width: 720px; margin: 0 auto; }
+.gx-report > .gx-card { margin: 0; padding: var(--sp-3) var(--sp-4); min-width: 0; display: grid; gap: var(--sp-2); }
+.gx-report p, .gx-report dl, .gx-report dd, .gx-report ol { margin: 0; padding: 0; }
+.gx-report h3 { margin: 0; font-size: 18px; line-height: 1.25; }
+.gx-report small { color: var(--on-surface-variant); font-size: 13px; line-height: 1.35; }
+.gx-settings__header.gx-report__head { flex-direction: row; align-items: baseline; max-width: 720px; width: 100%; margin: 0 auto; }
+.gx-report__head h2 { margin: 0; font-size: 20px; line-height: 1.25; }
+.gx-report__head p, .gx-report__pending { margin: 0; color: var(--on-surface-variant); font-size: var(--fs-sm); white-space: nowrap; }
+.gx-report__hero strong { font-size: 40px; line-height: 1; letter-spacing: -.02em; margin-right: 4px; }
+.gx-report__share { display: grid; gap: 4px; }
+.gx-report__bar { display: flex; gap: 2px; height: 18px; }
+.gx-report__bar i { min-width: 3px; border-radius: 4px; }
+.gx-report__key { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; line-height: 1.4; }
+.gx-report__key.is-tight { gap: 2px 10px; }
+.gx-report__key span { white-space: nowrap; }
+.gx-report__key i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; }
+.gx-report i.is-openpilot { background: var(--op); }
+.gx-report i.is-cruise { background: var(--cruise); }
+.gx-report i.is-you { background: var(--you); }
+.gx-report i.is-slow { background: repeating-linear-gradient(135deg, var(--slow) 0 3px, var(--well) 3px 6px); }
+.gx-report i.is-band { background: var(--band); }
+.gx-report__tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
+.gx-report__tiles > div { display: grid; align-content: start; }
+.gx-report__tiles dt { order: 2; color: var(--on-surface-variant); font-size: 13px; line-height: 1.2; }
+.gx-report__tiles dd { font-size: 24px; font-weight: 700; line-height: 1.15; }
+.gx-report__tiles .is-none dd { color: var(--on-surface-variant); font-weight: 500; }
+.gx-report__sway { position: relative; height: 38px; margin: 0 2px; }
+.gx-report__sway::before { content: ""; position: absolute; inset-inline: 0; top: 11px; height: 2px; background: var(--band); }
+.gx-report__sway div { position: absolute; top: 2px; height: 20px; border-radius: 6px; background: var(--band); }
+.gx-report__sway i { position: absolute; top: 8px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--on-surface-variant); }
+.gx-report__sway i.is-now { top: 3px; width: 18px; height: 18px; margin-left: -9px; background: var(--op); box-shadow: 0 0 0 2px var(--dot-ring); }
+.gx-report__sway span { position: absolute; top: 23px; color: var(--on-surface-variant); font-size: 12px; line-height: 15px; white-space: nowrap; }
+.gx-report__sway span:nth-last-child(2) { transform: translateX(-50%); }
+.gx-report__sway span:last-child { right: 0; }
+.gx-report__picture { position: relative; touch-action: pan-y; cursor: crosshair; }
+.gx-report__picture svg { display: block; width: 100%; overflow: visible; }
+.gx-report__picture text { fill: var(--on-surface-variant); font-family: inherit; font-size: 12px; }
+.gx-report__picture rect.is-openpilot { fill: var(--op); }
+.gx-report__picture rect.is-cruise { fill: var(--cruise); }
+.gx-report__picture rect.is-you { fill: var(--you); }
+.gx-report__picture rect.is-slow { fill: url(#gx-report-slow); }
+.gx-report__picture .is-well { fill: var(--well); }
+.gx-report__picture .is-line { fill: var(--slow); }
+.gx-report__picture .is-ground { stroke: var(--band); }
+.gx-report__picture .is-speed { fill: none; stroke: var(--on-surface-variant); stroke-width: 1.8; stroke-linejoin: round; }
+.gx-report__picture .is-cross { stroke: var(--on-surface); }
+.gx-report__picture g path, .gx-report__glyph path { fill: none; stroke: var(--on-surface); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.gx-report .is-sway path { stroke: var(--sway); }
+.gx-report .is-off path { stroke: var(--off); }
+.gx-report .is-weak path { stroke: var(--on-surface-variant); }
+.gx-report .is-braked path { stroke: var(--cruise); fill: var(--cruise); }
+.gx-report .is-mark path { stroke: var(--primary); fill: var(--primary); }
+.gx-report__read { min-height: 40px; font-size: var(--fs-sm); line-height: 20px; }
+.gx-report__read strong { font-variant-numeric: tabular-nums; }
+.gx-report__places ol { list-style: none; }
+.gx-report__places li { display: grid; grid-template-columns: 46px 20px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--glass-border); }
+.gx-report__places li:first-child { border-top: 0; }
+.gx-report__places li.is-mark { margin: 0 calc(-1 * var(--sp-2)); padding: 9px var(--sp-2); border-radius: 8px; background: var(--primary-container); }
+.gx-report__places time { font-weight: 600; font-variant-numeric: tabular-nums; }
+.gx-report__places li > small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gx-report__places span { overflow-wrap: anywhere; }
+.gx-report__glyph { width: 16px; height: 16px; align-self: start; margin-top: 4px; }
+.gx-report .gx-btn { justify-self: start; min-height: var(--touch-target); }
+.gx-report__columns { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.gx-report__columns > div { position: absolute; inset-inline: 0; border-radius: 6px; background: var(--band); opacity: .75; }
+.gx-report__columns > small { position: absolute; left: 0; top: 98px; }
+.gx-report__columns button { position: relative; height: 206px; min-width: 0; padding: 0; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.gx-report__columns button[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--on-surface-variant); }
+.gx-report__columns i { position: absolute; left: 50%; width: min(20px, 70%); transform: translateX(-50%); border-radius: 4px 4px 0 0; }
+.gx-report__columns i.is-dot { width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; background: var(--op); box-shadow: 0 0 0 2px var(--dot-ring); }
+.gx-report__columns i.is-short { top: 160px; width: 10px; height: 2px; border-radius: 0; background: var(--on-surface-variant); }
+.gx-report__columns b { position: absolute; left: 0; inset-block: 0; border-left: 1px dashed var(--on-surface-variant); }
+.gx-report__days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 16px; color: var(--on-surface-variant); font-size: 12px; line-height: 16px; }
+.gx-report__days span { width: 0; white-space: nowrap; }
+.gx-report__about summary { min-height: var(--touch-target); align-content: center; font-weight: 600; cursor: pointer; }
+.gx-report__about p { font-size: var(--fs-sm); }
+/* The same facts as in the trip log's weeks. */
+.gx-report .gx-trips__facts { gap: var(--sp-2) var(--sp-4); }
+@media (max-width: 370px) { .gx-report__hero strong { font-size: 36px; } .gx-report__tiles dt { font-size: 12px; } .gx-report > .gx-card { padding: 10px var(--sp-3); } }

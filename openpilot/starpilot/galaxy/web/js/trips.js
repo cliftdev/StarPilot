@@ -15,7 +15,7 @@ const known = value => value !== null && value !== undefined
 const amounts = item => VALUES.every(key => item[key] === null || finite(item[key])) && finite(item.unrecordedMiles) &&
   (item.tiresPsi === null || Array.isArray(item.tiresPsi) && item.tiresPsi.length === 4 && item.tiresPsi.every(finite))
 const period = item => item && DAY.test(item.start) && DAY.test(item.end) && Number.isSafeInteger(item.drives) && amounts(item)
-const trip = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && amounts(item)
+export const trip = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && amounts(item)
 const driver = value => value === null || Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && ["you", "cruise", "openpilot"].includes(value[1])
 const mark = item => item && typeof item.id === "string" && DAY.test(item.day) && (item.time === null || TIME.test(item.time)) && ["phone", "screen"].includes(item.source) &&
   [item.speedMph, item.beforeSeconds].every(value => value === null || finite(value)) && driver(item.driving) && driver(item.before) && typeof item.word === "string"
@@ -79,6 +79,8 @@ export function facts(item) {
 }
 
 export const missed = item => item.unrecordedMiles >= 1 ? `${miles(item.unrecordedMiles)} more miles were driven without a recording.` : ""
+
+export const shortDay = item => date(item.day, { month: "short", day: "numeric" })
 
 export const tripName = item => ({
   day: date(item.day, { weekday: "short", month: "short", day: "numeric" }),
@@ -144,7 +146,7 @@ const TripChart = {
     </div>`,
 }
 
-const TripFacts = {
+export const TripFacts = {
   props: { item: { type: Object, required: true } },
   computed: { facts() { return facts(this.item) } },
   template: `<dl class="gx-trips__facts"><div v-for="fact in facts" :key="fact.id"><dt>{{ fact.label }}</dt>
@@ -188,7 +190,7 @@ export const TripsView = {
   name: "TripsView",
   components: { TripChart, TripFacts, TripMarks },
   props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, note: { type: String, default: "" } },
-  emits: ["open", "word"],
+  emits: ["open", "word", "drive"],
   data: () => ({ unit: "weeks", chosen: null, all: false }),
   computed: {
     periods() { return this.data[this.unit] },
@@ -222,7 +224,6 @@ export const TripsView = {
   },
   methods: {
     known, number, miles, tripName,
-    headlineOf: headline,
     select(index) {
       if (index < 0 || index >= this.periods.length) return
       this.chosen = this.periods[index].start
@@ -248,9 +249,8 @@ export const TripsView = {
       <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :parked="parked" :note="note" @open="$emit('open', $event)" @word="$emit('word', $event)" />
       <section class="gx-card gx-trips__drives" aria-label="Drives">
         <h3>{{ drives.length }} {{ drives.length === 1 ? 'drive' : 'drives' }}</h3>
-        <details v-for="drive in listed" :key="drive.id"><summary><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span>
-          <span><strong>{{ known(drive.miles) ? miles(drive.miles) : '—' }}</strong> mi<small>{{ known(drive.mpg) ? number(drive.mpg, 1) + ' mpg' : '' }}</small></span></summary>
-          <p class="gx-trips__short"><span v-for="item in [headlineOf(drive)[1], headlineOf(drive)[3]]" :key="item.id"><strong>{{ item.value }}</strong> {{ item.unit }}</span></p><TripFacts :item="drive" /></details>
+        <button v-for="drive in listed" :key="drive.id" type="button" class="gx-trips__drive" @click="$emit('drive', drive.id)"><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span>
+          <span><strong>{{ known(drive.miles) ? miles(drive.miles) : '—' }}</strong> mi<small>{{ known(drive.mpg) ? number(drive.mpg, 1) + ' mpg' : '' }}</small></span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
         <button v-if="drives.length > listed.length" type="button" class="gx-btn gx-btn--tonal" @click="all = true">Show all {{ drives.length }}</button>
         <small v-if="!drives.length">{{ period.drives ? 'The single drives are no longer listed, only their sums.' : 'No drives.' }}</small>
       </section>
@@ -267,7 +267,7 @@ export const TripsView = {
 export const TripsPage = {
   name: "TripsPage",
   components: { GxState, TripsView },
-  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
+  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
   data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null }, saved: "" }),
   created() {
     this.source = new TripFeed({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
@@ -317,6 +317,6 @@ export const TripsPage = {
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the trip log…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="empty" title="No drives yet">The first ones show up a few minutes after the comma has power with the truck off.</GxState>
-      <TripsView v-else :data="feed.data" :parked="parked" :note="saved" @open="opened" @word="word" />
+      <TripsView v-else :data="feed.data" :parked="parked" :note="saved" @open="opened" @word="word" @drive="id => go('/truck/drive/' + id)" />
     </div>`,
 }

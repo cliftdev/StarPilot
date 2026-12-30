@@ -3,7 +3,9 @@
 from datetime import UTC, date, datetime
 import http.client
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import types
@@ -132,7 +134,7 @@ class SummaryTest(unittest.TestCase):
                       'outsideMinF': 40, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': 1000, 'counterEnd': 1150})
     # The wrong time from before the comma knew it is not used.
     self.assertAlmostEqual(summary['startTime'], WALL, delta=.2)
-    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks'})
+    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks', 'report'})
 
   def test_what_was_never_seen_is_unknown_and_never_zero(self):
     for address, keys in ((FUEL_FLOW, ('gallons', 'idleGallons')), (ENGINE, ('idleSeconds', 'horsepowerMax', 'torqueMaxLbFt')),
@@ -143,7 +145,7 @@ class SummaryTest(unittest.TestCase):
       self.assertEqual({key: summary[key] for key in keys}, dict.fromkeys(keys), hex(address))
       self.assertAlmostEqual(summary['miles'], 1.5, delta=.01)
     self.assertIsNone(summarize([(5, {})], clock=False)['startTime'])
-    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime')) | {'marks': []})
+    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'report')) | {'marks': []})
 
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
@@ -275,11 +277,20 @@ def trip(identifier, **changes):
           'steeringSeconds': 600.0, 'cruiseSeconds': 300.0, 'takeovers': 1,
           'coolantMaxF': 199, 'coolantStartF': 60, 'boostMaxPsi': 20, 'horsepowerMax': 300, 'torqueMaxLbFt': 700,
           'outsideMinF': -5, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': number * 100, 'counterEnd': number * 100 + 100,
-          'marks': []} | changes
+          'marks': [], 'report': None} | changes
 
 
 def name(number):
   return f'{number:08x}--0123456789'
+
+
+def report(*, sway=1.0, own=900, software='aaaaaaaaaa', **changes):
+  """A drive's report: ten minutes of straight road, swaying so many times as much as the driver's own hands, and so many seconds of his own."""
+  rows = lambda seconds, level: [[1000, round(4e4 * level * level * (.8 + .1 * (index % 5))), 1] for index in range(seconds // 10)]  # noqa: E731
+  return {'miles': {'steering': 6.0, 'slow': 1.0, 'openpilot': 0.0, 'cruise': 5.0}, 'hands': 1, 'why': {'swing': 1},
+          'gas': 0, 'brake': 0, 'itself': 0, 'attention': 0, 'unknown': 0,
+          'step': 1, 'strip': [[2, 1, 1200]], 'speed': [60] * 120, 'places': [{'t': 30, 'until': 30, 'mph': 60, 'n': 1, 'kind': 'swing'}],
+          'windows': {'openpilot': rows(600, sway), 'you': rows(own, 1.0)}, 'software': software} | changes
 
 
 class StoreTest(unittest.TestCase):
@@ -327,7 +338,7 @@ class StoreTest(unittest.TestCase):
     self.path.parent.mkdir()
     self.path.write_text(json.dumps(old) + '\n' + json.dumps(new) + '\n')
     records = TripStore(self.path).records
-    self.assertEqual(records[name(1)], dict.fromkeys(SUMMARY_KEYS) | {'startTime': None, 'segments': 0, 'marks': []} | old)
+    self.assertEqual(records[name(1)], dict.fromkeys(SUMMARY_KEYS) | {'startTime': None, 'segments': 0, 'marks': [], 'report': None} | old)
     self.assertEqual(records[name(2)]['miles'], 10.0)
     self.assertNotIn('somethingNew', records[name(2)])
     # An old summary counts with what it knows and spoils nothing it doesn't.
@@ -348,7 +359,7 @@ class StoreTest(unittest.TestCase):
     self.assertFalse([key for key in SUMMARY_KEYS if any(part in key.lower() for part in places)])
     store = TripStore(self.path)
     store.append(trip(name(1)))
-    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks'})
+    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks', 'report'})
 
 
 class ViewTest(unittest.TestCase):
@@ -421,6 +432,75 @@ class ViewTest(unittest.TestCase):
     result = view([trip(name(number), startTime=start - number * 3600) for number in range(1000)], self.zone, self.today)
     self.assertEqual((len(result['drives']), result['drivesLeftOut']), (trip_log.MAX_DRIVES, 800))
     self.assertLess(len(json.dumps(result)), 150_000)
+
+
+class ReportViewTest(unittest.TestCase):
+  """The page of one drive, and what it compares it with."""
+  zone = ZoneInfo('America/Boise')
+
+  def records(self, *drives):
+    """Stored drives 1, 2, 3 and so on, each a day after the last. A number is one with a report that swayed so much, None one without."""
+    made = [item if isinstance(item, dict) else {'report': None if item is None else report(sway=item)} for item in drives]
+    return [parse_record(json.dumps(trip(name(number), **item)).encode()) for number, item in enumerate(made, 1)]
+
+  def show(self, records, number=None, notes=None):
+    return trip_log.report_view(records, self.zone, number and name(number), notes)
+
+  def test_the_newest_drive_or_the_one_asked_for(self):
+    records = self.records(1, 1, 1, {'miles': .1, 'report': report()})  # the last one only moved the truck in the driveway
+    self.assertEqual([(answer['drive']['id'], answer['newest']) for answer in
+                      (self.show(records), self.show(records, 3), self.show(records, 1), self.show(records, 4))],
+                     [(name(3), True), (name(3), True), (name(1), False), (name(4), False)])
+    with self.assertRaises(LookupError):
+      self.show(records, 9)
+    self.assertEqual(self.show([])['drive'], None)
+    with self.assertRaises(LookupError):
+      self.show([], 1)
+
+  def test_a_drive_from_before_there_were_reports_still_has_its_numbers(self):
+    answer = self.show(self.records(1, None))
+    self.assertEqual((answer['drive']['miles'], answer['report'], answer['calm']), (10.0, None, None))
+    self.assertEqual([(item['steeringMiles'], item['calm'] and item['calm']['word']) for item in answer['trend']], [(6.0, 'same'), (None, None)])
+    damaged = self.show(self.records(1, {'report': report(hands=-1)}))
+    self.assertEqual((damaged['report'], damaged['calm']), (None, None))
+
+  def test_only_this_drive_and_the_ones_before_it_count(self):
+    records = self.records(1, 1.5, .5, 1, 2)
+    answer = self.show(records, 3)
+    self.assertEqual([item['id'] for item in answer['trend']], [name(1), name(2), name(3)])
+    self.assertEqual((answer['calm']['word'], [round(value, 1) for value in answer['before']]), ('calmer', [1.0, 1.5]))
+    self.assertEqual([item['calm']['word'] for item in self.show(records)['trend']], ['same', 'more', 'calmer', 'same', 'more'])
+
+  def test_his_own_hands_come_from_this_drive_or_earlier_ones_and_never_later_ones(self):
+    first, second = {'report': report(sway=1.5, own=0)}, {'report': report(sway=1.5)}
+    self.assertEqual([self.show(self.records(*order), 2)['calm']['word'] for order in ((first, second), (second, first))], ['more', 'more'])
+    self.assertEqual(self.show(self.records(first, second), 1)['calm'], {'word': 'short', 'minutes': 10.0, 'ratio': None})
+
+  def test_the_last_ten_real_drives(self):
+    answer = self.show(self.records(*[1] * 12, {'miles': 2.0, 'report': report()}, {'miles': 1.0, 'report': report()}))
+    self.assertEqual([item['id'] for item in answer['trend']], [name(number) for number in (*range(4, 13), 14)])
+    self.assertEqual(len(answer['before']), 5)
+
+  def test_a_line_where_the_software_changed(self):
+    new = {'report': report(software='bbbbbbbbbb')}
+    lines = lambda *drives: [item['newSoftware'] for item in self.show(self.records(*drives))['trend']]  # noqa: E731
+    self.assertEqual(lines(1, 1, new, new, 1), [False, False, True, False, True])
+    self.assertEqual(lines(1, None, new), [False, False, True])  # also across a drive without a report
+    self.assertEqual(lines(1, {'report': report(software=None)}, new), [False, False, True])  # or one that doesn't know its software
+    self.assertEqual(lines(None, 1, {'report': report(software=None)}, 1), [False] * 4)
+    self.assertEqual(lines(1, *[new] * 10), [True] + [False] * 9)  # the drive before the first one shown counts too
+
+  def test_the_marks_of_this_drive_with_their_words(self):
+    mark = {'monoNs': 7, 'source': 'phone', 'wallTime': WALL, 'speedMph': 60, 'driving': None, 'before': None, 'beforeSeconds': None, 'atSeconds': 61.7}
+    records = self.records({'marks': [mark, mark | {'monoNs': 8, 'atSeconds': 90}]}, 1)
+    self.assertEqual(self.show(records, 1, {f'{name(1)}:7': {'word': 'jerky'}})['marks'], [{'t': 61, 'word': 'jerky'}, {'t': 90, 'word': ''}])
+    self.assertEqual(self.show(records)['marks'], [])
+
+  def test_the_answer_is_small_and_keeps_the_measurements_to_itself(self):
+    answer = self.show(self.records(*[1] * 30))
+    self.assertFalse({'windows', 'software'} & set(answer['report']))
+    self.assertLess(len(json.dumps(answer)), 8_000)
+    self.assertEqual(set(answer), {'drive', 'newest', 'report', 'calm', 'before', 'trend', 'marks'})
 
 
 class LogTest(unittest.TestCase):
@@ -514,6 +594,57 @@ class LogTest(unittest.TestCase):
       log.scan()
       self.assertEqual(len(self.read), 3)
 
+  def test_a_report_is_added_to_older_drives_and_never_lost_again(self):
+    short, long = report(hands=2), report(hands=5)
+    self.recorded(1)
+    with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION - 1):
+      self.log().scan()
+    log = self.log()
+    self.results[name(1)] = {'miles': 5.0, 'seconds': 600.0, 'startTime': WALL, 'report': short}  # some of its logs can't be read any more
+    log.scan()
+    self.assertEqual((log.store.records[name(1)]['seconds'], json.loads(log.store.records[name(1)]['report'])), (1200, short))
+    self.assertIsNone(log.report()['drive'])  # nothing says when it was
+    for version, seconds, kept in ((1, 1500.0, long), (2, 900.0, long)):
+      with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION + version):
+        self.results[name(1)] = {'miles': 5.0, 'seconds': seconds, 'startTime': WALL, 'report': long if version == 1 else short}
+        log.scan()
+      self.assertEqual(json.loads(log.store.records[name(1)]['report']), kept)
+      self.assertEqual(TripStore(log.store.path).records, log.store.records)
+    self.assertEqual(log.report()['report']['hands'], 5)
+
+  def test_drives_the_version_before_has_read_get_their_report(self):
+    self.recorded(1)
+    log = self.log()
+    log.store.append(trip(name(1), version=2))  # the last one without reports
+    log.scan()
+    self.assertEqual(self.read, [name(1)])
+
+  def test_the_reader_gives_way_and_galaxy_does_not(self):
+    if not sys.platform.startswith('linux'):
+      self.skipTest('one priority per thread is how Linux does it')
+    self.recorded(1)
+    self.assertGreaterEqual(trip_log.READER_NICE, 10)
+    mine, seen = os.getpriority(os.PRIO_PROCESS, 0), []
+    def reader(*_args, **_kwargs):
+      seen.append((threading.get_native_id(), os.getpriority(os.PRIO_PROCESS, threading.get_native_id())))
+      return {'miles': 1.0, 'seconds': 60.0}
+    # Tests often run at a low priority themselves, where nothing would change: so also look at what is asked for.
+    for lower in (mock.Mock(wraps=os.setpriority), mock.Mock(side_effect=PermissionError)):
+      (self.folder / 'trip-log.jsonl').unlink(missing_ok=True)
+      with mock.patch.object(trip_log, 'LOOK_INTERVAL_S', .01), mock.patch.object(trip_log.os, 'setpriority', lower):
+        log = self.log()
+        log.reader = reader
+        log.start()
+        for _ in range(500):
+          if log.store.records:
+            break
+          threading.Event().wait(.01)
+        log.close()
+      self.assertIn(name(1), log.store.records)  # refused or not, it reads
+      self.assertNotEqual(seen[-1][0], threading.get_native_id())
+      self.assertEqual(lower.call_args_list, [mock.call(os.PRIO_PROCESS, seen[-1][0], trip_log.READER_NICE)])
+    self.assertEqual((seen[0][1], os.getpriority(os.PRIO_PROCESS, 0)), (max(mine, trip_log.READER_NICE), mine))
+
   def test_a_drive_without_anything_or_with_an_error_is_not_read_over_and_over(self):
     self.recorded(1)
     self.recorded(2)
@@ -596,7 +727,7 @@ class HTTPTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as folder:
       history = types.SimpleNamespace(root=Path(folder), snapshot=lambda: {'routes': []})
       log = TripLog(lambda: FINGERPRINT, lambda: False, store=Path(folder) / 'trip-log.jsonl', history=history, clock=lambda: WALL)
-      log.store.append(trip(name(1), startTime=WALL))
+      log.store.append(trip(name(1), startTime=WALL, report=report()))
       server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log)
       thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
       thread.start()
@@ -613,7 +744,8 @@ class HTTPTest(unittest.TestCase):
         finally:
           connection.close()
       try:
-        self.assertEqual(request('/api/truck/trips', Forwarded='for=203.0.113.8')[0], 503)
+        for path in ('/api/truck/trips', '/api/truck/trips/report'):
+          self.assertEqual(request(path, Forwarded='for=203.0.113.8')[0], 503)
         self.assertEqual(request('/api/auth/session')[0], 200)
         status, body = request('/api/truck/trips?timezone=' + quote('America/Boise'))
         self.assertEqual((status, body['schemaVersion'], len(body['drives'])), (200, 1, 1))
@@ -621,6 +753,16 @@ class HTTPTest(unittest.TestCase):
         for query in ('timezone=Nowhere', 'other=1', 'timezone=UTC&timezone=UTC'):
           self.assertEqual(request('/api/truck/trips?' + query)[0], 400, query)
         self.assertNotEqual(request('/api/truck/trips', 'POST')[0], 200)
+        status, body = request('/api/truck/trips/report?timezone=' + quote('America/Boise'))
+        self.assertEqual((status, body['schemaVersion'], body['state'], body['drive']['id'], body['report']['hands']), (200, 1, 'ready', name(1), 1))
+        self.assertEqual(request(f'/api/truck/trips/report?drive={name(1)}&timezone=UTC')[1]['drive']['id'], name(1))
+        for query, status in (('timezone=Nowhere', 400), ('other=1', 400), ('drive=a&drive=b', 400),
+                              ('drive=' + name(2), 404), ('drive=../../etc/passwd', 404), ('drive=', 404)):
+          self.assertEqual(request('/api/truck/trips/report?' + query)[0], status, query)
+        self.assertEqual(request('/api/truck/trips?drive=' + name(1))[0], 400)
+        self.assertNotEqual(request('/api/truck/trips/report', 'POST')[0], 200)
+        with mock.patch.object(log, 'report', side_effect=OSError):
+          self.assertEqual(request('/api/truck/trips/report')[0], 503)
         with mock.patch.object(log, 'snapshot', side_effect=OSError):
           self.assertEqual(request('/api/truck/trips')[0], 503)
       finally:

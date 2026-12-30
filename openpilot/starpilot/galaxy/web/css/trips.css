@@ -38,7 +38,11 @@
 .gx-trips__drives summary span + span { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gx-trips__drives summary strong { color: var(--on-surface); font-weight: 600; }
 .gx-trips__drives summary small { display: block; }
-.gx-trips__drives details .gx-trips__facts { padding-bottom: var(--sp-4); }
+.gx-trips__drive { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--touch-target); padding: 10px 0; border: 0;
+  border-top: 1px solid var(--glass-border); background: none; color: var(--on-surface-variant); font: inherit; text-align: left; cursor: pointer; }
+.gx-trips__drive strong { color: var(--on-surface); font-weight: 600; }
+.gx-trips__drive small { display: block; }
+.gx-trips__drive span + span { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gx-trips__drives > .gx-btn { justify-self: start; margin-top: var(--sp-3); min-height: var(--touch-target); }
 .gx-trips__marks summary { flex-wrap: wrap; row-gap: 2px; }
 .gx-trips__marks summary small { display: inline; }
@@ -50,8 +54,6 @@
 .gx-trips__word .gx-btn { min-height: var(--touch-target); }
 .gx-trips__word .gx-btn[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .gx-trips__word form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); }
-.gx-trips__short { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--sp-4); padding: 2px 0 var(--sp-3); color: var(--on-surface-variant); }
-.gx-trips__short strong { color: var(--on-surface); font-size: 20px; }
 .gx-trips__trend > header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-3); color: var(--on-surface-variant); }
 .gx-trips__trend > header h3 { color: var(--on-surface); }
 .gx-trips__trend > header strong { color: var(--on-surface); font-size: 22px; }

@@ -196,6 +196,13 @@
           "availability": "local-only"
         },
         {
+          "name": "Last drive",
+          "path": "/truck/drive",
+          "icon": "bi-signpost-split",
+          "description": "How much openpilot drove, where you stepped in and how calm it was",
+          "availability": "local-only"
+        },
+        {
           "name": "Trip log",
           "path": "/truck/trips",
           "icon": "bi-journal-text",

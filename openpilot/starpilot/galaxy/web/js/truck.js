@@ -242,7 +242,7 @@ export const TruckPage = {
   },
   template: `
     <div class="gx-view">
-      <header class="gx-settings__header gx-page-header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/dashboard')"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
+      <header class="gx-settings__header gx-page-header gx-truck__header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/dashboard')"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/drive')"><i class="bi bi-signpost-split" aria-hidden="true"></i> Last drive</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
       <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" :drives-note="drivesNote" />
       <MarkButton v-if="mode === 'local' && marking" />

@@ -12,18 +12,21 @@ import math
 import os
 from pathlib import Path
 from statistics import median
+import sys
 import threading
 import time
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
+from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, reference
 from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION, read_trip
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.storage import galaxy_storage_root
 
 
-MAX_STORE_BYTES = 16_000_000  # about 25,000 drives
+MAX_STORE_BYTES = 16_000_000  # about 5,000 drives
+READER_NICE = 10  # only for the thread that reads: uploads, the deleter and Galaxy's own pages go first
 LOOK_INTERVAL_S = 10.0
 SCAN_INTERVAL_S = 60.0
 PERMIT_SECONDS = .25
@@ -32,6 +35,8 @@ MAX_DRIVES = 200
 MIN_DRIVE_MILES = .2  # moving the truck in the driveway is no drive; its fuel still counts
 MIN_MPG_MILES = 1.0
 SPEED_BY = ('you', 'cruise', 'openpilot')
+TREND_DRIVES, TREND_MILES = 10, 3.0
+COMPARED_DRIVES, LOOK_BACK_DRIVES = 5, 60
 COLD_COOLANT_F = 110  # below it the truck stood for hours, so its tires were cold too
 
 
@@ -104,6 +109,8 @@ def parse_record(line: bytes) -> dict | None:
   record['tiresPsi'] = tires if isinstance(tires, list) and len(tires) == 4 and all(_number(item, 0) is not None for item in tires) else None
   marks = value.get('marks')
   record['marks'] = [mark for item in marks[:MAX_MARKS] if (mark := _parse_mark(item)) is not None] if isinstance(marks, list) else []
+  # Kept as text: a few kilobytes per drive that only its own page needs, see parse_report.
+  record['report'] = json.dumps(value['report'], separators=(',', ':')) if isinstance(value.get('report'), dict) else None
   return record | {'routeId': value['routeId'], 'startTime': _number(value.get('startTime'), 0),
                    'version': int(_number(value.get('version'), 0) or 0), 'segments': int(_number(value.get('segments'), 0) or 0)}
 
@@ -191,6 +198,65 @@ def _marks(trips: list[dict], notes: dict[str, dict]) -> list[dict]:
   return sorted((mark | {'word': notes[mark['id']]['word'] if mark['id'] in notes else ''} for mark in marks), key=lambda mark: mark['when'], reverse=True)
 
 
+def _drive(trip: dict, zone: ZoneInfo) -> dict:
+  # Day and time are both named here, in one time zone: a page that worked out the time by itself could contradict the day.
+  return {'id': trip['routeId'], 'day': datetime.fromtimestamp(trip['when'], zone).date().isoformat(),
+          'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
+          'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip]), 'tiresPsi': trip['tiresPsi']}
+
+
+def report_view(records: Iterable[dict], zone: ZoneInfo, identifier: str | None = None, notes: dict[str, dict] | None = None) -> dict:
+  """One drive for its own page, the newest one without an identifier: its report, its marks, and the drives before it to compare."""
+  trips = _dated(records)
+  drives = [trip for trip in trips if trip['miles'] >= MIN_DRIVE_MILES]
+  newest = max(drives, key=lambda trip: (trip['when'], trip['counterStart'] or 0), default=None)
+  chosen = newest if identifier is None else next((trip for trip in trips if trip['routeId'] == identifier), None)
+  if chosen is None:
+    if identifier is not None:
+      raise LookupError('Unknown drive')
+    return {'drive': None, 'newest': True, 'report': None, 'calm': None, 'before': [], 'trend': [], 'marks': []}
+  known: dict[int, dict | None] = {}
+  judged: dict[int, dict | None] = {}
+
+  def report(index):
+    if index not in known:
+      known[index] = parse_report(trips[index]['report'])
+    return known[index]
+
+  def word(index):
+    if index not in judged:
+      own: list[list] = []
+      for back in range(index, max(-1, index - LOOK_BACK_DRIVES), -1):
+        if (seen := report(back)) is not None:
+          own.append(seen['windows']['you'])
+          if enough(reference(own)):
+            break
+      judged[index] = calm(report(index)['windows']['openpilot'], reference(own)) if report(index) is not None else None
+    return judged[index]
+
+  place = trips.index(chosen)
+  shown = [index for index in range(place + 1) if index == place or trips[index]['miles'] >= TREND_MILES][-TREND_DRIVES:]
+  before: list[float] = []
+  for index in range(place - 1, max(-1, place - LOOK_BACK_DRIVES), -1):
+    if (earlier := word(index)) is not None and earlier['ratio'] is not None:
+      before.insert(0, earlier['ratio'])
+      if len(before) == COMPARED_DRIVES:
+        break
+  trend = []
+  for index in shown:
+    drive, seen = _drive(trips[index], zone), report(index)
+    software = seen['software'] if seen is not None else None
+    previous = next((found['software'] for back in range(index - 1, max(-1, index - LOOK_BACK_DRIVES), -1)
+                     if (found := report(back)) is not None and found['software'] is not None), None)
+    trend.append({key: drive[key] for key in ('id', 'day', 'time', 'miles')} |
+                 {'steeringMiles': seen['miles']['steering'] if seen is not None else None, 'calm': word(index),
+                  'newSoftware': software is not None and previous is not None and software != previous})
+  marks = [{'t': int(mark['atSeconds']), 'word': (notes or {}).get(f"{chosen['routeId']}:{mark['monoNs']}", {}).get('word', '')} for mark in chosen['marks']]
+  result = report(place)
+  return {'drive': _drive(chosen, zone), 'newest': chosen is newest, 'calm': word(place), 'before': before, 'trend': trend, 'marks': marks,
+          'report': {key: value for key, value in result.items() if key not in ('windows', 'software')} if result is not None else None}
+
+
 def view(records: Iterable[dict], zone: ZoneInfo, today: date, notes: dict[str, dict] | None = None) -> dict:
   """The last ten weeks and months since the first drive, oldest first, and the newest drives and marks, all by the viewer's calendar."""
   trips = _dated(records)
@@ -215,11 +281,7 @@ def view(records: Iterable[dict], zone: ZoneInfo, today: date, notes: dict[str, 
   drives = [trip for trip in trips if trip['miles'] >= MIN_DRIVE_MILES and trip['day'] >= oldest]
   drives.sort(key=lambda trip: (trip['when'], trip['counterStart'] or 0), reverse=True)
   result['drivesLeftOut'] = max(0, len(drives) - MAX_DRIVES)
-  # Day and time are both named here, in one time zone: a page that worked out the time by itself could contradict the day.
-  result['drives'] = [{'id': trip['routeId'], 'day': trip['day'].isoformat(),
-                       'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
-                       'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip]), 'tiresPsi': trip['tiresPsi']}
-                      for trip in drives[:MAX_DRIVES]]
+  result['drives'] = [_drive(trip, zone) for trip in drives[:MAX_DRIVES]]
   result['marks'] = []
   for mark in _marks(trips, notes or {})[:MAX_MARKS]:
     moment = datetime.fromtimestamp(mark['when'], zone)
@@ -308,7 +370,9 @@ class TripLog:
     known = self.store.records.get(route['routeId'])
     if known is not None and (known['seconds'] or 0) > (summary.get('seconds') or 0):
       marks = {mark['monoNs']: mark for mark in (*summary.get('marks', ()), *known['marks'])}
-      summary = known | {'marks': [marks[stamp] for stamp in sorted(marks)]}  # Never trade a longer look at a drive for a shorter one.
+      # Never trade a longer look at a drive for a shorter one.
+      report = json.loads(known['report']) if known['report'] else summary.get('report')
+      summary = known | {'marks': [marks[stamp] for stamp in sorted(marks)], 'report': report}
     with self.lock:
       self.store.append(summary | {'routeId': route['routeId'], 'version': TRIP_VERSION, 'segments': self._logs(route)})
       self.cached = None
@@ -320,6 +384,11 @@ class TripLog:
         self.worker.start()
 
   def _run(self):
+    if sys.platform == 'linux':
+      try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), READER_NICE)  # this thread, not Galaxy
+      except OSError:
+        pass
     next_scan = -math.inf
     while not self.closed.wait(LOOK_INTERVAL_S):
       if self._allowed() and self.monotonic() >= next_scan:
@@ -329,21 +398,35 @@ class TripLog:
           pass  # An unreadable folder or a full disk: the next scan tries again.
         next_scan = self.monotonic() + SCAN_INTERVAL_S
 
-  def snapshot(self, timezone: str = 'UTC') -> dict:
+  @staticmethod
+  def _zone(timezone: str) -> ZoneInfo:
     if type(timezone) is not str or not 1 <= len(timezone) <= 128:
       raise ValueError('Invalid timezone')
     try:
-      zone = ZoneInfo(timezone)
+      return ZoneInfo(timezone)
     except (KeyError, ValueError, OSError) as error:
       raise ValueError('Invalid timezone') from error
-    supported = self._supported()
+
+  def _state(self, supported) -> dict:
+    state = 'other-vehicle' if supported is False and not self.store.records else 'reading' if self.reading else 'ready'
+    return {'schemaVersion': 1, 'state': state, 'pending': self.pending}
+
+  def report(self, timezone: str = 'UTC', drive: str | None = None) -> dict:
+    """The page of one drive, of the newest one without a name. Raises LookupError for a drive that isn't here."""
+    zone, supported = self._zone(timezone), self._supported()
+    notes = self.marks.records() if self.marks is not None else {}
+    with self.lock:
+      records, state = list(self.store.records.values()), self._state(supported)
+    return state | report_view(records, zone, drive, notes)  # takes up to a second, and the reader must not wait for it
+
+  def snapshot(self, timezone: str = 'UTC') -> dict:
+    zone, supported = self._zone(timezone), self._supported()
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
     notes = self.marks.records() if self.marks is not None else {}
     with self.lock:
       if self.cached is None or self.cached[0] != (timezone, today, notes):
         self.cached = (timezone, today, notes), view(self.store.records.values(), zone, today, notes)
-      state = 'other-vehicle' if supported is False and not self.store.records else 'reading' if self.reading else 'ready'
-      return {'schemaVersion': 1, 'state': state, 'pending': self.pending, **self.cached[1]}
+      return self._state(supported) | self.cached[1]
 
   def marked_on_screen(self, identifier: str) -> bool:
     route, _, mono = identifier.rpartition(':')

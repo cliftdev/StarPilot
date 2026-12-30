@@ -1621,17 +1621,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
-      elif path == '/api/truck/trips':
+      elif path in ('/api/truck/trips', '/api/truck/trips/report'):
         if not self.require_session():
           return
+        single = path == '/api/truck/trips/report'
         try:
-          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=1)
-          if query and set(query) != {'timezone'}:
-            raise ValueError('Invalid timezone query')
-          result = trips_owner().snapshot(**{key: values[0] for key, values in query.items()})
+          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=2)
+          if not set(query) <= ({'timezone', 'drive'} if single else {'timezone'}) or any(len(values) != 1 for values in query.values()):
+            raise ValueError('Invalid trip query')
+          choice = {key: values[0] for key, values in query.items()}
+          result = trips_owner().report(**choice) if single else trips_owner().snapshot(**choice)
         except ValueError:
           if self.require_session():
             self.json(400, {'error': 'Invalid timezone'})
+        except LookupError:
+          if self.require_session():
+            self.json(404, {'error': "This drive isn't in the trip log"})
         except (OSError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'The trip log is unavailable'})

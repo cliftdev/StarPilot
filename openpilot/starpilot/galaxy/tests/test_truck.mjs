@@ -168,6 +168,7 @@ for (const [status, body] of [[401, {}], [503, { code: "setup_required" }]]) {
 assert.equal(TruckPage.data().live.old, false)
 assert.equal(TruckPage.props.go.required, true)
 assert.match(TruckPage.template, /@click="go\('\/truck\/trips'\)"/)
+assert.match(TruckPage.template, /@click="go\('\/truck\/drive'\)"/)  // the newest drive's report is one tap away
 assert.match(readFileSync(new URL("../web/js/app.js", import.meta.url), "utf8"), /<TruckPage [^>]*:go="go"/)
 
 // The page only shows: no button, no handler, and nothing in it can send anything.
