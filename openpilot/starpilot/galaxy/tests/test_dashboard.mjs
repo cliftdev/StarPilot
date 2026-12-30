@@ -222,13 +222,19 @@ function phone({ vendor = "Google Inc.", wakeLock, refuse = false } = {}) {
 {
   const listeners = {}, calls = []
   globalThis.document = { hidden: false, querySelector: () => null, addEventListener: (name, fn) => { listeners[name] = fn }, removeEventListener: name => { delete listeners[name] } }
-  const page = mode => ({ mode, feed: { start: () => calls.push("feed on"), stop: () => calls.push("feed off") }, awake: { start: () => calls.push("awake on"), stop: () => calls.push("awake off") } })
+  const page = mode => ({ mode, feed: { start: () => calls.push("feed on"), stop: () => calls.push("feed off") }, park: { stop: () => calls.push("park off") }, resting: false, awake: { start: () => calls.push("awake on"), stop: () => calls.push("awake off") } })
   const local = page("local")
   DashboardPage.mounted.call(local); assert.deepEqual(calls.splice(0), ["feed on", "awake on"])
   document.hidden = true; listeners.visibilitychange(); assert.deepEqual(calls.splice(0), ["feed off", "awake off"])
   document.hidden = false; listeners.visibilitychange(); calls.length = 0
-  DashboardPage.beforeUnmount.call(local); assert.deepEqual([calls.splice(0), listeners], [["feed off", "awake off"], {}])
+  DashboardPage.beforeUnmount.call(local); assert.deepEqual([calls.splice(0), listeners], [["feed off", "park off", "awake off"], {}])
   DashboardPage.mounted.call(page("offline-preview")); assert.deepEqual([calls, listeners], [[], {}])
+  // A report over a dark comma stays, but the phone's screen may go off. Until the comma answers again.
+  const rests = (report, age) => DashboardPage.computed.resting.call({ report, live: { age } })
+  assert.deepEqual([rests(null, GONE_MS), rests({}, 0), rests({}, OLD_MS), rests({}, GONE_MS)], [false, false, false, true])
+  for (const resting of [true, false]) DashboardPage.watch.resting.call(local, resting)
+  assert.deepEqual(calls.splice(0), ["awake off", "awake on"])
+  local.resting = true; DashboardPage.mounted.call(local); assert.deepEqual(calls.splice(0), ["feed on"]) // looked at again an hour later
 }
 assert.equal(DashboardPage.template.match(/<MarkButton/g).length, 1)
 assert.match(DashboardPage.template, /@close="go\('\/truck'\)"/)

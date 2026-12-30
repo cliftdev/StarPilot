@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -305,7 +306,8 @@ class IpcTest(unittest.TestCase):
       owner = GalaxyAccessOwner(Path(directory) / 'access')
       owner.configure('password123', lambda: True)
       source = TruckLive(lambda: FINGERPRINT)
-      server = make_server(port=0, owner=owner, truck=source)
+      trips = types.SimpleNamespace(newest=lambda: None)
+      server = make_server(port=0, owner=owner, truck=source, trips=trips)
       thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
       thread.start()
 
@@ -333,6 +335,13 @@ class IpcTest(unittest.TestCase):
           time.sleep(.02)
         self.assertEqual({key: value for key, value in result['rows'][0].items() if key != 'ms'}, project(truck(), messages(), lambda cruise: 'cruise'))
         self.assertNotIn('rows', request('/api/truck/live', cookie)[1])
+        self.assertIsNone(result['report'])
+        trips.newest = lambda: {'drive': 'a', 'made': 3, 'miles': 2.5}
+        self.assertEqual(request('/api/truck/dashboard?after=0', cookie)[1]['report'], trips.newest())
+        for trouble in (OSError, RuntimeError, KeyError, MemoryError, TypeError):  # the numbers go on whatever happens to the report
+          trips.newest = mock.Mock(side_effect=trouble)
+          status, result, _ = request('/api/truck/dashboard?after=0', cookie)
+          self.assertEqual((status, result['report'], bool(result['rows'])), (200, None, True), trouble)
       finally:
         server.shutdown()
         thread.join(2)

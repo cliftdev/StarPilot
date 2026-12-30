@@ -529,10 +529,20 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.storage import galaxy_storage_root
         params = Params()
         marks = TripMarks(lambda: params.get('CurrentRoute'), history.root, galaxy_storage_root() / 'trip-marks.jsonl')
-        # The same rule as for the drive statistics: the truck is off, or the comma was put offroad by hand.
+        # The same rule as for the drive statistics: the truck is off, or the comma was put offroad by hand. During a drive see trip_reader.Road.
         trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root, marks=marks)
       server.trips_source = trips_source
       return trips_source
+
+  def newest_report():
+    """The Dashboard goes on without the trip log."""
+    try:
+      return trips_owner().newest()
+    except Exception:
+      return None
+
+  def ignored_drives():
+    return [drive['routeId'] for drive in statistics_owner().snapshot()['recentDrives'] if drive['ignored']]
 
   def local_media():
     nonlocal recording_media_source
@@ -1615,9 +1625,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           after = int(query[1])
         try:
           result = truck_status(after)
+          if after is not None:
+            result['report'] = newest_report()
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path == '/api/truck/drives':
+        if not self.require_session():
+          return
+        try:
+          result = trips_owner().last_drives(ignored_drives())
+        except (OSError, RuntimeError, ValueError, KeyError):
+          if self.require_session():
+            self.json(503, {'error': 'The last drives are unavailable'})
         else:
           if self.require_session():
             self.json(200, result)

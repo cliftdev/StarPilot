@@ -14,13 +14,13 @@ from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy import trip_log, trip_marks
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
-from openpilot.starpilot.galaxy.drive_history import DriveHistory
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import ROUTE, WALL, drive, name, trip, write_segment
 from openpilot.starpilot.galaxy.tests.test_truck_live import can_event
 from openpilot.starpilot.galaxy.trip_log import TripLog, TripStore, view
 from openpilot.starpilot.galaxy.trip_marks import MARK_VERSION, MarkStore, NotRecording, TripMarks, parse_mark
-from openpilot.starpilot.galaxy.trip_summary import TripSummary, read_trip
+from openpilot.starpilot.galaxy.trip_reader import Work, read_drive
+from openpilot.starpilot.galaxy.trip_summary import TripSummary
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.system.loggerd import deleter
 from openpilot.system.loggerd.storage_roots import recording_roots
@@ -289,9 +289,8 @@ class RecordingTest(unittest.TestCase):
       root = Path(folder)
       for number in (2, 3, 4):
         write_segment(root, number, drive([(60, OPENPILOT)], start=60 * number, bookmarks=(7,) if number == 3 else ()))
-      route = DriveHistory(root).snapshot()['routes'][0]
       pressed = [round(at * 1e9) for at in (60 * 2 + 31.4, 60 * 3 - .04, 60 * 4 + .02, 60 * 4 + 59.9)]
-      marks = read_trip(root, route, permitted=lambda: True, marks=pressed)['marks']
+      marks = read_drive(root, ROUTE, marks=pressed)['marks']
     self.assertEqual([(mark['source'], mark['segment'], mark['second']) for mark in marks],
                      [('phone', 2, 31.4), ('phone', 2, 60), ('screen', 3, 7), ('phone', 4, 0), ('phone', 4, 59.9)])
 
@@ -350,24 +349,52 @@ class ListTest(unittest.TestCase):
     self.assertEqual([(mark['monoNs'], mark['driving'], mark['before'], mark['speedMph']) for mark in record['marks'][1:]], [(7, None, None, None)])
 
 
+PARKED = types.SimpleNamespace(look=lambda: None, driving=lambda: False, pace=lambda off, while_driving: 'parked' if off else 'stop')
+
+
+class InProcess:
+  """What the reader's process does, without the process."""
+
+  def __init__(self, root, folder):
+    self.answers = []
+    self.work = Work(root, folder, self.answers.append)
+
+  def turn(self, pace, live, old, marks):
+    self.work.order(live, old, marks)
+    while self.work.step():
+      pass
+    answers, self.answers[:] = list(self.answers), []
+    return answers
+
+  def unfinished(self):
+    return set()
+
+  def forget(self, route):
+    pass
+
+  def close(self):
+    pass
+
+
 class TogetherTest(MarksCase):
   def test_a_drive_read_before_there_were_marks_is_read_again(self):
     write_segment(self.root, 0, drive([(70, OPENPILOT)], start=100, bookmarks=(35,)))
     store = self.path.with_name('trip-log.jsonl')
     TripStore(store).append({key: value for key, value in trip(ROUTE, version=1, segments=1, seconds=70.0).items() if key != 'marks'})
-    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=store, marks=self.marks, clock=lambda: WALL)
+    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=store, marks=self.marks, clock=lambda: WALL,
+                  reader=InProcess(self.root, self.path.parent), road=PARKED)
     self.addCleanup(log.close)
     self.assertEqual(log.snapshot()['marks'], [])
-    log.scan()
+    log.turn()
     self.assertEqual([mark['source'] for mark in log.snapshot()['marks']], ['screen'])
 
   def test_marks_of_a_shorter_look_join_those_of_the_longer_one(self):
-    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=self.path.with_name('trip-log.jsonl'), marks=self.marks, clock=lambda: WALL)
+    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=self.path.with_name('trip-log.jsonl'), marks=self.marks, clock=lambda: WALL,
+                  reader=InProcess(self.root, self.path.parent), road=PARKED)
     self.addCleanup(log.close)
     marks = [{'monoNs': at, 'atSeconds': at, 'source': 'phone', 'speedMph': speed} for at, speed in ((5, 50), (9, 60), (7, None), (5, None))]
-    route = {'routeId': ROUTE, 'segments': []}
-    log._keep(route, {'miles': 5.0, 'seconds': 100.0, 'marks': marks[:2]})
-    log._keep(route, {'miles': 1.0, 'seconds': 10.0, 'marks': marks[2:]})
+    log._keep(ROUTE, 2, {'miles': 5.0, 'seconds': 100.0, 'marks': marks[:2]})
+    log._keep(ROUTE, 2, {'miles': 1.0, 'seconds': 10.0, 'marks': marks[2:]})
     kept = log.store.records[ROUTE]
     self.assertEqual((kept['miles'], [(mark['monoNs'], mark['speedMph']) for mark in kept['marks']]), (5.0, [(5, 50), (7, None), (9, 60)]))
 
@@ -380,10 +407,11 @@ class TogetherTest(MarksCase):
       file.unlink()
     (self.root / f'{ROUTE}--0').rmdir()
     write_segment(self.root, 0, drive([(20, OPENPILOT), (20, ME)], start=100, bookmarks=(35,)))
-    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=self.path.with_name('trip-log.jsonl'), marks=self.marks, clock=lambda: WALL)
+    log = TripLog(lambda: FINGERPRINT, lambda: True, root=self.root, store=self.path.with_name('trip-log.jsonl'), marks=self.marks, clock=lambda: WALL,
+                  reader=InProcess(self.root, self.path.parent), road=PARKED)
     self.addCleanup(log.close)
     self.assertEqual([mark['driving'] for mark in log.snapshot()['marks']], [None])
-    log.scan()
+    log.turn()
     swipe, press = log.snapshot()['marks']
     self.assertEqual((press['id'], press['speedMph'], press['before'], press['beforeSeconds'], swipe['source']), (pressed, 60, [True, 'cruise'], 8, 'screen'))
     self.assertTrue(log.marked_on_screen(swipe['id']))

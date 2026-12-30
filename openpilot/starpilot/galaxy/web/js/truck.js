@@ -1,5 +1,5 @@
 import { displayLocale } from "./localization.js"
-import { DriveStatsFeed } from "./drive-stats.js"
+import { SnapshotFeed } from "./snapshot-feed.js"
 import { MarkButton, markable } from "./mark.js"
 import { GxState } from "./state.js"
 
@@ -143,11 +143,22 @@ export function doorSummary(values) {
     lock: locked === null ? "—" : locked ? "Locked" : "Unlocked" }
 }
 
-export function driveRows(stats, limit = 5) {
+const amount = value => value === null || Number.isFinite(value)
+export class LastDrivesFeed extends SnapshotFeed {
+  static interval = 60000
+  static endpoint = "./api/truck/drives"
+  static subject = "the last drives"
+  static unavailable = "The last drives are unavailable."
+  static invalid = "The last drives are unavailable."
+  static valid = data => data?.schemaVersion === 1 && Array.isArray(data.drives) && data.drives.length <= 20 && data.drives.every(drive => typeof drive?.routeId === "string" &&
+    ["startTime", "distanceMeters", "durationSeconds"].every(key => Number.isFinite(drive[key])) && ["steeringPercent", "cruisePercent", "takeovers"].every(key => amount(drive[key])))
+}
+
+export function driveRows(last) {
   const percent = value => value === null || value === undefined ? null : Math.round(value)
   const date = seconds => seconds === null ? "Date unknown" : new Intl.DateTimeFormat(displayLocale(),
     { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(seconds * 1000))
-  return (stats?.recentDrives ?? []).filter(drive => (drive.complete || drive.partial) && !drive.ignored).slice(0, limit).map(drive => ({
+  return (last?.drives ?? []).map(drive => ({
     id: drive.routeId, date: date(drive.startTime), miles: shown(drive.distanceMeters, meters => oneDigit(meters / 1609.344)),
     minutes: shown(drive.durationSeconds, seconds => whole(seconds / 60)),
     steering: percent(drive.steeringPercent), cruise: percent(drive.cruisePercent), takeovers: drive.takeovers ?? null,
@@ -164,8 +175,7 @@ const MESSAGES = {
 // The page itself, without any connection, so the recorded preview shows exactly the same thing.
 export const TruckView = {
   name: "TruckView",
-  props: { state: { type: String, required: true }, values: { type: Object, default: null }, old: { type: Boolean, default: false }, drives: { type: Array, default: () => [] },
-    drivesNote: { type: String, default: "" } },
+  props: { state: { type: String, required: true }, values: { type: Object, default: null }, old: { type: Boolean, default: false }, drives: { type: Array, default: () => [] } },
   computed: {
     tiles() { return truckTiles(this.values) },
     modes() { return truckModes(this.values) },
@@ -205,7 +215,6 @@ export const TruckView = {
           <p v-if="drive.cruise">You took over <strong>{{ drive.takeovers === null ? '—' : drive.takeovers }}</strong> {{ drive.takeovers === 1 ? 'time' : 'times' }}</p>
         </article>
         <small v-if="drives.some(drive => drive.cruise)">Took over: cruise was switched off while driving.</small>
-        <small v-if="drivesNote">{{ drivesNote }}</small>
       </section>
     </div>`,
 }
@@ -214,10 +223,10 @@ export const TruckPage = {
   name: "TruckPage",
   components: { GxState, MarkButton, TruckView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
-  data: () => ({ live: { state: "waiting", values: null, old: false }, stats: null, marking: false }),
+  data: () => ({ live: { state: "waiting", values: null, old: false }, last: null, marking: false }),
   created() {
     this.feed = new TruckFeed({ publish: live => { this.live = live; this.marking = markable(live.state, this.marking) }, unauthorized: this.unauthorized })
-    this.history = new DriveStatsFeed({ publish: update => { this.stats = update.data }, unauthorized: this.unauthorized })
+    this.history = new LastDrivesFeed({ publish: update => { this.last = update.data ?? this.last }, unauthorized: this.unauthorized })
   },
   mounted() {
     if (this.mode !== "local") return
@@ -234,17 +243,13 @@ export const TruckPage = {
     this.history.stop()
   },
   computed: {
-    drives() { return driveRows(this.stats) },
-    drivesNote() {
-      const pending = this.stats?.analysis?.pending
-      return pending ? "Newer drives are added while the truck is parked and the comma has power." : ""
-    },
+    drives() { return driveRows(this.last) },
   },
   template: `
     <div class="gx-view">
       <header class="gx-settings__header gx-page-header gx-truck__header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/dashboard')"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/drive')"><i class="bi bi-signpost-split" aria-hidden="true"></i> Last drive</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
-      <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" :drives-note="drivesNote" />
+      <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" />
       <MarkButton v-if="mode === 'local' && marking" />
     </div>`,
 }

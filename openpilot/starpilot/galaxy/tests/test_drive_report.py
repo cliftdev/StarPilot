@@ -1,22 +1,21 @@
 """The report of one drive, on made-up drives with known answers."""
 
 from array import array
+from bisect import bisect_right
 import json
 from pathlib import Path
 import tempfile
-import tracemalloc
 import unittest
 from unittest import mock
 
 import numpy as np
 
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.galaxy import drive_report
-from openpilot.starpilot.galaxy.drive_history import DriveHistory
 from openpilot.starpilot.galaxy.drive_report import (BUTTONS, CELLS, HZ, KINDS, LANE_BUTTON, MAX_PLACES, MAX_WINDOWS, MPH, OWN_S, DriveReport, calm, enough,
                                                      parse_report, reference)
-from openpilot.starpilot.galaxy.tests.test_trip_log import drive, event, summarize, write_segment
-from openpilot.starpilot.galaxy.trip_summary import RETAIN, TripSummary, read_trip
+from openpilot.starpilot.galaxy.tests.test_trip_log import ROUTE, drive, event, summarize, write_segment
+from openpilot.starpilot.galaxy.trip_reader import read_drive
+from openpilot.starpilot.galaxy.trip_summary import RETAIN, TripSummary
 
 START = 1000.0
 MILES = {'steering': 1.0, 'slow': 0.0, 'openpilot': 0.0, 'cruise': 1.0}
@@ -61,8 +60,8 @@ def curve(aside):
   return {'mph': lambda t: np.where(t < 5, 0, 70), 'yaw': lambda t: np.where(t < 5, 0, aside / (70 / MPH))}
 
 
-def result(*args, check=lambda: None, **kwargs):
-  return made(*args, **kwargs).result(round(START * 1e9), MILES, check)
+def result(*args, **kwargs):
+  return made(*args, **kwargs).result(round(START * 1e9), MILES)
 
 
 def kinds(report):
@@ -251,7 +250,7 @@ class SwayTest(unittest.TestCase):
     turned = np.column_stack((raw[:, 0] * np.cos(lean) + .02, raw[:, 1] - .03, raw[:, 0] * np.sin(lean) + .05))
     _fill(report.gyro, np.frombuffer(report.gyro.times), *turned.T)
     _fill(report.accelerometer, np.frombuffer(report.accelerometer.times), 9.81 * np.cos(lean), 0, 9.81 * np.sin(lean))
-    self.assertAlmostEqual(self.level(report.result(round(START * 1e9), MILES, lambda: None)['windows']['openpilot']), .1 / 2 ** .5, delta=.004)
+    self.assertAlmostEqual(self.level(report.result(round(START * 1e9), MILES)['windows']['openpilot']), .1 / 2 ** .5, delta=.004)
 
   def test_whose_hands_and_what_is_left_out(self):
     for steering, rows in ((0, (False, True)), (1, (True, False))):
@@ -283,17 +282,46 @@ class DriveTest(unittest.TestCase):
           'yaw': lambda t: wave(.05, .4)(t) * (1 + 8 * np.exp(-(((t % 300 - 150) / 6) ** 2))),
           'cruise': lambda t: t % 407 > 5, 'steering': lambda t: t % 407 > 7, 'openpilot': lambda t: t % 900 > 450, 'strength': lambda t: t % 151 < 4}
 
-  def test_it_does_not_matter_where_a_drive_is_cut_into_pieces(self):
-    with mock.patch.object(drive_report, 'CORE_S', 10**6):
+  def test_it_does_not_matter_how_much_is_worked_out_at_once(self):
+    with mock.patch.object(drive_report, 'PART_S', 10**6):
       whole = result(2000, **self.busy)
     self.assertGreater(len(whole['places']), 30)
-    for core in (340, 420, 1067):  # 340 cuts at the end of a push at 680, 420 at the start of the gas
-      with mock.patch.object(drive_report, 'CORE_S', core):
+    for part in (60, 340, 420):  # 340 cuts at the end of a push at 680, 420 at the start of the gas
+      with mock.patch.object(drive_report, 'PART_S', part):
         pieces = result(2000, **self.busy)
       for key in whole.keys() - {'windows', 'places'}:
-        self.assertEqual(pieces[key], whole[key], (core, key))
-      self.assertEqual([(place['kind'], place['n']) for place in pieces['places']], [(place['kind'], place['n']) for place in whole['places']], core)
+        self.assertEqual(pieces[key], whole[key], (part, key))
+      kept, all_of_them = ([(place['kind'], place['n']) for place in report['places']] for report in (pieces, whole))
+      self.assertEqual(kept, all_of_them, part)
       self.assertAlmostEqual(SwayTest.level(pieces['windows']['openpilot']), SwayTest.level(whole['windows']['openpilot']), delta=.0005)
+
+  SERIES = ('car', 'flags', 'sent', 'gyro', 'accelerometer', 'lanes', 'lead', 'pedals')
+
+  def grow(self, whole, growing, until):
+    """What of the whole drive has come in until then."""
+    for name in self.SERIES:
+      source, target = getattr(whole, name), getattr(growing, name)
+      while source.times and source.times[0] <= START + until:
+        count = bisect_right(source.times, START + until)
+        target.times.extend(source.times[:count])
+        target.rows.extend(source.rows[:count * source.width])
+        del source.times[:count], source.rows[:count * source.width]
+
+  def test_a_report_that_grows_with_the_drive_is_the_same_at_every_moment(self):
+    whole, growing, first = made(900, **self.busy), DriveReport(), round(START * 1e9)
+    most = 0
+    for until in range(7, 900, 7):
+      self.grow(whole, growing, until)
+      growing.settle(first)
+      most = max(most, len(growing.car.times))
+      if until in (63, 245, 490, 700):
+        before = growing.found.copy()
+        self.assertEqual(growing.result(first, MILES), result(until + .01, **self.busy), until)
+        self.assertEqual((growing.found.events, growing.found.states), (before.events, before.states))  # asking changes nothing
+        self.assertEqual(growing.found.minutes, before.minutes)
+    self.grow(whole, growing, 900)
+    self.assertEqual(growing.result(first, MILES), result(900, **self.busy))
+    self.assertLess(most, (drive_report.BEFORE_S + drive_report.AFTER_S + 2 * drive_report.PART_S + 15) * HZ)  # and what is settled is forgotten
 
   def test_the_longest_drive_stays_a_small_report(self):
     report = result(3 * 3600, **self.busy)
@@ -304,41 +332,20 @@ class DriveTest(unittest.TestCase):
     self.assertEqual(sum(run[2] for run in report['strip']) * report['step'], 3 * 3600)
     self.assertEqual(parse_report(json.dumps(report)), report)
 
-  def test_memory_does_not_grow_with_the_drive(self):
-    peaks = []
-    for minutes in (30, 90):
-      report = made(minutes * 60, **self.busy)
-      tracemalloc.start()
-      report.result(round(START * 1e9), MILES, lambda: None)
-      peaks.append(tracemalloc.get_traced_memory()[1] / 1e6)
-      tracemalloc.stop()
-    self.assertLess(peaks[1], 60)
-    self.assertLess(peaks[1], peaks[0] * 1.5)
+  def test_a_minute_takes_little_memory(self):
     a_minute = sum(len(series.times) * series.times.itemsize + len(series.rows) * series.rows.itemsize for
                    series in vars(made(60)).values() if hasattr(series, 'times'))
     self.assertLess(a_minute, 500_000)
 
-  def test_starting_the_truck_ends_the_work_at_every_question(self):
-    asked = []
-    result(2000, check=lambda: asked.append(1), **self.busy)
-    self.assertGreater(len(asked), 12)
-    for last in range(len(asked)):
-      left = iter(range(last))
-      def check(left=left):
-        if next(left, None) is None:
-          raise LogDecodeCancelled
-      with self.assertRaises(LogDecodeCancelled):
-        result(2000, check=check, **self.busy)
-
   def test_too_little_is_no_report(self):
     self.assertIsNone(result(5))
-    self.assertIsNone(DriveReport().result(0, MILES, lambda: None))
+    self.assertIsNone(DriveReport().result(0, MILES))
     empty = made(60)
     empty.lanes, empty.lead, empty.accelerometer = (type(empty.lanes)(width) for width in (7, 1, 3))
-    self.assertEqual(empty.result(round(START * 1e9), MILES, lambda: None)['places'], [])  # without the camera only the reasons that need it are missing
+    self.assertEqual(empty.result(round(START * 1e9), MILES)['places'], [])  # without the camera only the reasons that need it are missing
     level = made(300, yaw=wave(.1, .4))
     level.accelerometer = type(level.accelerometer)(3)  # then the comma counts as mounted the usual way
-    self.assertAlmostEqual(SwayTest.level(level.result(round(START * 1e9), MILES, lambda: None)['windows']['openpilot']), .1 / 2 ** .5, delta=.004)
+    self.assertAlmostEqual(SwayTest.level(level.result(round(START * 1e9), MILES)['windows']['openpilot']), .1 / 2 ** .5, delta=.004)
 
   def test_the_same_twice_is_one_line(self):
     report = result(200, gas=between((30, 31), (60, 61), (90, 91), (170, 171)))
@@ -382,8 +389,7 @@ class DriveTest(unittest.TestCase):
   def test_a_drive_of_real_messages(self):
     with tempfile.TemporaryDirectory() as folder:
       write_segment(Path(folder), 0, self.everything())
-      route = DriveHistory(Path(folder)).snapshot()['routes'][0]
-      summary = read_trip(Path(folder), route, permitted=lambda: True)
+      summary = read_drive(Path(folder), ROUTE)
     report = summary['report']
     self.assertEqual((report['hands'], report['gas'], report['itself'], report['software']), (1, 1, 1, '0123456789'))
     self.assertEqual([(place['kind'], place['t']) for place in report['places']], [('unknown', 20), ('gas', 30), ('end', 40)])
@@ -392,20 +398,9 @@ class DriveTest(unittest.TestCase):
     self.assertEqual((report['miles']['slow'], report['miles']['openpilot'], set(report['speed'])), (0, 0, {60}))
     self.assertEqual(parse_report(json.dumps(report)), report)
 
-  def test_starting_the_truck_ends_a_real_reading_during_the_report_too(self):
-    with tempfile.TemporaryDirectory() as folder:
-      write_segment(Path(folder), 0, self.everything(41))
-      route, off, work = DriveHistory(Path(folder)).snapshot()['routes'][0], [True], DriveReport._upright
-      def start_the_truck(report):
-        off[0] = False
-        return work(report)
-      with mock.patch.object(DriveReport, '_upright', start_the_truck), self.assertRaises(LogDecodeCancelled):
-        read_trip(Path(folder), route, permitted=lambda: off[0])
-      self.assertFalse(off[0])
-
   def test_a_mistake_costs_the_report_and_never_the_numbers(self):
     trips = []
-    for broken in (None, 'add', 'result', 'who'):
+    for broken in (None, 'add', 'result', 'who', 'settle', '_part', '_seconds'):
       trip = TripSummary()
       with mock.patch.object(DriveReport, broken or 'nothing', side_effect=ZeroDivisionError, create=broken is None):
         for item in self.everything():

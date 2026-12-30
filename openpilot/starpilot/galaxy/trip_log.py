@@ -1,8 +1,10 @@
 """The Ram's trip log for Galaxy: one small line per drive that outlives the recording, and the sums of weeks and months.
 
 The comma has no power while the key is off and deletes old recordings when its disk is full. So each drive is read once
-after the fact, while the truck is off and the comma has power, and its summary is appended to a file of its own.
-Nothing runs during a drive: until the comma says it is offroad, one parameter is looked at every ten seconds.
+and its summary is appended to a file of its own: while it is being driven if the file READ_WHILE_DRIVING exists, else in
+Park or whenever the comma has power with the truck off. A process of its own does the reading, see trip_reader.
+Here is only what starts and holds it, and what the pages get. The report, the trip log and the Truck page's last drives
+all come from this one reading.
 """
 
 from collections.abc import Callable, Iterable
@@ -12,23 +14,27 @@ import math
 import os
 from pathlib import Path
 from statistics import median
-import sys
 import threading
 import time
 from zoneinfo import ZoneInfo
 
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
 from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, reference
-from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION, read_trip
+from openpilot.starpilot.galaxy.trip_reader import ReaderProcess, Road
+from openpilot.starpilot.galaxy.trip_summary import HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.storage import galaxy_storage_root
 
 
 MAX_STORE_BYTES = 16_000_000  # about 5,000 drives
-READER_NICE = 10  # only for the thread that reads: uploads, the deleter and Galaxy's own pages go first
-LOOK_INTERVAL_S = 10.0
+# The switch, a file next to the trip log. Without it nothing is read while the truck moves. It stays off until the cost has been measured
+# on the comma itself; "python -m openpilot.starpilot.galaxy.trip_reader --measure DRIVE" does that.
+READ_WHILE_DRIVING = 'read-while-driving'
+READER_FOLDER = 'trip-reading'
+LOOK_INTERVAL_S, TURN_INTERVAL_S = 5.0, .2  # with nothing to do, and else
 SCAN_INTERVAL_S = 60.0
+ASK_INTERVAL_S = 2.0  # for the drive's name, the vehicle and whether the truck is off
+LAST_DRIVES = 5
 PERMIT_SECONDS = .25
 PERIODS, MIN_PERIODS = 10, 5
 MAX_DRIVES = 200
@@ -37,6 +43,7 @@ MIN_MPG_MILES = 1.0
 SPEED_BY = ('you', 'cruise', 'openpilot')
 TREND_DRIVES, TREND_MILES = 10, 3.0
 COMPARED_DRIVES, LOOK_BACK_DRIVES = 5, 60
+STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
 COLD_COOLANT_F = 110  # below it the truck stood for hours, so its tires were cold too
 
 
@@ -111,6 +118,10 @@ def parse_record(line: bytes) -> dict | None:
   record['marks'] = [mark for item in marks[:MAX_MARKS] if (mark := _parse_mark(item)) is not None] if isinstance(marks, list) else []
   # Kept as text: a few kilobytes per drive that only its own page needs, see parse_report.
   record['report'] = json.dumps(value['report'], separators=(',', ':')) if isinstance(value.get('report'), dict) else None
+  record['parked'] = value['parked'] if type(value.get('parked')) is bool else None
+  statistics = value.get('statistics')
+  record['statistics'] = ({key: _number(statistics.get(key), 0) for key in STATISTICS} if isinstance(statistics, dict) and
+                          all(_number(statistics.get(key), 0) is not None for key in STATISTICS[:2]) else None)
   return record | {'routeId': value['routeId'], 'startTime': _number(value.get('startTime'), 0),
                    'version': int(_number(value.get('version'), 0) or 0), 'segments': int(_number(value.get('segments'), 0) or 0)}
 
@@ -201,7 +212,7 @@ def _marks(trips: list[dict], notes: dict[str, dict]) -> list[dict]:
 def _drive(trip: dict, zone: ZoneInfo) -> dict:
   # Day and time are both named here, in one time zone: a page that worked out the time by itself could contradict the day.
   return {'id': trip['routeId'], 'day': datetime.fromtimestamp(trip['when'], zone).date().isoformat(),
-          'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
+          'parked': trip['parked'], 'time': None if trip['startTime'] is None else datetime.fromtimestamp(trip['startTime'], zone).strftime('%H:%M'),
           'unrecordedMiles': round(max(0.0, trip['unrecordedMiles']), 1), **totals([trip]), 'tiresPsi': trip['tiresPsi']}
 
 
@@ -291,38 +302,39 @@ def view(records: Iterable[dict], zone: ZoneInfo, today: date, notes: dict[str, 
   return result
 
 
+def last_drives(records: Iterable[dict], ignored: Iterable[str] = ()) -> list[dict]:
+  """The Truck page's list, newest first, with the numbers and names that Galaxy's drive statistics have for a drive."""
+  hidden = set(ignored)
+  trips = [trip for trip in reversed(_dated(records)) if trip['statistics'] is not None and trip['routeId'] not in hidden]
+  return [{'routeId': trip['routeId'], 'startTime': trip['when'], **trip['statistics']} for trip in trips[:LAST_DRIVES]]
+
+
 class TripLog:
-  """Reads finished drives in the background and answers the page. Read only for the truck."""
+  """Has the drives read in the background and answers the pages. Read only for the truck."""
 
   def __init__(self, vehicle: Callable[[], str | None], permitted: Callable[[], bool], *, root: Path | None = None, store: Path | None = None,
-               marks=None, history=None, reader=read_trip, clock=time.time, monotonic=time.monotonic):  # noqa: TID251 today's date; intervals use monotonic
+               marks=None, history=None, reader=None, road=None,
+               clock=time.time, monotonic=time.monotonic):  # noqa: TID251 today's date; intervals use monotonic
     """vehicle returns the fingerprint of the running or last known vehicle; permitted is true only while the truck is off."""
-    self.vehicle, self.permitted, self.reader, self.clock, self.monotonic = vehicle, permitted, reader, clock, monotonic
+    self.vehicle, self.permitted, self.clock, self.monotonic = vehicle, permitted, clock, monotonic
     self.history = history if history is not None else DriveHistory(root, max_segments_per_route=MAX_STATS_SEGMENTS_PER_ROUTE,
                                                                     max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES)
     self.store = TripStore(store if store is not None else galaxy_storage_root() / 'trip-log.jsonl')
     self.marks = marks  # what was marked with the phone, see trip_marks.py
+    self.reader = reader if reader is not None else ReaderProcess(Path(self.history.root), self.store.path.parent / READER_FOLDER)
+    self.road = road if road is not None else Road()
     self.lock = threading.Lock()
     self.closed = threading.Event()
     self.worker: threading.Thread | None = None
-    self.permit = (-math.inf, False)
     self.unreadable: set[str] = set()
-    self.pending = 0
+    self.old: list[str] = []
+    self.live: str | None = None
+    self.asked_at = self.scan_at = -math.inf
+    self.off = self.supported = False
     self.reading = False
+    self.now: dict | None = None  # the drive being driven, as far as it is known
+    self.made = 0
     self.cached: tuple | None = None
-
-  def _allowed(self) -> bool:
-    """Asked hundreds of times a second while a log is read, so an answer is good for a quarter of one."""
-    if self.closed.is_set():
-      return False
-    asked, answer = self.permit
-    if not 0 <= (now := self.monotonic()) - asked < PERMIT_SECONDS:
-      try:
-        answer = bool(self.permitted())
-      except Exception:
-        answer = False
-      self.permit = now, answer
-    return answer
 
   def _supported(self) -> bool | None:
     try:
@@ -338,43 +350,60 @@ class TripLog:
   def _wanted(self, route: dict) -> bool:
     """New drives, drives with more of their logs readable than last time, and older summaries whose logs are all still there."""
     known, logs = self.store.records.get(route['routeId']), self._logs(route)
-    if not logs or route['routeId'] in self.unreadable:
+    if not logs or route['routeId'] in self.unreadable or route['routeId'] == self.live:
       return False
     return known is None or logs > known['segments'] or known['version'] < TRIP_VERSION and logs == known['segments']
 
-  def scan(self):
-    if not self._allowed() or not self._supported():
-      return
-    # The newest drives first: they are the ones somebody looks for. Each one is saved before the next is read.
-    routes = sorted((route for route in self.history.snapshot()['routes'] if self._wanted(route)), key=lambda route: route['routeId'], reverse=True)
-    try:
-      for done, route in enumerate(routes):
-        with self.lock:
-          self.pending, self.reading = len(routes) - done, True
-        try:
-          pressed = self.marks.times(route['routeId']) if self.marks is not None else ()
-          summary = self.reader(Path(self.history.root), route, permitted=self._allowed, marks=pressed)
-        except LogDecodeCancelled:
-          return  # The truck was started, or Galaxy stops. This drive is read from its beginning next time.
-        except Exception:
-          self.unreadable.add(route['routeId'])  # until Galaxy starts again
-          continue
-        self._keep(route, summary or {})
+  def turn(self) -> float:
+    """One look at everything. Returns how long to wait until the next."""
+    now = self.monotonic()
+    self.road.look()
+    driving = self.road.driving()
+    if now >= self.asked_at + ASK_INTERVAL_S or driving and self.off:
+      self.asked_at = now
+      self.off, self.supported = bool(self.permitted()), bool(self._supported())
+      live = self.marks.route() if driving and self.marks is not None else None
+      if live != self.live:
+        self.live, self.scan_at = live, -math.inf
+    pace = self.road.pace(self.off, (self.store.path.parent / READ_WHILE_DRIVING).exists())
+    if pace != 'stop' and now >= self.scan_at + SCAN_INTERVAL_S and (self.off or self.scan_at == -math.inf):
+      self.scan_at = now
+      # The newest drives first: they are the ones somebody looks for. Each one is saved before the next is read.
+      wanted = {route['routeId'] for route in self.history.snapshot()['routes'] if self._wanted(route)} | self.reader.unfinished() - {self.live}
       with self.lock:
-        self.pending = 0
-    finally:
-      with self.lock:
-        self.reading = False
+        self.old = sorted(wanted, reverse=True) if self.supported else []
+    live = self.live if self.supported else None
+    if pace == 'stop' and not driving or live is None and not self.old:
+      self.reader.close()  # nothing to do: its memory is somebody else's
+    for answer in self.reader.turn(pace, live, self.old, {route: self.marks.times(route) for route in (live, *self.old[:1]) if route} if self.marks else {}):
+      self._take(answer)
+    with self.lock:
+      self.reading = bool(self.old) and pace != 'stop'
+    return TURN_INTERVAL_S if driving or self.old and pace != 'stop' else LOOK_INTERVAL_S
 
-  def _keep(self, route, summary):
-    known = self.store.records.get(route['routeId'])
+  def _take(self, answer: dict):
+    kind, route, summary = answer['kind'], answer['route'], answer.get('summary')
+    if kind == 'done':
+      self._keep(route, answer['files'], summary or {})
+      self.reader.forget(route)
+      with self.lock:
+        self.old = [other for other in self.old if other != route]
+    elif summary is not None:
+      if kind == 'park':
+        self._keep(route, answer['files'], summary)
+      with self.lock:
+        self.made += 1
+        self.now = self.store.parse(json.dumps(summary | {'routeId': route, 'version': TRIP_VERSION, 'segments': answer['files']}).encode())
+
+  def _keep(self, route: str, files: int, summary: dict):
+    known = self.store.records.get(route)
     if known is not None and (known['seconds'] or 0) > (summary.get('seconds') or 0):
       marks = {mark['monoNs']: mark for mark in (*summary.get('marks', ()), *known['marks'])}
       # Never trade a longer look at a drive for a shorter one.
       report = json.loads(known['report']) if known['report'] else summary.get('report')
       summary = known | {'marks': [marks[stamp] for stamp in sorted(marks)], 'report': report}
     with self.lock:
-      self.store.append(summary | {'routeId': route['routeId'], 'version': TRIP_VERSION, 'segments': self._logs(route)})
+      self.store.append(summary | {'routeId': route, 'version': TRIP_VERSION, 'segments': files})
       self.cached = None
 
   def start(self):
@@ -384,19 +413,24 @@ class TripLog:
         self.worker.start()
 
   def _run(self):
-    if sys.platform == 'linux':
+    wait = LOOK_INTERVAL_S
+    while not self.closed.wait(wait):
       try:
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), READER_NICE)  # this thread, not Galaxy
-      except OSError:
-        pass
-    next_scan = -math.inf
-    while not self.closed.wait(LOOK_INTERVAL_S):
-      if self._allowed() and self.monotonic() >= next_scan:
-        try:
-          self.scan()
-        except Exception:
-          pass  # An unreadable folder or a full disk: the next scan tries again.
-        next_scan = self.monotonic() + SCAN_INTERVAL_S
+        wait = self.turn()
+      except Exception:
+        wait = LOOK_INTERVAL_S  # An unreadable folder or a full disk: later it tries again.
+    self.reader.close()
+
+  def newest(self) -> dict | None:
+    """For the Dashboard, twice a second: whether there is a new report of the drive being driven."""
+    with self.lock:
+      if self.now is None or self.now['routeId'] != self.live or self.now['report'] is None:
+        return None
+      return {'drive': self.now['routeId'], 'made': self.made, 'miles': self.now['miles']}
+
+  def last_drives(self, ignored: Iterable[str] = ()) -> dict:
+    with self.lock:
+      return {'schemaVersion': 1, 'drives': last_drives(self.store.records.values(), ignored)}
 
   @staticmethod
   def _zone(timezone: str) -> ZoneInfo:
@@ -409,15 +443,17 @@ class TripLog:
 
   def _state(self, supported) -> dict:
     state = 'other-vehicle' if supported is False and not self.store.records else 'reading' if self.reading else 'ready'
-    return {'schemaVersion': 1, 'state': state, 'pending': self.pending}
+    return {'schemaVersion': 1, 'state': state, 'pending': len(self.old)}
 
   def report(self, timezone: str = 'UTC', drive: str | None = None) -> dict:
     """The page of one drive, of the newest one without a name. Raises LookupError for a drive that isn't here."""
     zone, supported = self._zone(timezone), self._supported()
     notes = self.marks.records() if self.marks is not None else {}
     with self.lock:
-      records, state = list(self.store.records.values()), self._state(supported)
-    return state | report_view(records, zone, drive, notes)  # takes up to a second, and the reader must not wait for it
+      records, state = dict(self.store.records), self._state(supported)
+      if self.now is not None and self.now['routeId'] == drive:
+        records[drive] = self.now  # not in the file until the truck is parked
+    return state | report_view(records.values(), zone, drive, notes)  # takes up to a second, and the reader must not wait for it
 
   def snapshot(self, timezone: str = 'UTC') -> dict:
     zone, supported = self._zone(timezone), self._supported()

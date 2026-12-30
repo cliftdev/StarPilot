@@ -1,7 +1,9 @@
 """The report of one recorded drive of the Ram 2500 HD: who drove when, where the driver stepped in, and how calm the steering was.
 
-The trip log's reader feeds it while it reads a drive anyway, so only with the truck off. It keeps a few numbers per
-hundredth of a second (a third of a megabyte a minute) and works them out at the end, twenty minutes at a time.
+The trip log's reader feeds it. It keeps a few numbers per hundredth of a second (a third of a megabyte a minute) and works
+them out minute by minute. A minute is settled as soon as the three after it are there. After that only what was found in
+it is kept, so the report of a long drive is ready a moment after its last second. Whether a drive is read in one go or
+in pieces makes no difference to any number.
 
 What is measured and what is an estimate:
 - Miles, buttons, pedals and who had the pedals come from the truck, see trip_summary.SIGNALS.
@@ -16,7 +18,6 @@ No position is read or kept.
 from array import array
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable
 from functools import lru_cache
 import json
 
@@ -37,7 +38,8 @@ SWING_DEG = 8.0
 CURVE, STRAIGHT = .5, .3  # m/s^2 to the side
 SWAYED = .15  # m/s^2 over eight seconds. The driver's own hands pass it in less than one of a hundred
 
-CORE_S, MARGIN_S = 20 * 60, 3 * 60  # worked out at once, and how far it looks to both sides
+PART_S, BEFORE_S, AFTER_S = 60, 60, 180  # worked out at once, and how far it looks to both sides
+SLACK_S = 5
 CELLS, MAX_PLACES, MAX_WINDOWS = 1200, 150, 200
 KINDS = frozenset(('carState', 'carOutput', 'gyroscope', 'accelerometer', 'modelV2', 'radarState', 'onroadEvents', 'initData'))
 
@@ -101,12 +103,17 @@ class _Series:
     self.rows.extend(row)
 
   def arrays(self):
-    order = None
-    times = np.frombuffer(self.times, np.float64)
-    rows = np.frombuffer(self.rows, self.rows.typecode).reshape(-1, self.width) if len(times) else np.zeros((0, self.width))
+    times = np.array(self.times, np.float64)  # copies: an array can't grow while numpy looks at it
+    rows = np.array(self.rows, self.rows.typecode).reshape(-1, self.width)
     if len(times) > 1 and np.any(np.diff(times) < 0):
       order = np.argsort(times, kind='stable')
-    return (times, rows) if order is None else (times[order], rows[order])
+      return times[order], rows[order]
+    return times, rows
+
+  def forget(self, before):
+    """Everything older, except the last row of it: that one still holds."""
+    if (count := bisect_right(self.times, before) - 1) > 0:
+      del self.times[:count], self.rows[:count * self.width]
 
 
 def _held(moments, times, values, otherwise=0.0):
@@ -117,10 +124,29 @@ def _held(moments, times, values, otherwise=0.0):
   return np.where(index >= 0, values[np.maximum(index, 0)], otherwise)
 
 
-class DriveReport:
-  """Fed with events in log order; result() at the end."""
+class _Found:
+  """What the minutes so far came to."""
 
   def __init__(self):
+    self.minutes = 0
+    self.events: list[dict] = []
+    self.windows: dict[str, list] = {'openpilot': [], 'you': []}
+    # Of each second: how many hundredths of it who steered and who had the pedals (four states each), and the speed at its beginning.
+    self.states, self.speeds = bytearray(), array('H')
+
+  def copy(self):
+    other = _Found()
+    other.minutes, other.states, other.speeds = self.minutes, self.states[:], self.speeds[:]
+    other.events, other.windows = [dict(event) for event in self.events], {who: rows[:] for who, rows in self.windows.items()}
+    return other
+
+
+class DriveReport:
+  """Fed with events in log order. settle() now and then, result() at any time."""
+
+  def __init__(self):
+    self.found = _Found()
+    self.level = _Series(7)  # each second: speed, gyro, accelerometer
     self.car, self.flags = _Series(3), _Series(1, 'B')
     self.sent, self.gyro, self.accelerometer = _Series(2), _Series(3), _Series(3)
     self.lanes, self.lead, self.pedals = _Series(7), _Series(1), _Series(1, 'B')
@@ -205,71 +231,90 @@ class DriveReport:
       return 'attention' if any(locked for *_, locked in states) else 'itself', names
     return 'brake' if braking else 'button' if pressed(1.2) else 'unknown', names
 
-  def _upright(self):
-    """Which way is down for the comma, and what its gyro says while the truck stands. It leans back about 5 degrees, so its own yaw also feels the cab rock."""
-    car_at, car = self.car_arrays
-    at, down = self.accelerometer.arrays()
-    turn_at, turn = self.gyro.arrays()
-    stride = max(1, len(turn_at) // 200_000)
-    turn_at, turn = turn_at[::stride], np.asarray(turn[::stride], float)
-    speed = np.interp(at, car_at, car[:, 0])
-    straight = (speed > 15) & (np.abs(np.interp(at, turn_at, turn[:, 0]) * speed) < 1.5)
-    gravity = down[straight].mean(axis=0, dtype=float) if straight.sum() > 200 else np.array([.996, -.03, .087])
+  def _seconds(self, until):
+    """Adds the seconds up to there to self.level: their means."""
+    begin = len(self.level.times)
+    if until <= begin:
+      return
+    edges = self.first + np.arange(begin, until + 1)
+    means = []
+    for series in (self.car, self.gyro, self.accelerometer):
+      times, rows = series.arrays()
+      total = np.concatenate((np.zeros((1, series.width)), np.cumsum(rows, axis=0, dtype=float)))
+      place = np.searchsorted(times, edges)
+      with np.errstate(invalid='ignore'):
+        means.append((total[place[1:]] - total[place[:-1]]) / np.diff(place)[:, None])
+    for second, row in enumerate(np.concatenate((means[0][:, :1], *means[1:]), axis=1).tolist(), begin):
+      self.level.add(second, *row)
+
+  def _upright(self, until):
+    """Which way is down for the comma, and what its gyro says while the truck stands, from the drive up to there.
+    It leans back about 5 degrees, so its own yaw also feels the cab rock."""
+    self._seconds(until)
+    rows = np.asarray(self.level.arrays()[1][:until], float)
+    rows = rows[np.isfinite(rows).all(axis=1)]
+    speed, turn = rows[:, 0], rows[:, 1:4]
+    straight = (speed > 15) & (np.abs(turn[:, 0] * speed) < 1.5)
+    gravity = rows[straight, 4:].mean(axis=0) if straight.sum() >= 10 else np.array([.996, -.03, .087])
     gravity = gravity / np.linalg.norm(gravity)
     yaw = -(turn @ gravity)
-    speed = np.interp(turn_at, car_at, car[:, 0])
-    if (still := speed < .02).sum() * stride > 300:
-      return gravity, float(np.median(yaw[still]))
-    straight = (speed > 15) & (np.abs(yaw * speed) < 1.5)
-    return gravity, float(np.median(yaw[straight])) if straight.any() else 0.0
+    still = speed < .02
+    picked = still if still.sum() >= 3 else straight
+    return gravity, float(np.median(yaw[picked])) if picked.any() else 0.0
 
-  def result(self, first_ns: int, miles: dict, check: Callable[[], None]) -> dict | None:
-    """first_ns: the moment from which a drive's minutes count. check raises when the reading has to stop."""
-    self.car_arrays = self.car.arrays()
-    times = self.car_arrays[0]
-    if len(times) < 10 * HZ or len(self.gyro.times) < 10 * HZ:
-      return None
+  def settle(self, first_ns: int):
+    """Works out every minute that has all it looks at, and forgets what no later one needs."""
     self.first = first_ns / 1e9
-    count = int((times[-1] - self.first) * HZ) + 1
+    while self.car.times and self.car.times[-1] - self.first >= (self.found.minutes + 1) * PART_S + AFTER_S:
+      begin = self.found.minutes * PART_S
+      self._part(self.found, begin, begin + PART_S, begin + PART_S + AFTER_S)
+      for series in (self.car, self.flags, self.sent, self.gyro, self.accelerometer, self.lanes, self.lead, self.pedals):
+        series.forget(self.first + begin + PART_S - BEFORE_S - SLACK_S)
+
+  def result(self, first_ns: int, miles: dict) -> dict | None:
+    """The report up to now. first_ns: the moment from which a drive's minutes count."""
+    self.settle(first_ns)
+    if not self.car.times or not self.gyro.times:
+      return None
+    count = int((self.car.times[-1] - self.first) * HZ) + 1
     if not 10 * HZ < count < 24 * 3600 * HZ:
       return None
-    check()
-    self.gravity, self.bias = self._upright()
-    self.check, self.step = check, max(1, -(-count // (HZ * CELLS)))
-    self.events: list[dict] = []
-    self.windows: dict[str, list] = {'openpilot': [], 'you': []}
-    self.cells: list[tuple[int, int]] = []
-    self.speeds: list[int] = []
-    size = CORE_S // (10 * self.step) * 10 * self.step * HZ  # whole cells and whole steps of the speed
-    for core in range(0, count, size):
-      check()
-      self._part(max(0, core - MARGIN_S * HZ), min(count, core + size + MARGIN_S * HZ), core, min(count, core + size), count)
-    check()
-    self.events.sort(key=lambda event: event['t'])
-    self._limits()
-    hands = [event for event in self.events if event['kind'] == 'hands' and not event['lane']]
-    ends = Counter(event['how'] for event in self.events if event['kind'] == 'end')
+    level, found = len(self.level.times), self.found.copy()
+    try:
+      while found.minutes * PART_S * HZ < count:
+        begin = found.minutes * PART_S
+        self._part(found, begin, min(begin + PART_S, count / HZ), min(begin + PART_S + AFTER_S, count / HZ))
+    finally:
+      del self.level.times[level:], self.level.rows[level * self.level.width:]  # these seconds may not be whole yet
+    found.events.sort(key=lambda event: event['t'])
+    self._limits(found.events)
+    hands = [event for event in found.events if event['kind'] == 'hands' and not event['lane']]
+    ends = Counter(event['how'] for event in found.events if event['kind'] == 'end')
+    step = max(1, -(-count // (HZ * CELLS)))
+    states = np.frombuffer(bytes(found.states), np.uint8).reshape(-1, 2, 4).astype(int)
     strip: list[list[int]] = []
-    for cell in self.cells:
-      if strip and strip[-1][:2] == list(cell):
+    for cell in np.add.reduceat(states, range(0, len(states), step)).argmax(axis=2).tolist():
+      if strip and strip[-1][:2] == cell:
         strip[-1][2] += 1
       else:
         strip.append([*cell, 1])
     return {
       'miles': {key: round(value, 3) for key, value in miles.items()}, 'hands': len(hands), 'why': dict(Counter(event['why'] for event in hands)),
-      'gas': sum(event['kind'] == 'gas' for event in self.events), 'brake': ends['brake'], 'itself': ends['itself'], 'attention': ends['attention'],
-      'unknown': ends['unknown'], 'step': self.step, 'strip': strip, 'speed': self.speeds, 'places': self._places()[:MAX_PLACES],
-      'windows': {who: windows[::-(-len(windows) // MAX_WINDOWS) or 1] for who, windows in self.windows.items()}, 'software': self.software}
+      'gas': sum(event['kind'] == 'gas' for event in found.events), 'brake': ends['brake'], 'itself': ends['itself'], 'attention': ends['attention'],
+      'unknown': ends['unknown'], 'step': step, 'strip': strip, 'speed': found.speeds[::10 * step].tolist(), 'places': self._places(found.events)[:MAX_PLACES],
+      'windows': {who: windows[::-(-len(windows) // MAX_WINDOWS) or 1] for who, windows in found.windows.items()}, 'software': self.software}
 
-  def _part(self, start, end, core, core_end, count):
-    """Everything that begins between core and core_end. start to end is what it may look at, all in hundredths of a second."""
+  def _part(self, found, opens, closes, seen):
+    """Adds everything that begins between opens and closes to found. seen: how far it may look ahead. All in seconds of the drive."""
+    gravity, bias = self._upright(int(seen))
+    core, core_end, start, end = (round(value * HZ) for value in (opens, closes, max(0, opens - BEFORE_S), seen))
     at = self.first + np.arange(start, end) / HZ
     total = len(at)
     inside = slice(core - start, core_end - start)
     ours = lambda index: inside.start <= index < inside.stop  # noqa: E731
-    add = lambda index, kind, **rest: self.events.append({'t': (start + index) / HZ, 'mph': int(round(speed[index] * MPH)), 'kind': kind, **rest})  # noqa: E731
+    add = lambda index, kind, **rest: found.events.append({'t': (start + index) / HZ, 'mph': int(round(speed[index] * MPH)), 'kind': kind, **rest})  # noqa: E731
 
-    car_at, car = self.car_arrays
+    car_at, car = self.car.arrays()
     index = np.clip(np.searchsorted(car_at, at), 1, len(car_at) - 1)
     missing = (car_at[index] - car_at[index - 1] > .1) & (at > car_at[0])
     speed, torque = (np.interp(at, car_at, car[:, column]) for column in (0, 2))
@@ -280,13 +325,11 @@ class DriveReport:
     # The torque and whether openpilot steers come together, a hundred times a second.
     limit, steering = _held(at, sent_at, sent[:, 0]) > LIMIT, _closed((_held(at, sent_at, sent[:, 1]) > .5) & ~missing, 35)
     cruise = _closed(cruise, 5)
-    self.check()
 
     turn_at, turn = self.gyro.arrays()
-    yaw = -sum(share * np.interp(at, turn_at, turn[:, axis]) for axis, share in enumerate(self.gravity))
-    aside = (yaw - self.bias) * speed  # to the right, m/s^2
+    yaw = -sum(share * np.interp(at, turn_at, turn[:, axis]) for axis, share in enumerate(gravity))
+    aside = (yaw - bias) * speed  # to the right, m/s^2
     steady = _mean(aside, 301)
-    self.check()
 
     lane_at, lane = self.lanes.arrays()
     changing, offset = np.zeros(total, bool), np.full(total, np.nan)
@@ -301,29 +344,26 @@ class DriveReport:
       index = np.clip(np.searchsorted(lane_at, at, side='right') - 1, 0, len(lane_at) - 1)
       offset = np.where(good[index] & (np.abs(lane_at[index] - at) < .2), -middle[index], np.nan)
     change_asked = _held(at, lane_at, lane[:, 6]) > 0 if len(lane_at) else np.zeros(total, bool)
-    self.check()
 
     has = _held(at, *(lambda times, rows: (times, rows[:, 0]))(*self.pedals.arrays())) > .5
     steer = np.where(missing, 3, np.where(steering, 2, np.where(speed * MPH < SLOW_MPH, 1, 0)))
     pedals = np.where(missing, 3, np.where(cruise, np.where(has, 2, 1), 0))
-    cell = self.step * HZ
-    for begin in range(inside.start, inside.stop, cell):
-      self.cells.append(tuple(int(np.bincount(states[begin:min(begin + cell, inside.stop)]).argmax()) for states in (steer, pedals)))
-    self.speeds += [int(round(value * MPH)) for value in speed[inside][::10 * cell]]
+    for second in range(inside.start, inside.stop, HZ):
+      for states in (steer, pedals):
+        found.states += bytes(np.bincount(states[second:min(second + HZ, inside.stop)], minlength=4).tolist())
+    found.speeds.extend(max(0, int(round(value * MPH))) for value in speed[inside][::HZ])
 
     steering_runs, cruise_runs = _runs(steering), _runs(cruise)
     since = np.full(total, 999.0)
     for begin, _ in steering_runs:
       if begin:
         since[begin:] = np.arange(total - begin) / HZ
-    self._ends(add, ours, at, speed, steering_runs, cruise_runs, brake, missing, count - start)
-    self.check()
+    self._ends(add, ours, at, speed, steering_runs, cruise_runs, brake, missing)
     self._hands(add, ours, torque, angle, steady, offset, since, steering, steering_runs, change_asked, blinker)
     self._cruise(add, ours, at, speed, cruise, brake, gas, missing, pedals)
     for begin, stop in _runs(_closed(limit, 50) & steering):
       if stop - begin >= HZ and ours(begin):
         add(begin, 'limit', seconds=(stop - begin) / HZ)
-    self.check()
 
     # Straight road without the driver's hands, blinker, lane change or brake. And the same with only his hands.
     straight = ~_near(missing, HZ) & (speed > 16.1) & ~_near(blinker, 3 * HZ) & ~changing & (np.abs(steady) < STRAIGHT) & ~_near(brake, HZ)
@@ -334,7 +374,7 @@ class DriveReport:
       for begin, stop in _runs(mask[inside]):
         if stop - begin >= MIN_WINDOW_S * HZ:
           edges = np.linspace(begin, stop, max(1, round((stop - begin) / (WINDOW_S * HZ))) + 1).astype(int) + inside.start
-          self.windows[who] += [[int(b - a), int(round(float(power[a:b].mean()) * 1e7)), int(speed[a:b].mean() * MPH >= FAST_MPH)]
+          found.windows[who] += [[int(b - a), int(round(float(power[a:b].mean()) * 1e7)), int(speed[a:b].mean() * MPH >= FAST_MPH)]
                                 for a, b in zip(edges[:-1], edges[1:], strict=True)]
     known = _mean(alone.astype(float), 8 * HZ + 1)
     rough = np.sqrt(np.maximum(_mean(np.where(alone, power, 0.0), 8 * HZ + 1), 0) / np.maximum(known, .01))
@@ -344,11 +384,12 @@ class DriveReport:
       if ours(peak):
         add(peak, 'sway')
       rough[max(0, peak - 12 * HZ):peak + 12 * HZ] = 0
+    found.minutes += 1
 
-  def _ends(self, add, ours, at, speed, steering_runs, cruise_runs, brake, missing, total):
+  def _ends(self, add, ours, at, speed, steering_runs, cruise_runs, brake, missing):
     """How the steering and the cruise went off. Both within a moment are one ending, and so is one foot on the brake."""
     def ends(runs):  # not where the recording ends or has a hole
-      return [end for _, end in runs if end < total - 50 and end < len(at) and not missing[end:end + 50].any()]
+      return [end for _, end in runs if end < len(at) - 50 and not missing[end:end + 50].any()]
     steering, cruise = ends(steering_runs), ends(cruise_runs)
     braked = []
     for end in cruise:
@@ -420,19 +461,21 @@ class DriveReport:
         cut_in = bool((np.nan_to_num(np.diff(gaps)) < -7.6).any() or (~seen[:-1] & seen[1:] & (np.nan_to_num(gaps[1:], nan=999) < 61)).any())
       add(begin, 'braked', who=owner(begin), ahead='cut in' if cut_in else 'car' if len(gaps) and seen.mean() >= .8 else 'none')
 
-  def _limits(self):
+  @staticmethod
+  def _limits(events):
     """His hands in a curve where the steering gave all it has: that is the reason, unless it cut the curve."""
-    limits = [event for event in self.events if event['kind'] == 'limit']
-    for event in self.events:
+    limits = [event for event in events if event['kind'] == 'limit']
+    for event in events:
       if event['kind'] == 'hands' and event['why'] != 'cut' and event['curve'] and \
          any(limit['t'] - 3 <= event['t'] <= limit['t'] + limit['seconds'] + 3 for limit in limits):
         event['why'] = 'limit'
 
-  def _places(self):
+  @staticmethod
+  def _places(events):
     """The list on the page: moments in order, the same one again within a minute as one line."""
-    hands = [event for event in self.events if event['kind'] == 'hands']
+    hands = [event for event in events if event['kind'] == 'hands']
     lines: list[dict] = []
-    for event in self.events:
+    for event in events:
       kind, line = event['kind'], {'t': event['t'], 'until': event['t'], 'mph': event['mph'], 'n': 1}
       if kind == 'hands':
         if event['lane']:

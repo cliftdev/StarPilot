@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { HOLD_MS, OLD_MS, POLL_MS, TruckFeed, TruckPage, TruckView, doorSummary, driveRows, truckModes, truckTiles, validateTruck } from "../web/js/truck.js"
+import { HOLD_MS, LastDrivesFeed, OLD_MS, POLL_MS, TruckFeed, TruckPage, TruckView, doorSummary, driveRows, truckModes, truckTiles, validateTruck } from "../web/js/truck.js"
 
 const values = { speedMph: 50, gear: "D5", engineRpm: 1500, torqueLbFt: 109, horsepower: 31, boostPsi: 10, coolantF: 194, intakeF: 68, outsideF: 68,
   batteryVolts: 14, fuelGallons: 13.2, rangeMiles: 200, economyMpg: 15, tiresPsi: [61, 63, 70, 72], towHaul: true, exhaustBrake: false,
@@ -37,16 +37,19 @@ assert.deepEqual([values, { ...values, locked: false }, unknown, null].map(item 
 assert.equal(doorSummary(values).doors, "All doors closed")
 assert.equal(doorSummary({ ...values, doorsOpen: ["driver", "rearLeft"] }).doors, "Driver door, Rear left door open")
 
-const drive = { routeId: "a", startTime: null, distanceMeters: 16093.44, durationSeconds: 1500, steeringPercent: 19.6, cruisePercent: 0, takeovers: 0,
-  complete: true, ignored: false }
-assert.deepEqual(driveRows({ recentDrives: [drive] }),
-  [{ id: "a", date: "Date unknown", miles: "10.0", minutes: "25", steering: 20, cruise: 0, takeovers: 0 }])
-// Records from before the shares existed, unreadable and hidden drives.
-const old = { ...drive, routeId: "b", steeringPercent: undefined, cruisePercent: undefined, takeovers: undefined }
-assert.deepEqual(driveRows({ recentDrives: [{ ...drive, ignored: true }, { ...drive, complete: false }, old] })
-  .map(row => [row.id, row.steering, row.takeovers]), [["b", null, null]])
-assert.equal(driveRows({ recentDrives: Array(9).fill(drive) }).length, 5)
+const drive = { routeId: "a", startTime: 1796000000, distanceMeters: 16093.44, durationSeconds: 1500, steeringPercent: 19.6, cruisePercent: 0, takeovers: 0 }
+const lastDrives = (...drives) => ({ schemaVersion: 1, drives })
+const [row] = driveRows(lastDrives(drive))
+assert.match(row.date, /\d/)
+assert.deepEqual({ ...row, date: "" }, { id: "a", date: "", miles: "10.0", minutes: "25", steering: 20, cruise: 0, takeovers: 0 })
+const gap = { ...drive, routeId: "b", steeringPercent: null, cruisePercent: null, takeovers: null }
+assert.deepEqual(driveRows(lastDrives(gap)).map(row => [row.id, row.steering, row.takeovers]), [["b", null, null]])
 assert.deepEqual(driveRows(null), [])
+assert.ok(LastDrivesFeed.valid(lastDrives(drive, gap)) && LastDrivesFeed.valid(lastDrives()))
+assert.equal(LastDrivesFeed.endpoint, "./api/truck/drives")
+assert.ok(!LastDrivesFeed.valid(lastDrives(...Array(21).fill(drive))))
+for (const wrong of [null, { drives: [] }, lastDrives({ ...drive, startTime: null }), lastDrives({ ...drive, takeovers: "2" }), lastDrives({ ...drive, routeId: 5 }), lastDrives(null)])
+  assert.ok(!LastDrivesFeed.valid(wrong), JSON.stringify(wrong))
 
 // The feed: one request at a time, once a second, nothing after stop, and no old values.
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }

@@ -1,11 +1,9 @@
-"""Trip log: made-up drives with known answers, a store that survives power cuts, and reading only while the truck is off."""
+"""Trip log: made-up drives with known answers, a store that survives power cuts, and when it has them read. The reading itself: test_trip_reader."""
 
 from datetime import UTC, date, datetime
 import http.client
 import json
-import os
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import types
@@ -17,14 +15,14 @@ from zoneinfo import ZoneInfo
 import zstandard
 
 from openpilot.cereal import messaging
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.galaxy import trip_log
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
-from openpilot.starpilot.galaxy.drive_history import DriveHistory
+from openpilot.starpilot.galaxy.log_follow import BLOCK_BYTES
 from openpilot.starpilot.galaxy.server import make_server
-from openpilot.starpilot.galaxy.trip_log import PERIODS, TripLog, TripStore, parse_record, view
+from openpilot.starpilot.galaxy.trip_log import PERIODS, READ_WHILE_DRIVING, TripLog, TripStore, parse_record, view
+from openpilot.starpilot.galaxy.trip_reader import read_drive
 from openpilot.starpilot.galaxy.trip_summary import (DASH_FITS, DASH_TOLERANCE, DISTANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER, SENT_BUS,
-                                                     SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, read_trip)
+                                                     SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary)
 from openpilot.starpilot.galaxy.truck_live import BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, OUTSIDE, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS
 
 ROUTE = '0000002a--0123456789'
@@ -37,14 +35,14 @@ def word(value):
 
 
 def frames(*, mph=60, liters_per_hour=20, rpm=1600, torque_nm=400, boost_kpa=69, exhaust_brake=False, tow=False, coolant_c=90, outside_f=50,
-           tires=(60, 61, 56, 57), counter=1000, cruise=True, openpilot_speed=False, without=()):
+           tires=(60, 61, 56, 57), counter=1000, cruise=True, openpilot_speed=False, gear=4, without=()):
   """One moment of a made-up drive, as the truck would send it."""
   torque = round((torque_nm + 500) / .25)
   result = {
     (TRUCK_BUS, SPEED): (0, 0, 0, 0, *word(mph * MPH), 0, 0),
     (TRUCK_BUS, FUEL_FLOW): (0, 0, 0, 0, *word(liters_per_hour * 128), 0, 0),
     (TRUCK_BUS, ENGINE): (*word(rpm), torque >> 8, torque & 0xff, 0, 0, 0, 0),
-    (TRUCK_BUS, TRANSMISSION): (4 << 2, 2 * tow, 0, 0, 0, 0, 0, 0),
+    (TRUCK_BUS, TRANSMISSION): (gear << 2, 2 * tow, 0, 0, 0, 0, 0, 0),
     (TRUCK_BUS, BOOST): (0, 0, 0x80 * exhaust_brake, 0, 0, 0, boost_kpa, 0),
     (TRUCK_BUS, TEMPERATURES): (60, coolant_c + 40, 0, 0, 0, 0, 0, 0),
     (TRUCK_BUS, OUTSIDE): (outside_f + 40, round((outside_f - 32) / 1.8) + 40, 0, 0),
@@ -134,7 +132,7 @@ class SummaryTest(unittest.TestCase):
                       'outsideMinF': 40, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': 1000, 'counterEnd': 1150})
     # The wrong time from before the comma knew it is not used.
     self.assertAlmostEqual(summary['startTime'], WALL, delta=.2)
-    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks', 'report'})
+    self.assertEqual(set(summary), {*SUMMARY_KEYS, 'startTime', 'marks', 'parked', 'statistics', 'report'})
 
   def test_what_was_never_seen_is_unknown_and_never_zero(self):
     for address, keys in ((FUEL_FLOW, ('gallons', 'idleGallons')), (ENGINE, ('idleSeconds', 'horsepowerMax', 'torqueMaxLbFt')),
@@ -145,7 +143,7 @@ class SummaryTest(unittest.TestCase):
       self.assertEqual({key: summary[key] for key in keys}, dict.fromkeys(keys), hex(address))
       self.assertAlmostEqual(summary['miles'], 1.5, delta=.01)
     self.assertIsNone(summarize([(5, {})], clock=False)['startTime'])
-    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'report')) | {'marks': []})
+    self.assertEqual(TripSummary().result(), dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'statistics', 'report')) | {'marks': [], 'parked': False})
 
   def test_a_hole_in_the_log_is_not_bridged(self):
     trip = TripSummary()
@@ -213,16 +211,13 @@ class ReadTest(unittest.TestCase):
     self.addCleanup(folder.cleanup)
     self.root = Path(folder.name)
 
-  def route(self):
-    return DriveHistory(self.root).snapshot()['routes'][0]
-
   def test_a_missing_beginning_and_a_damaged_middle_leave_the_rest(self):
     for number in (2, 3, 4):
       write_segment(self.root, number, drive([(60, {'counter': 1000 + 10 * number})], start=60 * number + .1))
     (self.root / f'{ROUTE}--3' / 'rlog.zst').write_bytes(b'\0' * 5000)
-    summary = read_trip(self.root, self.route(), permitted=lambda: True)
+    summary = read_drive(self.root, ROUTE)
     self.assertAlmostEqual(summary['miles'], 2, delta=.01)
-    self.assertEqual((summary['segmentsRead'], summary['counterStart'], summary['counterEnd']), (2, 1020, 1040))
+    self.assertEqual((summary['counterStart'], summary['counterEnd']), (1020, 1040))
 
   def test_the_last_log_counts_up_to_the_moment_the_key_went_off(self):
     write_segment(self.root, 0, drive([(60, {})]))
@@ -233,7 +228,7 @@ class ReadTest(unittest.TestCase):
     written = b''.join(compressor.compress(data[at:at + 4096]) + compressor.flush(zstandard.COMPRESSOBJ_FLUSH_BLOCK) for at in range(0, len(data), 4096))
     def seconds(share, garbage=b''):
       path.write_bytes(written[:round(len(written) * share)] + garbage)
-      return read_trip(self.root, self.route(), permitted=lambda: True)['seconds']
+      return read_drive(self.root, ROUTE)['seconds']
     read = [seconds(share) for share in (0, .4, .6, .8, 1)]
     write_segment(self.root, 2, [])
     (self.root / f'{ROUTE}--2' / 'rlog.zst').write_bytes(b'')  # one more was just begun
@@ -242,31 +237,14 @@ class ReadTest(unittest.TestCase):
     self.assertAlmostEqual(read[-1], 120, delta=.3)
     self.assertEqual(read, sorted(set(read)))
     for garbage in (b'\0' * 4096, b'\xff' * 4096):  # what a file system can leave behind the last good block
-      piece = 60 * 65536 / len(data)  # at most one 64 KB piece less, a tenth of a second in a real log
+      piece = 60 * BLOCK_BYTES / len(written)  # at most one block less, a fiftieth of a second in a real log
       self.assertTrue(read[2] - piece - .2 <= seconds(.6, garbage) <= read[2], (piece, read[2]))
 
   def test_nothing_of_another_vehicle_or_an_unreadable_drive(self):
     write_segment(self.root, 0, drive([(5, {})], fingerprint='TOYOTA_PRIUS'))
-    self.assertIsNone(read_trip(self.root, self.route(), permitted=lambda: True))
+    self.assertIsNone(read_drive(self.root, ROUTE))
     (self.root / f'{ROUTE}--0' / 'rlog.zst').write_bytes(b'not a log')
-    self.assertIsNone(read_trip(self.root, self.route(), permitted=lambda: True))
-
-  def test_the_truck_being_started_ends_the_reading_at_once(self):
-    write_segment(self.root, 0, drive([(20, {})]))
-    write_segment(self.root, 1, drive([(20, {})], start=121))
-    path = self.root / f'{ROUTE}--1' / 'rlog.zst'
-    path.write_bytes(path.read_bytes()[:-2000])
-    whole = []
-    read_trip(self.root, self.route(), permitted=lambda: whole.append(1) or True)
-    self.assertGreater(len(whole), 12)
-    for limit in range(len(whole)):
-      asked = []
-      def permitted(asked=asked, limit=limit):
-        asked.append(1)
-        return len(asked) <= limit
-      with self.assertRaises(LogDecodeCancelled):
-        read_trip(self.root, self.route(), permitted=permitted)
-      self.assertLessEqual(len(asked), limit + 3)
+    self.assertIsNone(read_drive(self.root, ROUTE))
 
 
 def trip(identifier, **changes):
@@ -277,7 +255,7 @@ def trip(identifier, **changes):
           'steeringSeconds': 600.0, 'cruiseSeconds': 300.0, 'takeovers': 1,
           'coolantMaxF': 199, 'coolantStartF': 60, 'boostMaxPsi': 20, 'horsepowerMax': 300, 'torqueMaxLbFt': 700,
           'outsideMinF': -5, 'outsideMaxF': 50, 'tiresPsi': [60, 61, 56, 57], 'counterStart': number * 100, 'counterEnd': number * 100 + 100,
-          'marks': [], 'report': None} | changes
+          'marks': [], 'parked': None, 'statistics': None, 'report': None} | changes
 
 
 def name(number):
@@ -338,7 +316,7 @@ class StoreTest(unittest.TestCase):
     self.path.parent.mkdir()
     self.path.write_text(json.dumps(old) + '\n' + json.dumps(new) + '\n')
     records = TripStore(self.path).records
-    self.assertEqual(records[name(1)], dict.fromkeys(SUMMARY_KEYS) | {'startTime': None, 'segments': 0, 'marks': [], 'report': None} | old)
+    self.assertEqual(records[name(1)], dict.fromkeys((*SUMMARY_KEYS, 'startTime', 'parked', 'statistics', 'report')) | {'segments': 0, 'marks': []} | old)
     self.assertEqual(records[name(2)]['miles'], 10.0)
     self.assertNotIn('somethingNew', records[name(2)])
     # An old summary counts with what it knows and spoils nothing it doesn't.
@@ -359,7 +337,7 @@ class StoreTest(unittest.TestCase):
     self.assertFalse([key for key in SUMMARY_KEYS if any(part in key.lower() for part in places)])
     store = TripStore(self.path)
     store.append(trip(name(1)))
-    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks', 'report'})
+    self.assertEqual(set(store.records[name(1)]), {*SUMMARY_KEYS, 'routeId', 'startTime', 'version', 'segments', 'marks', 'parked', 'statistics', 'report'})
 
 
 class ViewTest(unittest.TestCase):
@@ -509,27 +487,54 @@ class LogTest(unittest.TestCase):
     self.addCleanup(folder.cleanup)
     self.folder = Path(folder.name)
     self.routes, self.allowed, self.vehicle, self.read, self.now = {}, True, FINGERPRINT, [], 0.0
+    self.live, self.begun, self.forgotten, self.answers, self.asked, self.closed = None, set(), [], [], [], 0
     self.history = types.SimpleNamespace(root=self.folder, snapshot=mock.Mock(side_effect=lambda: {'routes': list(self.routes.values())}))
     self.results = {}
 
   def recorded(self, number, logs=20):
-    self.routes[number] = {'routeId': name(number), 'segments': [
+    self.routes[name(number)] = {'routeId': name(number), 'segments': [
       {'number': index, 'segmentName': f'{name(number)}--{index}', 'files': {'rlog': True}} for index in range(logs)]}
 
-  def reader(self, root, route, *, permitted, marks):
-    if not permitted():
-      raise LogDecodeCancelled
-    self.read.append(route['routeId'])
-    result = self.results.get(route['routeId'], {'miles': 10.0, 'seconds': 60.0 * len(route['segments'])})
-    if isinstance(result, Exception):
-      raise result
-    return result
+  # The road and the reader's side of the process, both as TripLog sees them.
+  def look(self):
+    pass
+
+  def driving(self):
+    return self.live is not None
+
+  def pace(self, off, while_driving):
+    self.switch = while_driving
+    return 'parked' if off else 'slowly' if while_driving and self.live else 'stop'
+
+  def turn(self, pace, live, old, marks):
+    self.asked.append((pace, live, tuple(old)))
+    if pace == 'stop' or not old:
+      return [self.answers.pop(0)] if self.answers else []
+    route = old[0]
+    self.read.append(route)
+    files = len(self.routes[route]['segments'])
+    return [{'kind': 'done', 'route': route, 'files': files, 'summary': self.results.get(route, {'miles': 10.0, 'seconds': 60.0 * files})}]
+
+  def unfinished(self):
+    return set(self.begun)
+
+  def forget(self, route):
+    self.begun.discard(route)
+    self.forgotten.append(route)
+
+  def close(self):
+    self.closed += 1
 
   def log(self):
-    log = TripLog(lambda: self.vehicle, lambda: self.allowed, store=self.folder / 'trip-log.jsonl', history=self.history, reader=self.reader,
-                  clock=lambda: WALL, monotonic=self.tick)
+    log = TripLog(lambda: self.vehicle, lambda: self.allowed, store=self.folder / 'trip-log.jsonl', history=self.history, reader=self, road=self,
+                  marks=types.SimpleNamespace(route=lambda: self.live, times=lambda route: [], records=dict), clock=lambda: WALL, monotonic=self.tick)
     self.addCleanup(log.close)
     return log
+
+  @staticmethod
+  def scan(log):
+    for _ in range(80):  # each look takes a second here, so that is more than one whole round
+      log.turn()
 
   def tick(self):
     self.now += 1
@@ -539,15 +544,15 @@ class LogTest(unittest.TestCase):
     self.recorded(1)
     self.recorded(2)
     log = self.log()
-    log.scan()
+    self.scan(log)
     self.assertEqual(self.read, [name(2), name(1)])
-    log.scan()
-    self.log().scan()
+    self.scan(log)
+    self.scan(self.log())
     self.assertEqual(len(self.read), 2)
     self.recorded(1, logs=5)  # the comma is making room
-    del self.routes[2]
+    del self.routes[name(2)]
     again = self.log()
-    again.scan()
+    self.scan(again)
     self.assertEqual(len(self.read), 2)
     self.assertEqual([again.store.records[name(number)]['seconds'] for number in (1, 2)], [1200, 1200])
 
@@ -555,59 +560,60 @@ class LogTest(unittest.TestCase):
     self.recorded(1)
     self.allowed = False
     log = self.log()
-    log.scan()
+    self.scan(log)
     self.history.snapshot.assert_not_called()
     self.assertEqual((self.read, log.snapshot()['state']), ([], 'ready'))
     self.allowed = True
     log.permitted = mock.Mock(side_effect=OSError('no evidence'))
-    log.scan()
+    with self.assertRaises(OSError):
+      self.scan(log)
     self.history.snapshot.assert_not_called()
 
   def test_starting_the_truck_stops_after_the_drives_already_saved(self):
     for number in (1, 2, 3):
       self.recorded(number)
     log, keep = self.log(), TripLog._keep
-    def keep_then_start(log, route, summary):
-      keep(log, route, summary)
-      self.allowed = False
+    def keep_then_start(log, route, files, summary):
+      keep(log, route, files, summary)
+      self.allowed, self.live = False, name(9)
     with mock.patch.object(TripLog, '_keep', keep_then_start):
-      log.scan()
-    self.assertEqual((set(TripStore(log.store.path).records), log.reading), ({name(3)}, False))
-    self.allowed = True
-    log.scan()
+      self.scan(log)
+    self.assertEqual((set(TripStore(log.store.path).records), log.reading, self.forgotten), ({name(3)}, False, [name(3)]))
+    self.allowed, self.live = True, None
+    self.scan(log)
     self.assertEqual(len(TripStore(log.store.path).records), 3)
 
   def test_more_logs_or_a_newer_version_read_a_drive_again_but_never_make_it_shorter(self):
     self.recorded(1, logs=10)
     log = self.log()
-    log.scan()
+    self.scan(log)
     self.recorded(1, logs=11)
-    log.scan()
+    self.scan(log)
     self.assertEqual((len(self.read), log.store.records[name(1)]['seconds']), (2, 660))
     with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION + 1):
       self.results[name(1)] = {'miles': 1.0, 'seconds': 60.0}
-      log.scan()
-      log.scan()
+      self.scan(log)
+      self.scan(log)
       self.assertEqual((len(self.read), log.store.records[name(1)]['seconds'], log.store.records[name(1)]['version']), (3, 660, TRIP_VERSION + 1))
     with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION + 2):
       self.recorded(1, logs=4)
-      log.scan()
+      self.scan(log)
       self.assertEqual(len(self.read), 3)
 
   def test_a_report_is_added_to_older_drives_and_never_lost_again(self):
     short, long = report(hands=2), report(hands=5)
     self.recorded(1)
     with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION - 1):
-      self.log().scan()
+      self.scan(self.log())
     log = self.log()
     self.results[name(1)] = {'miles': 5.0, 'seconds': 600.0, 'startTime': WALL, 'report': short}  # some of its logs can't be read any more
-    log.scan()
+    self.scan(log)
     self.assertEqual((log.store.records[name(1)]['seconds'], json.loads(log.store.records[name(1)]['report'])), (1200, short))
     self.assertIsNone(log.report()['drive'])  # nothing says when it was
     for version, seconds, kept in ((1, 1500.0, long), (2, 900.0, long)):
       with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION + version):
         self.results[name(1)] = {'miles': 5.0, 'seconds': seconds, 'startTime': WALL, 'report': long if version == 1 else short}
-        log.scan()
+        self.scan(log)
       self.assertEqual(json.loads(log.store.records[name(1)]['report']), kept)
       self.assertEqual(TripStore(log.store.path).records, log.store.records)
     self.assertEqual(log.report()['report']['hands'], 5)
@@ -616,63 +622,37 @@ class LogTest(unittest.TestCase):
     self.recorded(1)
     log = self.log()
     log.store.append(trip(name(1), version=2))  # the last one without reports
-    log.scan()
+    self.scan(log)
     self.assertEqual(self.read, [name(1)])
-
-  def test_the_reader_gives_way_and_galaxy_does_not(self):
-    if not sys.platform.startswith('linux'):
-      self.skipTest('one priority per thread is how Linux does it')
-    self.recorded(1)
-    self.assertGreaterEqual(trip_log.READER_NICE, 10)
-    mine, seen = os.getpriority(os.PRIO_PROCESS, 0), []
-    def reader(*_args, **_kwargs):
-      seen.append((threading.get_native_id(), os.getpriority(os.PRIO_PROCESS, threading.get_native_id())))
-      return {'miles': 1.0, 'seconds': 60.0}
-    # Tests often run at a low priority themselves, where nothing would change: so also look at what is asked for.
-    for lower in (mock.Mock(wraps=os.setpriority), mock.Mock(side_effect=PermissionError)):
-      (self.folder / 'trip-log.jsonl').unlink(missing_ok=True)
-      with mock.patch.object(trip_log, 'LOOK_INTERVAL_S', .01), mock.patch.object(trip_log.os, 'setpriority', lower):
-        log = self.log()
-        log.reader = reader
-        log.start()
-        for _ in range(500):
-          if log.store.records:
-            break
-          threading.Event().wait(.01)
-        log.close()
-      self.assertIn(name(1), log.store.records)  # refused or not, it reads
-      self.assertNotEqual(seen[-1][0], threading.get_native_id())
-      self.assertEqual(lower.call_args_list, [mock.call(os.PRIO_PROCESS, seen[-1][0], trip_log.READER_NICE)])
-    self.assertEqual((seen[0][1], os.getpriority(os.PRIO_PROCESS, 0)), (max(mine, trip_log.READER_NICE), mine))
 
   def test_a_drive_without_anything_or_with_an_error_is_not_read_over_and_over(self):
     self.recorded(1)
     self.recorded(2)
     self.recorded(3, logs=0)
-    self.results = {name(1): None, name(2): RuntimeError('broken')}
+    self.results = {name(1): None, name(2): {}}
     log = self.log()
     for _ in range(3):
-      log.scan()
+      self.scan(log)
     self.assertEqual(self.read, [name(2), name(1)])
     self.assertEqual((log.snapshot()['pending'], log.snapshot()['drives']), (0, []))
     self.results = {}
-    self.log().scan()
-    self.assertEqual(self.read, [name(2), name(1), name(2)])
+    self.scan(self.log())
+    self.assertEqual(self.read, [name(2), name(1)])
 
   def test_other_vehicles_are_neither_read_nor_shown(self):
     self.recorded(1)
     log = self.log()
     for self.vehicle, state in (('RAM_1500_5TH_GEN', 'other-vehicle'), (None, 'ready')):
-      log.scan()
+      self.scan(log)
       self.assertEqual((self.read, log.snapshot()['state']), ([], state))
 
   def test_a_full_disk_loses_nothing_and_is_tried_again(self):
     self.recorded(1)
     log = self.log()
     with mock.patch.object(trip_log.os, 'fsync', side_effect=OSError('disk full')), self.assertRaises(OSError):
-      log.scan()
-    self.assertFalse(log.reading)
-    log.scan()
+      self.scan(log)
+    self.assertEqual(self.forgotten, [])  # what is known about the drive is still there
+    self.scan(log)
     self.assertIn(name(1), TripStore(log.store.path).records)
 
   def test_the_worker_looks_rarely_and_stops(self):
@@ -684,10 +664,113 @@ class LogTest(unittest.TestCase):
         if log.store.records:
           break
         threading.Event().wait(.01)
+      threading.Event().wait(.1)
+      self.assertIn(name(1), log.store.records)
+      # While there is nothing to do no process waits in memory. The last one goes with Galaxy.
+      self.assertGreater(self.closed, 0)
+      with mock.patch.object(log, 'turn', return_value=.01):
+        threading.Event().wait(.1)
+        self.closed = 0
+        log.close()
+    self.assertEqual((log.worker.is_alive(), self.closed), (False, 1))
+    self.assertGreaterEqual(trip_log.LOOK_INTERVAL_S, 5)
+
+  def test_a_mistake_costs_one_look_and_nothing_else(self):
+    log, enough, looks = self.log(), threading.Event(), iter((ZeroDivisionError, MemoryError, OSError))
+
+    def turn():
+      if (trouble := next(looks, None)) is not None:
+        raise trouble
+      enough.set()
+      return .01
+    with mock.patch.object(trip_log, 'LOOK_INTERVAL_S', .01), mock.patch.object(log, 'turn', turn):
+      log.start()
+      self.assertTrue(enough.wait(5))
       log.close()
-    self.assertFalse(log.worker.is_alive())
-    self.assertIn(name(1), log.store.records)
-    self.assertGreaterEqual(trip_log.LOOK_INTERVAL_S, 10)
+
+  def test_the_switch_is_off_until_somebody_turns_it_on(self):
+    self.live, self.allowed = name(5), False
+    log = self.log()
+    log.turn()
+    self.assertEqual((self.switch, self.asked[-1][0]), (False, 'stop'))
+    (self.folder / READ_WHILE_DRIVING).touch()
+    log.turn()
+    self.assertEqual((self.switch, self.asked[-1][:2]), (True, ('slowly', name(5))))
+
+  def test_a_drive_that_has_ended_is_looked_for_at_once(self):
+    (self.folder / READ_WHILE_DRIVING).touch()
+    self.live, self.allowed = name(5), False
+    log = self.log()
+    for _ in range(3):
+      log.turn()
+    looked, self.live, self.allowed = self.history.snapshot.call_count, None, True
+    self.recorded(5)
+    for _ in range(3):
+      log.turn()
+    self.assertEqual((self.history.snapshot.call_count, self.read), (looked + 1, [name(5)]))
+
+  def test_the_drive_of_another_vehicle_is_not_followed(self):
+    (self.folder / READ_WHILE_DRIVING).touch()
+    self.live, self.allowed, self.vehicle = name(5), False, 'RAM_1500_5TH_GEN'
+    log = self.log()
+    for _ in range(3):
+      log.turn()
+    self.assertEqual({live for _, live, _ in self.asked}, {None})
+
+  def test_the_drive_being_driven_is_kept_in_park_and_completed_later(self):
+    (self.folder / READ_WHILE_DRIVING).touch()
+    self.recorded(4)
+    self.recorded(5, logs=2)
+    self.live, self.allowed, self.begun = name(5), False, {name(5)}
+    log = self.log()
+    self.assertIsNone(log.newest())
+    log.turn()
+    self.assertEqual((self.asked[-1], self.read), (('slowly', name(5), (name(4),)), [name(4)]))  # not the one being driven
+    versions = []
+    for kind, miles in (('soon', 3.0), ('park', 3.1)):
+      summary = trip(name(5), startTime=WALL, miles=miles, seconds=300.0, parked=kind == 'park', report=report())
+      self.answers.append({'kind': kind, 'route': name(5), 'files': 1, 'summary': summary})
+      log.turn()
+      newest, shown = log.newest(), log.report('UTC', name(5))
+      self.assertEqual((newest['drive'], newest['miles'], shown['drive']['parked'], shown['drive']['miles']), (name(5), miles, kind == 'park', miles))
+      self.assertEqual(name(5) in TripStore(log.store.path).records, kind == 'park')  # before that only the phone asks for it
+      versions.append(newest['made'])
+    self.assertLess(*versions)
+    made = log.newest()['made']
+    log.live = name(6)
+    self.assertIsNone(log.newest())  # another drive has begun
+    log.live = name(5)
+    with mock.patch.dict(log.now, report=None):
+      self.assertIsNone(log.newest())  # nothing to show
+    self.answers.append({'kind': 'soon', 'route': name(5), 'files': 1, 'summary': None})
+    log.turn()
+    self.assertEqual((log.newest()['made'], self.forgotten), (made, [name(4)]))
+    # The next start: one more log is there.
+    self.live, self.allowed = None, True
+    self.results[name(5)] = trip(name(5), startTime=WALL, miles=3.4, seconds=320.0)
+    again = self.log()
+    self.scan(again)
+    self.assertEqual((self.read, again.store.records[name(5)]['miles'], again.newest()), ([name(4), name(5)], 3.4, None))
+
+  def test_a_drive_that_was_begun_is_finished_even_if_its_last_log_still_looks_busy(self):
+    self.recorded(1, logs=3)
+    log = self.log()
+    log.store.append(trip(name(1), segments=3, seconds=170.0))
+    self.scan(log)
+    self.assertEqual(self.read, [])
+    self.begun = {name(1)}
+    self.scan(log)
+    self.assertEqual((self.read, self.begun), ([name(1)], set()))
+
+  def test_the_last_drives_of_the_truck_page(self):
+    log, numbers = self.log(), {'distanceMeters': 16093.44, 'durationSeconds': 1500.0, 'steeringPercent': 19.6, 'cruisePercent': None, 'takeovers': 2}
+    for number in range(1, 9):
+      log.store.append(trip(name(number), startTime=WALL + number, counterStart=number, counterEnd=number, statistics=None if number == 8 else numbers))
+    drives = log.last_drives([name(6)])['drives']
+    self.assertEqual([drive['routeId'] for drive in drives], [name(number) for number in (7, 5, 4, 3, 2)])
+    self.assertEqual(drives[0], {'routeId': name(7), 'startTime': WALL + 7} | numbers)
+    for damaged in (7, {}, numbers | {'distanceMeters': None}, numbers | {'durationSeconds': 'long'}):
+      self.assertIsNone(parse_record(json.dumps(trip(name(1), statistics=damaged)).encode())['statistics'])
 
   def test_unreadable_storage_never_stops_galaxy(self):
     (self.folder / 'trip-log.jsonl').mkdir()
@@ -703,7 +786,7 @@ class LogTest(unittest.TestCase):
     self.assertEqual(log.snapshot('America/Boise')['drives'], [])
     self.recorded(1)
     self.results[name(1)] = trip(name(1), startTime=WALL - 3600)
-    log.scan()
+    self.scan(log)
     self.assertEqual(len(log.snapshot('America/Boise')['drives']), 1)
     for timezone in ('', 'Nowhere/Land', '../../etc/passwd', 7, 'x' * 200):
       with self.assertRaises(ValueError):
@@ -727,8 +810,11 @@ class HTTPTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as folder:
       history = types.SimpleNamespace(root=Path(folder), snapshot=lambda: {'routes': []})
       log = TripLog(lambda: FINGERPRINT, lambda: False, store=Path(folder) / 'trip-log.jsonl', history=history, clock=lambda: WALL)
-      log.store.append(trip(name(1), startTime=WALL, report=report()))
-      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log)
+      statistics = types.SimpleNamespace(snapshot=lambda: {'recentDrives': [{'routeId': name(3), 'ignored': True}, {'routeId': name(1), 'ignored': False}]})
+      numbers = {'distanceMeters': 100.0, 'durationSeconds': 60.0, 'steeringPercent': 50.0, 'cruisePercent': None, 'takeovers': 1}
+      log.store.append(trip(name(3), startTime=WALL - 9000, statistics=numbers))
+      log.store.append(trip(name(1), startTime=WALL, report=report(), statistics=numbers))
+      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log, drive_stats=statistics)
       thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
       thread.start()
       cookie = None
@@ -744,11 +830,11 @@ class HTTPTest(unittest.TestCase):
         finally:
           connection.close()
       try:
-        for path in ('/api/truck/trips', '/api/truck/trips/report'):
+        for path in ('/api/truck/trips', '/api/truck/trips/report', '/api/truck/drives'):
           self.assertEqual(request(path, Forwarded='for=203.0.113.8')[0], 503)
         self.assertEqual(request('/api/auth/session')[0], 200)
         status, body = request('/api/truck/trips?timezone=' + quote('America/Boise'))
-        self.assertEqual((status, body['schemaVersion'], len(body['drives'])), (200, 1, 1))
+        self.assertEqual((status, body['schemaVersion'], len(body['drives'])), (200, 1, 2))
         self.assertEqual(request('/api/truck/trips')[0], 200)
         for query in ('timezone=Nowhere', 'other=1', 'timezone=UTC&timezone=UTC'):
           self.assertEqual(request('/api/truck/trips?' + query)[0], 400, query)
@@ -761,6 +847,11 @@ class HTTPTest(unittest.TestCase):
           self.assertEqual(request('/api/truck/trips/report?' + query)[0], status, query)
         self.assertEqual(request('/api/truck/trips?drive=' + name(1))[0], 400)
         self.assertNotEqual(request('/api/truck/trips/report', 'POST')[0], 200)
+        status, body = request('/api/truck/drives')
+        self.assertEqual((status, body['schemaVersion'], [drive['routeId'] for drive in body['drives']]), (200, 1, [name(1)]))  # without the ignored one
+        self.assertNotEqual(request('/api/truck/drives', 'POST')[0], 200)
+        with mock.patch.object(statistics, 'snapshot', side_effect=OSError):
+          self.assertEqual(request('/api/truck/drives')[0], 503)
         with mock.patch.object(log, 'report', side_effect=OSError):
           self.assertEqual(request('/api/truck/trips/report')[0], 503)
         with mock.patch.object(log, 'snapshot', side_effect=OSError):

@@ -1,5 +1,7 @@
 import { KeepAwake } from "./keep-awake.js"
 import { MarkButton, markable } from "./mark.js"
+import { ReportView, reportLength, reportName } from "./drive-report.js"
+import { ParkReport } from "./park-report.js"
 import { TIRES_PROVEN, TIRE_PLACES, validateTruck } from "./truck.js"
 
 // Full-screen dashboard of the Ram 2500 HD: for a phone in a holder, sideways or upright, and for a tablet.
@@ -392,13 +394,15 @@ export function validateDashboard(data) {
     last = row?.ms
     return next
   })) throw new Error("Invalid dashboard rows")
+  const { report = null } = data
+  if (report && !(typeof report.drive === "string" && Number.isSafeInteger(report.made) && Number.isFinite(report.miles))) throw new Error("Invalid report")
   return data
 }
 
 export class DashboardFeed {
-  constructor({ publish, unauthorized = () => {}, fetcher = (...args) => fetch(...args), now = () => performance.now(),
+  constructor({ publish, unauthorized = () => {}, heard = () => {}, fetcher = (...args) => fetch(...args), now = () => performance.now(),
     later = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id) }) {
-    Object.assign(this, { publish, unauthorized, fetcher, now, later, cancel })
+    Object.assign(this, { publish, unauthorized, heard, fetcher, now, later, cancel })
     this.history = [] // the last minute, shown already. Kept while the phone is locked.
     this.active = false
     this.generation = this.tick = 0
@@ -481,6 +485,7 @@ export class DashboardFeed {
         const data = validateDashboard(await response.json())
         if (generation !== this.generation) return
         this.received(data)
+        this.heard(data)
       } else {
         const body = await response.json().catch(() => null)
         if (generation !== this.generation) return
@@ -497,12 +502,13 @@ const NOTES = { waiting: "Reading the truck", off: "The truck is off", "other-ve
 
 export const DashboardPage = {
   name: "DashboardPage",
-  components: { DashboardView, MarkButton },
+  components: { DashboardView, MarkButton, ReportView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
-  data: () => ({ live: { tick: 0, age: GONE_MS, state: "waiting" }, marking: false }),
+  data: () => ({ live: { tick: 0, age: GONE_MS, state: "waiting" }, marking: false, report: null }),
   created() {
     this.awake = new KeepAwake()
-    this.feed = new DashboardFeed({ unauthorized: this.unauthorized, publish: live => { this.live = live; this.marking = markable(live.state, this.marking) } })
+    this.park = new ParkReport({ publish: report => { this.report = report } })
+    this.feed = new DashboardFeed({ unauthorized: this.unauthorized, heard: answer => this.park.received(answer), publish: live => { this.live = live; this.marking = markable(live.state, this.marking) } })
   },
   mounted() {
     this.bar = document.querySelector('meta[name="theme-color"]')
@@ -511,7 +517,7 @@ export const DashboardPage = {
     if (this.mode !== "local") return
     this.visibility = () => {
       if (document.hidden) { this.feed.stop(); this.awake.stop() }
-      else { this.feed.start(); this.awake.start() }
+      else { this.feed.start(); if (!this.resting) this.awake.start() }
     }
     document.addEventListener("visibilitychange", this.visibility)
     this.visibility()
@@ -520,12 +526,21 @@ export const DashboardPage = {
     if (this.visibility) document.removeEventListener("visibilitychange", this.visibility)
     this.bar?.setAttribute("content", this.barColor)
     this.feed.stop()
+    this.park.stop()
     this.awake.stop()
   },
-  computed: { note() { return this.mode === "local" ? NOTES[this.live.state] ?? "No connection" : "Open this on your comma" } },
+  // The report stays when the comma goes dark, but it doesn't keep the phone's screen on all night.
+  watch: { resting(resting) { if (resting) this.awake.stop(); else if (!document.hidden) this.awake.start() } },
+  methods: { reportName, reportLength },
+  computed: { resting() { return this.report !== null && this.live.age === GONE_MS }, note() { return this.mode === "local" ? NOTES[this.live.state] ?? "No connection" : "Open this on your comma" } },
   template: `
-    <Teleport to="body"><div class="dash-full">
-      <DashboardView :history="feed.history" :tick="live.tick" :age="live.age" :note="note" closable @close="go('/truck')">
+    <Teleport to="body"><div class="dash-full" :class="{ 'is-report': report }" @pointerdown.capture="park.touch()">
+      <main v-if="report" class="dash-report">
+        <header class="gx-settings__header gx-report__head"><h2>{{ reportName(report.drive) }}</h2><p>{{ reportLength(report.drive) }}</p>
+          <button type="button" class="gx-btn gx-btn--tonal" @click="park.close()"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button></header>
+        <ReportView :data="report" :linked="false" />
+      </main>
+      <DashboardView v-else :history="feed.history" :tick="live.tick" :age="live.age" :note="note" closable @close="go('/truck')">
         <template #mark><MarkButton v-if="marking" /></template>
       </DashboardView>
     </div></Teleport>`,

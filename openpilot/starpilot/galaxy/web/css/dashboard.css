@@ -4,6 +4,10 @@
 .dash.is-day { --dash-bg: #e9ebf4; --dash-panel: #ffffff; --dash-line: #dcdde8; --dash-well: #e6e7f0; --dash-ink: #15131f; --dash-muted: #585570;
   --dash-you: #6d6a82; --dash-openpilot: #00b894; --dash-cruise: #257de0; --dash-ahead: #f47230; --dash-warn: #f2a600; --dash-on-color: #04100d; }
 .dash-full { position: fixed; inset: 0; z-index: 900; overflow: auto; overscroll-behavior: none; }
+.dash-full.is-report { background: var(--background, #070712); color: var(--on-surface, #fff); }
+.dash-report { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+.dash-report .gx-report__head { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; margin-bottom: 12px; }
+.dash-report .gx-report__head .gx-btn { grid-area: 1 / 2 / 3; min-height: 48px; }
 .dash { display: grid; gap: 8px; height: 100%; padding: 8px; background: var(--dash-bg); color: var(--dash-ink); font-family: var(--font-body, system-ui, sans-serif);
   font-size: 15px; line-height: 1.3; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
 .dash, .dash * { box-sizing: border-box; }

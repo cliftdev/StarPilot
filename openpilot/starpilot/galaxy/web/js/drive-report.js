@@ -194,7 +194,7 @@ const CalmBar = {
 }
 
 const LastDrives = {
-  props: { trend: { type: Array, required: true } },
+  props: { trend: { type: Array, required: true }, linked: { type: Boolean, default: true } },
   emits: ["drive"],
   data() { return { chosen: this.trend.length - 1 } },
   computed: {
@@ -233,7 +233,7 @@ const LastDrives = {
       <div class="gx-report__days" aria-hidden="true"><span v-for="(day, index) in days" :key="index">{{ day }}</span></div>
       <small>Gray band: your own hands. Short line: too short to judge.{{ software }}</small>
       <p class="gx-report__read" aria-live="polite"><strong>{{ tripName(picked).day }}{{ tripName(picked).time && ', ' + tripName(picked).time }}:</strong> {{ text }}</p>
-      <button v-if="chosen !== trend.length - 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', picked.id)">Open this drive</button>
+      <button v-if="linked && chosen !== trend.length - 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', picked.id)">Open this drive</button>
     </section>`,
 }
 
@@ -241,7 +241,7 @@ const LastDrives = {
 export const ReportView = {
   name: "ReportView",
   components: { CalmBar, DriveLine, Glyph, LastDrives, TripFacts },
-  props: { data: { type: Object, required: true } },
+  props: { data: { type: Object, required: true }, linked: { type: Boolean, default: true } }, // linked: other drives can be opened from here
   emits: ["drive"],
   data: () => ({ all: false }),
   computed: {
@@ -271,6 +271,7 @@ export const ReportView = {
         <section class="gx-card" aria-label="Who drove">
           <p v-if="steered" class="gx-report__hero"><strong>{{ miles(report.miles.steering) }}</strong> of {{ miles(drive.miles) }} miles steered by openpilot</p>
           <h3 v-else>openpilot didn't steer on these {{ miles(drive.miles) }} miles</h3>
+          <small v-if="drive.parked === false">The last moments before Park are missing.</small>
           <div v-for="share in shares" :key="share.id" class="gx-report__share"><small>{{ share.name }}</small>
             <div class="gx-report__bar" aria-hidden="true"><i v-for="part in share.parts" :key="part.key" :class="'is-' + part.key" :style="{ flexGrow: part.value }"></i></div>
             <p class="gx-report__key"><span v-for="part in share.parts" :key="part.key"><i :class="'is-' + part.key"></i>{{ part.name }} <strong>{{ part.text }}</strong></span></p></div>
@@ -287,7 +288,7 @@ export const ReportView = {
         <ol><li v-for="item in listed" :key="item.index" :class="{ 'is-mark': item.kind === 'mark' }"><time>{{ item.clock }}</time><Glyph :tone="item.tone" /><span>{{ item.text }}<small v-if="item.more">{{ item.more }}</small></span>
           <small>{{ item.mph === null ? '' : item.mph + ' mph' }}</small></li></ol>
         <button v-if="places.length > listed.length" type="button" class="gx-btn gx-btn--tonal" @click="all = true">Show {{ places.length - listed.length }} more</button></section>
-      <LastDrives v-if="data.trend.length > 1" :trend="data.trend" @drive="$emit('drive', $event)" />
+      <LastDrives v-if="data.trend.length > 1" :trend="data.trend" :linked="linked" @drive="$emit('drive', $event)" />
       <section class="gx-card" aria-label="The truck"><h3>The truck</h3><p class="gx-report__key"><span v-for="item in headline" :key="item.id"><strong>{{ item.value }}</strong> {{ item.unit }}</span></p>
         <TripFacts :item="truck" /><small v-if="missed">{{ missed }}</small></section>
       <details v-if="report" class="gx-card gx-report__about"><summary>How this is counted</summary>
@@ -296,6 +297,9 @@ export const ReportView = {
         <p>Calm is an estimate: how much the truck swayed left and right on straight road with your hands off, against your own driving at the same speed. Wind and rough road count too. It says more or calmer only outside of what your own hands do from drive to drive. Curves aren't part of it.</p></details>
     </div>`,
 }
+
+export const reportName = drive => drive ? `${tripName(drive).day}${tripName(drive).time && ", " + tripName(drive).time}` : "Last drive"
+export const reportLength = drive => drive ? `${miles(drive.miles)} mi, ${headline(drive)[1].value}` : ""
 
 export const ReportPage = {
   name: "ReportPage",
@@ -316,11 +320,8 @@ export const ReportPage = {
     this.source.stop()
   },
   computed: {
-    name() {
-      const drive = this.feed.data?.drive
-      return drive ? `${tripName(drive).day}${tripName(drive).time && ", " + tripName(drive).time}` : "Last drive"
-    },
-    length() { const drive = this.feed.data?.drive; return drive ? `${miles(drive.miles)} mi, ${headline(drive)[1].value}` : "" },
+    name() { return reportName(this.feed.data?.drive) },
+    length() { return reportLength(this.feed.data?.drive) },
     // Only on the newest drive: an even newer one may still be waiting.
     pending() { const { newest, state, pending } = this.feed.data ?? {}; return newest && state === "reading" && pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "" },
   },
@@ -332,7 +333,7 @@ export const ReportPage = {
       <GxState v-if="mode !== 'local'">Reports are available on your device.</GxState>
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the report…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
-      <GxState v-else-if="!feed.data.drive" title="No drives yet">The first ones show up a few minutes after the comma has power with the truck off.</GxState>
+      <GxState v-else-if="!feed.data.drive" title="No drives yet">The first one shows up here once it has been read.</GxState>
       <ReportView v-else :data="feed.data" @drive="open" />
     </div>`,
 }

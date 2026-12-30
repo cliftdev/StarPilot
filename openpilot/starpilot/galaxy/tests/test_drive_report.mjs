@@ -107,6 +107,10 @@ view.all = true
 assert.equal(view.listed.length, 12)
 assert.deepEqual(view.headline.map(item => item.value), ["25 min", "14.6", "1.4"])
 assert.equal(mount(ReportView, { data: answer({ calm: judged("none", null, 0) }) }).calm, null)
+// One short line if the end of the drive is missing, and none if nobody knows. Over the Dashboard no other drive can be opened: the comma may be dark by then.
+assert.match(ReportView.template, /<small v-if="drive\.parked === false">The last moments before Park are missing\.<\/small>/)
+assert.match(ReportView.template, /:linked="linked" @drive/)
+assert.match(ReportView.components.LastDrives.template, /<button v-if="linked && chosen !== trend\.length - 1"/)
 // One page, one count of stepping in. The trip log's other one shows only where there is no report.
 assert.deepEqual(facts(view.truck).map(item => item.id), ["power", "coolant", "outside", "idle"])
 assert.deepEqual(facts(mount(ReportView, { data: answer({ report: null, calm: null }) }).truck).slice(-2).map(item => item.id), ["steering", "cruise"])
