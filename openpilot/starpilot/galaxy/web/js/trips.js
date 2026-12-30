@@ -74,7 +74,7 @@ export function facts(item) {
       note: duration(item.exhaustBrakeSeconds) },
     known(item.steeringPercent) && { id: "steering", label: "Steering on", value: `${item.steeringPercent}%`, unit: "of the time" },
     known(item.cruisePercent) && { id: "cruise", label: "Cruise on", value: `${item.cruisePercent}%`, unit: "of the time",
-      note: item.cruisePercent && known(over) ? `You took over ${over} ${over === 1 ? "time" : "times"}` : "" },
+      note: item.cruisePercent && known(over) ? `Went off ${over} ${over === 1 ? "time" : "times"} while driving` : "" },
   ].filter(Boolean)
 }
 
@@ -305,7 +305,7 @@ export const TripsPage = {
   computed: {
     note() {
       const pending = this.feed.data?.state === "reading" ? this.feed.data.pending : 0
-      return pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "Drives are added when the truck is off and the comma has power."
+      return pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "Drives are added in Park, or when the truck is off and the comma has power."
     },
     parked() { return this.truck.state === "off" || this.truck.values?.gear === "P" },
     empty() { return !this.feed.data?.marks.length && !this.feed.data?.weeks.some(item => known(item.miles)) && !this.feed.data?.months.some(item => known(item.miles)) },
@@ -316,7 +316,7 @@ export const TripsPage = {
       <GxState v-if="mode !== 'local'">The trip log is available on your device.</GxState>
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the trip log…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
-      <GxState v-else-if="empty" title="No drives yet">The first ones show up a few minutes after the comma has power with the truck off.</GxState>
+      <GxState v-else-if="empty" title="No drives yet">The first ones show up after a few minutes in Park, or when the comma has power with the truck off.</GxState>
       <TripsView v-else :data="feed.data" :parked="parked" :note="saved" @open="opened" @word="word" @drive="id => go('/truck/drive/' + id)" />
     </div>`,
 }

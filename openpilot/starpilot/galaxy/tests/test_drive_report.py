@@ -198,6 +198,8 @@ class HandsTest(unittest.TestCase):
     weak = {'strength': between((58, 62))}
     self.assertEqual(self.push((60, 61), **curve(1.2), **weak)['why'], {'limit': 1})
     self.assertEqual(self.push((60, 61), **weak)['why'], {'unknown': 1})
+    nearly = {'strength': lambda t: .9 * between((58, 62))(t)}
+    self.assertEqual(self.push((60, 61), **curve(1.2), **nearly)['why'], {'unknown': 1})
     self.assertEqual(kinds(result(120, strength=between((58, 62)))), ['weak'])
     self.assertEqual(result(120, strength=between((58, 60)))['places'], [])
 

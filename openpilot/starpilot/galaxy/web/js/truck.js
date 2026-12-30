@@ -212,9 +212,8 @@ export const TruckView = {
           <header><span>{{ drive.date }}</span><span><strong>{{ drive.miles }}</strong> mi in {{ drive.minutes }} min</span></header>
           <div v-for="share in [['Steering on', drive.steering], ['Cruise on', drive.cruise]]" :key="share[0]" class="gx-truck__share"><span>{{ share[0] }}</span>
             <span class="gx-truck__bar" aria-hidden="true"><i v-if="share[1] !== null" :style="{ width: share[1] + '%' }"></i></span><strong>{{ share[1] === null ? '—' : share[1] + '%' }}</strong></div>
-          <p v-if="drive.cruise">You took over <strong>{{ drive.takeovers === null ? '—' : drive.takeovers }}</strong> {{ drive.takeovers === 1 ? 'time' : 'times' }}</p>
+          <p v-if="drive.cruise">Cruise went off <strong>{{ drive.takeovers === null ? '—' : drive.takeovers }}</strong> {{ drive.takeovers === 1 ? 'time' : 'times' }} while driving</p>
         </article>
-        <small v-if="drives.some(drive => drive.cruise)">Took over: cruise was switched off while driving.</small>
       </section>
     </div>`,
 }

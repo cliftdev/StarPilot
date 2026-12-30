@@ -230,8 +230,21 @@ function phone({ vendor = "Google Inc.", wakeLock, refuse = false } = {}) {
   DashboardPage.beforeUnmount.call(local); assert.deepEqual([calls.splice(0), listeners], [["feed off", "park off", "awake off"], {}])
   DashboardPage.mounted.call(page("offline-preview")); assert.deepEqual([calls, listeners], [[], {}])
   // A report over a dark comma stays, but the phone's screen may go off. Until the comma answers again.
-  const rests = (report, age) => DashboardPage.computed.resting.call({ report, live: { age } })
-  assert.deepEqual([rests(null, GONE_MS), rests({}, 0), rests({}, OLD_MS), rests({}, GONE_MS)], [false, false, false, true])
+  const rests = (report, age, slept = false) => DashboardPage.computed.resting.call({ report, slept, live: { age } })
+  assert.deepEqual([rests(null, GONE_MS), rests({}, 0), rests({}, OLD_MS), rests({}, GONE_MS), rests(null, GONE_MS, true)], [false, false, false, true, true])
+  // Without a report it may go off after two minutes without the truck, also when the comma still answers on the desk.
+  const quiet = (age, state) => DashboardPage.computed.quiet.call({ live: { age, state } })
+  assert.deepEqual([quiet(GONE_MS, "current"), quiet(0, "off"), quiet(0, "current"), quiet(OLD_MS, "waiting")], [true, true, false, false])
+  assert.equal(DashboardPage.watch.quiet.immediate, true) // opened when the comma was dark already
+  const real = [globalThis.setTimeout, globalThis.clearTimeout], timers = new Map(), sleeper = { slept: false }
+  globalThis.setTimeout = (fn, ms) => { timers.set(timers.size + 1, { fn, ms }); return timers.size }
+  globalThis.clearTimeout = id => { if (timers.has(id)) timers.get(id).fn = () => {} }
+  const turns = value => DashboardPage.watch.quiet.handler.call(sleeper, value), ring = () => timers.get(timers.size).fn()
+  turns(false); assert.equal(timers.size, 0)
+  turns(true); assert.deepEqual([timers.get(1).ms, sleeper.slept], [120_000, false]); ring(); assert.equal(sleeper.slept, true)
+  turns(false); assert.equal(sleeper.slept, false)
+  turns(true); turns(false); ring(); assert.equal(sleeper.slept, false, "back within two minutes: the screen stays on")
+  ;[globalThis.setTimeout, globalThis.clearTimeout] = real
   for (const resting of [true, false]) DashboardPage.watch.resting.call(local, resting)
   assert.deepEqual(calls.splice(0), ["awake off", "awake on"])
   local.resting = true; DashboardPage.mounted.call(local); assert.deepEqual(calls.splice(0), ["feed on"]) // looked at again an hour later

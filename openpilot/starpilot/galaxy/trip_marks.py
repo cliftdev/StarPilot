@@ -3,8 +3,9 @@
 The comma's own bookmark (a swipe to the left on its road picture) is in the recording already, and the trip log reads
 it from there. This file is for the button on the phone. It doesn't send openpilot's bookmark message: that belongs to
 the comma's screen program, and selfdrived would show a notice over the road for it. Instead the press is written here,
-with the recording's own clock, and the minute being recorded gets the same "keep" flag that a swipe gives it. So the
-deleter's limit holds for both together: the five newest marked minutes and the two before each.
+with the recording's own clock, and the minute being recorded gets the same "keep" flag that a swipe gives it. The
+deleter protects only the five newest such minutes of all drives (and the two before each). So one drive full of marks
+takes two of these places at most, and pushes out at most two older ones. The marks themselves are all in the list.
 
 A press costs one short line and one fsync in Galaxy's process. Who was driving and how fast is read from the recording
 later, together with the drive.
@@ -26,6 +27,7 @@ from openpilot.starpilot.galaxy.trip_log import TripStore, parse_json
 
 MARK_VERSION = 1
 MAX_MARKS_PER_DRIVE = 100
+MAX_KEPT_PER_DRIVE = 2
 MAX_AGO_MS = 60_000
 MAX_WORD = 60
 PRESS = re.compile(r'[0-9a-f]{16}')
@@ -98,9 +100,18 @@ class TripMarks:
         return route, max(numbers)
     return None
 
-  def _keep(self, segment: str) -> bool:
+  def _kept(self, segment: str) -> bool:
     try:
-      fd = os.open(self.root / segment, DIR_FLAGS)
+      return os.getxattr(self.root / segment, PRESERVE_ATTR, follow_symlinks=False) == b'1'
+    except OSError:
+      return False  # not kept, or gone
+
+  def _keep(self, route: str, number: int) -> bool:
+    try:
+      kept = {other for other in range(number + 1) if self._kept(f'{route}--{other}')}
+      if number in kept or len(kept) >= MAX_KEPT_PER_DRIVE:
+        return number in kept
+      fd = os.open(self.root / f'{route}--{number}', DIR_FLAGS)
       try:
         os.setxattr(fd, PRESERVE_ATTR, b'1')
       finally:
@@ -130,7 +141,7 @@ class TripMarks:
       self.store.append({'id': identifier, 'version': MARK_VERSION, 'source': 'phone', 'press': payload['press'],
                          'wallTime': round(self.clock() - payload['agoMs'] / 1000, 1), 'word': ''})
       cloudlog.event('trip mark', id=identifier)  # recorded with the drive, so whoever has the logs finds the place without this file
-      return {'saved': True, 'id': identifier, 'kept': self._keep(f'{route}--{segment}')}
+      return {'saved': True, 'id': identifier, 'kept': self._keep(route, segment)}
 
   def word(self, payload, on_screen: Callable[[str], bool]) -> dict:
     """The word for a mark. on_screen says whether an id is a swipe on the comma that the trip log has read."""

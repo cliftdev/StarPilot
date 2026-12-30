@@ -53,7 +53,7 @@ assert.equal(fact("power", { torqueMaxLbFt: null, boostMaxPsi: null }).note, "")
 assert.deepEqual([fact("outside").value, fact("outside", { outsideMinF: 49 }).value], ["-4 to 49", "49"])
 assert.deepEqual([fact("idle").note, fact("idle", { idleGallons: .01 }).note, fact("idle", { idleGallons: null }).note], ["0.5 gal", "", ""])
 assert.deepEqual([fact("exhaust", { exhaustBrakeMiles: 20.4, exhaustBrakeSeconds: 4020 }).value, fact("exhaust", { exhaustBrakeMiles: 20.4, exhaustBrakeSeconds: 4020 }).note], ["20.4", "1 h 7 min"])
-assert.deepEqual([31, 1, 0, null].map(takeovers => fact("cruise", { takeovers }).note), ["You took over 31 times", "You took over 1 time", "You took over 0 times", ""])
+assert.deepEqual([31, 1, 0, null].map(takeovers => fact("cruise", { takeovers }).note), ["Went off 31 times while driving", "Went off 1 time while driving", "Went off 0 times while driving", ""])
 assert.equal(fact("cruise", { cruisePercent: 0 }).note, "")
 assert.deepEqual([missed({ unrecordedMiles: .9 }), missed(amounts)], ["", "11.7 more miles were driven without a recording."])
 

@@ -419,12 +419,21 @@ class TripLog:
         wait = self.turn()
       except Exception:
         wait = LOOK_INTERVAL_S  # An unreadable folder or a full disk: later it tries again.
+        self._hold()
     self.reader.close()
 
+  def _hold(self):
+    """After a mistake nobody knows if the truck still stands: the reader must not go on by its last order."""
+    try:
+      self.reader.turn('stop', None, [], {})
+    except Exception:
+      self.reader.close()
+
   def newest(self) -> dict | None:
-    """For the Dashboard, twice a second: whether there is a new report of the drive being driven."""
+    """For the Dashboard, twice a second: whether there is a new report of the drive being driven. None while the comma doesn't
+    know the time yet: the report couldn't say which day it is."""
     with self.lock:
-      if self.now is None or self.now['routeId'] != self.live or self.now['report'] is None:
+      if self.now is None or self.now['routeId'] != self.live or self.now['report'] is None or self.now['startTime'] is None:
         return None
       return {'drive': self.now['routeId'], 'made': self.made, 'miles': self.now['miles']}
 

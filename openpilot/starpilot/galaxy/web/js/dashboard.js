@@ -8,6 +8,7 @@ import { TIRES_PROVEN, TIRE_PLACES, validateTruck } from "./truck.js"
 // No sounds, no pop-ups, nothing blinks. Colour always means who or what: openpilot, the truck's cruise, the car ahead.
 export const OLD_MS = 2000 // values turn gray
 export const GONE_MS = 4000 // and go
+export const SLEEP_MS = 120_000 // so long without the truck before the phone's screen may go off
 export const HISTORY_S = 60
 export const TORQUE_LIMIT = 361 // the steering box faults above this
 export const STEER_FROM_MPH = 36
@@ -504,7 +505,7 @@ export const DashboardPage = {
   name: "DashboardPage",
   components: { DashboardView, MarkButton, ReportView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
-  data: () => ({ live: { tick: 0, age: GONE_MS, state: "waiting" }, marking: false, report: null }),
+  data: () => ({ live: { tick: 0, age: GONE_MS, state: "waiting" }, marking: false, report: null, slept: false }),
   created() {
     this.awake = new KeepAwake()
     this.park = new ParkReport({ publish: report => { this.report = report } })
@@ -525,14 +526,23 @@ export const DashboardPage = {
   beforeUnmount() {
     if (this.visibility) document.removeEventListener("visibilitychange", this.visibility)
     this.bar?.setAttribute("content", this.barColor)
+    clearTimeout(this.sleeping)
     this.feed.stop()
     this.park.stop()
     this.awake.stop()
   },
-  // The report stays when the comma goes dark, but it doesn't keep the phone's screen on all night.
-  watch: { resting(resting) { if (resting) this.awake.stop(); else if (!document.hidden) this.awake.start() } },
+  // The page stays when the comma goes dark, but it doesn't keep the phone's screen on all night: with a report on it that ends at once, otherwise
+  // after two minutes, because the connection may only be gone for a moment.
+  watch: {
+    quiet: { immediate: true, handler(quiet) {
+      clearTimeout(this.sleeping)
+      this.slept = false
+      if (quiet) this.sleeping = setTimeout(() => { this.slept = true }, SLEEP_MS)
+    } },
+    resting(resting) { if (resting) this.awake.stop(); else if (!document.hidden) this.awake.start() },
+  },
   methods: { reportName, reportLength },
-  computed: { resting() { return this.report !== null && this.live.age === GONE_MS }, note() { return this.mode === "local" ? NOTES[this.live.state] ?? "No connection" : "Open this on your comma" } },
+  computed: { quiet() { return this.live.age === GONE_MS || this.live.state === "off" }, resting() { return this.slept || this.report !== null && this.live.age === GONE_MS }, note() { return this.mode === "local" ? NOTES[this.live.state] ?? "No connection" : "Open this on your comma" } },
   template: `
     <Teleport to="body"><div class="dash-full" :class="{ 'is-report': report }" @pointerdown.capture="park.touch()">
       <main v-if="report" class="dash-report">

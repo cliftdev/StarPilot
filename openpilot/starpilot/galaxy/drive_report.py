@@ -553,10 +553,12 @@ def parse_report(text: str | None) -> dict | None:
 def reference(own: list[list]) -> dict[int, list]:
   """The driver's own hands, from this drive and those before it, the newest drive first: up to 15 minutes below and above 60 mph."""
   result: dict[int, list] = {0: [], 1: []}
+  so_far = {0: 0, 1: 0}
   for rows in own:
     for length, power, fast in rows:
-      if sum(row[0] for row in result[fast]) < OWN_S * HZ:
+      if so_far[fast] < OWN_S * HZ:
         result[fast].append((length, power))
+        so_far[fast] += length
   return result
 
 

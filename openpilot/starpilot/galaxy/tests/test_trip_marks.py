@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy import trip_log, trip_marks
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
+from openpilot.starpilot.galaxy.recording_library import PRESERVE_ATTR
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import ROUTE, WALL, drive, name, trip, write_segment
 from openpilot.starpilot.galaxy.tests.test_truck_live import can_event
@@ -159,19 +160,42 @@ class PressTest(MarksCase):
     self.record(0, route=self.route)
     self.assertTrue(self.marks.mark(self.press())['saved'])
 
-  def test_the_deleter_keeps_the_five_newest_marked_minutes_and_two_before_each(self):
+  def drive(self, number, marked=(), swiped=()):
+    """Forty minutes. Returns what the presses said about keeping."""
+    self.route, said = name(number), []
     for minute in range(40):
-      folder = self.record(minute)
+      folder = self.record(minute, route=self.route)
       (folder / 'qlog.zst').write_bytes(b'x')
-      if minute in (2, 8, 14, 20, 26, 32, 38):
+      if minute in swiped:
+        os.setxattr(folder, PRESERVE_ATTR, b'1')
+      if minute in marked:
         self.now += 60_000_000_000
-        self.marks.mark(self.press())
-        self.marks.mark(self.press(ago=5))  # twice in one minute is one minute
-    with mock.patch.object(deleter, '_logger_routes', return_value=(ROUTE, 43)):
+        said += [self.marks.mark(self.press())['kept'], self.marks.mark(self.press(ago=5))['kept']]  # twice in one minute is one minute
+    return said
+
+  def protected(self):
+    with mock.patch.object(deleter, '_logger_routes', return_value=(self.route, 60)):
       found = deleter._directories_by_age(recording_roots(str(self.root))[:1])
     kept, unreadable = deleter._preserved_directories(found)
-    self.assertEqual({int(folder.rpartition('--')[2]) for _, folder in kept}, {minute - back for minute in (14, 20, 26, 32, 38) for back in range(3)})
     self.assertFalse(unreadable)
+    return {(folder.rpartition('--')[0], int(folder.rpartition('--')[2])) for _, folder in kept}
+
+  def test_the_deleter_keeps_two_marked_minutes_of_a_drive_and_two_before_each(self):
+    said = self.drive(43, marked=(2, 8, 14, 20, 26, 32, 38))
+    self.assertEqual(said, [True] * 4 + [False] * 10)
+    self.assertEqual(self.protected(), {(name(43), minute - back) for minute in (2, 8) for back in range(3)})
+    self.assertEqual(len(MarkStore(self.path).records), 14, 'the marks themselves are all there')
+
+  def test_a_drive_full_of_marks_takes_the_protection_off_nothing_older(self):
+    for number in (40, 41, 42):
+      self.drive(number, swiped=(10,))
+    before = self.protected()
+    self.assertEqual(len(before), 9)
+    self.drive(43, marked=range(3, 40, 4))
+    self.assertEqual(self.protected(), before | {(name(43), minute - back) for minute in (3, 7) for back in range(3)})
+
+  def test_a_swipe_on_the_comma_counts_as_one_of_the_two(self):
+    self.assertEqual(self.drive(43, swiped=(5, 20), marked=(9, 30)), [True] * 2 + [False] * 2)
 
 
 class WordTest(MarksCase):

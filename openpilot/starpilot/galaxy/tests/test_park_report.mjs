@@ -31,9 +31,9 @@ function phone({ report = full } = {}) {
   }
   return { park, asked, shown, run, get view() { return park.shown ? "report" : "dashboard" }, make: () => ++made, answers: fn => { reply = fn },
     // What the comma says twice a second, for so long.
-    async hear(gear, speedMph, seconds = .5, { miles = 9.1, state = "current", drive = "a" } = {}) {
+    async hear(gear, speedMph, seconds = .5, { miles = 9.1, state = "current", drive = "a", told = true } = {}) {
       for (let passed = 0; passed < seconds; passed += .5) {
-        park.received({ state, rows: gear ? [{ gear, speedMph }] : [], report: made ? { drive, made, miles } : null })
+        park.received({ state, rows: gear ? [{ gear, speedMph }] : [], report: told && made ? { drive, made, miles } : null })
         await flush()
         await run(500)
       }
@@ -176,6 +176,20 @@ for (const bad of [async () => { throw new TypeError("Failed to fetch") }, async
   await it.hear("P", 0, 4)
   assert.equal(it.view, "report")
 }
+// The page stays open between two drives, and the comma starts counting its reports from one again: still a new one.
+for (const quietly of [false, true]) {
+  const it = phone()
+  it.make()
+  await it.hear("P", 0, 5)
+  assert.deepEqual([it.view, it.asked.length], ["report", 1])
+  if (quietly) await it.run(3_600_000) // the key was off for an hour, and the comma dark
+  await it.hear("D3", 30, 60, { told: false }) // nothing to tell of the new drive before Park
+  assert.equal(it.view, "dashboard")
+  await it.hear("P", 0, 5, { drive: "b" })
+  assert.deepEqual([it.view, it.asked.length], ["report", 2])
+  assert.match(it.asked[1].url, /&drive=b$/)
+}
+
 // After leaving the page nothing happens any more.
 {
   const it = phone({ report: soon })

@@ -160,6 +160,10 @@ class SummaryTest(unittest.TestCase):
     self.assertEqual(summarize([(5, {}), (5, off), (5, {}), (5, off)])['takeovers'], 2)
     self.assertEqual(summarize([(5, {}), (5, {'mph': 0}), (5, {'mph': 0, **off})])['takeovers'], 0)
 
+  def test_the_highest_coolant_and_boost_not_the_last_or_lowest(self):
+    summary = summarize([(5, {'coolant_c': 60, 'boost_kpa': 20}), (5, {'coolant_c': 100, 'boost_kpa': 140}), (5, {'coolant_c': 80, 'boost_kpa': 60})])
+    self.assertEqual((summary['coolantStartF'], summary['coolantMaxF'], summary['boostMaxPsi']), (140, 212, 20))
+
   def test_outside_temperature_waits_for_the_engine_heat_to_blow_away(self):
     self.assertIsNone(summarize([(30, {'outside_f': 90})])['outsideMaxF'])
     summary = summarize([(50, {'outside_f': 90}), (60, {'outside_f': 40}), (60, {'outside_f': 60, 'mph': 0})])
@@ -687,6 +691,14 @@ class LogTest(unittest.TestCase):
       log.start()
       self.assertTrue(enough.wait(5))
       log.close()
+    # Each time the reader was held: its last order may have been "parked", and the truck may have driven off since.
+    self.assertEqual(self.asked, [('stop', None, ())] * 3)
+
+  def test_a_reader_that_cannot_be_held_is_closed(self):
+    log = self.log()
+    with mock.patch.object(self, 'turn', side_effect=OSError):
+      log._hold()
+    self.assertEqual(self.closed, 1)
 
   def test_the_switch_is_off_until_somebody_turns_it_on(self):
     self.live, self.allowed = name(5), False
@@ -742,6 +754,8 @@ class LogTest(unittest.TestCase):
     log.live = name(5)
     with mock.patch.dict(log.now, report=None):
       self.assertIsNone(log.newest())  # nothing to show
+    with mock.patch.dict(log.now, startTime=None):
+      self.assertIsNone(log.newest())  # the comma doesn't know the time yet, so its page couldn't be asked for
     self.answers.append({'kind': 'soon', 'route': name(5), 'files': 1, 'summary': None})
     log.turn()
     self.assertEqual((log.newest()['made'], self.forgotten), (made, [name(4)]))

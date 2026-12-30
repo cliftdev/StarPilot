@@ -23,6 +23,9 @@ export class ParkReport {
     this.request = this.data = null
     this.show(null)
   }
+  // The comma counts its reports from one again each time it starts, so the number alone could be the one from the drive before.
+  known({ drive, made }) { Object.assign(this, { drive, made }) }
+  knows({ drive, made }) { return drive === this.drive && made === this.made }
   show(data) {
     if (data === this.shown) return
     this.shown = data
@@ -37,7 +40,7 @@ export class ParkReport {
     if (row?.gear && row.gear !== "P") {
       if (this.parked || this.shown) {
         this.leave()
-        this.made = report?.made ?? this.made // out of date now, the next Park gets a newer one
+        if (report) this.known(report) // out of date now, the next Park gets a newer one
       }
       this.standing = (row.speedMph ?? 1) < .5
       if (row.speedMph > FAR_MPH) this.data = null // from an earlier slow stretch, long out of date by the next Park
@@ -48,7 +51,7 @@ export class ParkReport {
       this.cancel(this.waiting)
       this.waiting = this.later(() => this.look(), LATEST_MS)
     }
-    if (report && report.miles >= MIN_MILES && report.made !== this.made && (this.parked || row && row.speedMph !== null && row.speedMph < SLOW_MPH)) this.load(report)
+    if (report && report.miles >= MIN_MILES && !this.knows(report) && (this.parked || row && row.speedMph !== null && row.speedMph < SLOW_MPH)) this.load(report)
     this.look()
   }
   look() {
@@ -65,7 +68,7 @@ export class ParkReport {
       const data = response.ok ? await response.json() : null
       if (request === this.request && validReport(data) && data.report) {
         this.data = data
-        this.made = made
+        this.known({ drive, made })
         this.look()
       }
     } catch {} finally { // the next answer asks again
