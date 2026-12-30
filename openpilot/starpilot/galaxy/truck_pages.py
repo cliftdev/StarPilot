@@ -1,0 +1,595 @@
+"""What the pages Truck health, Towing log and Fuel say, worked out from the trip log. Only for looking: nothing here ever alerts.
+
+The numbers are worked out once after each new drive and then kept, so a request of the phone costs next to nothing.
+Every limit below was tried on 93 recorded drives of seven weeks. They come from one truck and one winter.
+"""
+
+from collections.abc import Iterable
+from datetime import UTC, date, datetime, timedelta
+import math
+from pathlib import Path
+from statistics import median
+import threading
+import time
+from zoneinfo import ZoneInfo
+
+from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
+from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
+
+
+MAX_DRIVES = 1500  # the newest ones, about two years
+WEEKS, PERIODS = 10, 10
+TIRE_WEEKS = 26
+LISTED = 100
+
+# Tires. A start counts when the truck stood for ten hours: then the pressure follows the temperature by 1.3 to 1.6 psi per 10 F, the gas law says 1.4.
+COLD_MINUTES, COLD_COOLANT_F = 600, 110
+AIR_PRESSURE_PSI, FREEZING_POINT, SAME_F = 12.2, 460, 60  # at 5,000 feet; Rankine; everything is shown as if it were 60 F
+# The middle of the last three against the middle of the first five. The sensor shows whole psi and a cold morning scatters by half of one: with 1.5 psi
+# or fewer starts a tire that holds its air was called leaking in up to every second of 400 years drawn from the real mornings, with these in none.
+# A leak of 1 psi a week is seen after three weeks.
+MIN_STARTS, EARLY, LATE = 8, 5, 3
+LEAK_PSI, ALL_PSI = 2.5, 3.0
+AIR_PSI, AIR_STARTS = 3.0, 3
+# Temperatures and the rest: the last ten drives against all before them, the battery at a start by the last five. Each limit was wrong in at most
+# one of a hundred years drawn from the real drives, and sees 5 F, half a volt or 8% of pressure within ten drives.
+LAST, MIN_COMPARED = 10, 20
+HOTTER_F = 3.0
+PRESSURE = .05
+CHARGING_VOLTS, START_VOLTS, STARTS = .5, .6, 5
+DEF_FILLED = 10
+CLEANING_GAP = 2  # drives without it in between still belong to the same cleaning
+# Towing: less than a mile is somebody touching the button. That counts as off, on every page.
+MIN_TOW_MILES = 1.0
+FILL_GALLONS = 5.0
+MIN_CLASS_MILES = 3.0
+# On the drives so far the weather made no difference that stands out from the rest. So a band needs this much before it is shown, and two of them.
+OUTSIDE_BANDS, MIN_BAND_MILES, MIN_BAND_DRIVES = (None, 32, 45, 60, 80, None), 100.0, 10
+STEADY_CLASSES = (3, 4)  # 55 to 75 mph
+LENGTHS, MIN_LENGTH_DRIVES = (0, 5, 10, 20, None), 5
+MIN_BEST_MILES = 5.0
+MIN_WARM_UPS = 3
+PRICE_LOW, PRICE_HIGH = .5, 20.0
+
+
+def _limited(value, low, high):
+  value = _number(value, low)
+  return value if value is not None and value <= high else None
+
+
+# Whatever is missing or can't be is unknown.
+PART = {'seconds': (0, 1e6), 'miles': (0, 5000), 'gallons': (0, 500), 'idleSeconds': (0, 1e6), 'brakingSeconds': (0, 1e6), 'hardSeconds': (0, 1e6),
+        'coolantF': (-60, 330), 'outsideF': (-60, 160), 'coolantMaxF': (-60, 330), 'oilMaxF': (-60, 330), 'transmissionMaxF': (-60, 330),
+        'boostMaxPsi': (0, 60), 'torqueMaxLbFt': (0, 1200), 'horsepowerMax': (0, 600), 'rpmMax': (0, 6000), 'speedMaxMph': (0, 130)}
+FACTS = {'coolantF': (100, 330), 'warmSeconds': (0, 1e6), 'oilF': (100, 330), 'transmissionF': (0, 330), 'batteryV': (6, 18), 'batteryStartV': (6, 18),
+         'oilIdle': (1, 253), 'oilCruise': (1, 253), 'outsideStartF': (-60, 160), 'parkedMinutes': (0, 1e6), 'defStart': (0, 100), 'defEnd': (0, 100),
+         'filterStart': (0, 20), 'filterEnd': (0, 20), 'cleaningSeconds': (0, 1e6), 'cleaningMiles': (0, 5000), 'oilLife': (0, 100), 'oilHours': (0, 65535),
+         'oilMiles': (0, 60000), 'gaugeStart': (0, 60), 'gaugeEnd': (0, 60)}
+
+
+def _numbers(value, limits) -> dict:
+  return {key: _limited(value.get(key), *range_) for key, range_ in limits.items()}
+
+
+def _list(value, length, valid) -> list | None:
+  if not isinstance(value, list) or len(value) != length:
+    return None
+  items = [valid(item) for item in value]
+  return None if any(item is None for item in items) else items
+
+
+def _part(value: dict) -> dict:
+  return _numbers(value, PART) | {'gears': _list(value.get('gears'), GEARS, lambda item: _limited(item, 0, 1e6))}
+
+
+def parse_facts(text: str | None) -> dict | None:
+  """truck_facts' result of one drive, as it stands in the trip log."""
+  value = parse_json(text.encode()) if text else None
+  return None if value is None else _facts(value)
+
+
+def _facts(value: dict) -> dict:
+  pair = lambda item: _list(item, 2, lambda number: _limited(number, 0, 5000))  # noqa: E731
+  fill = value.get('fill')
+  fill = {key: _limited(fill.get(key), 0, 5000) for key in ('gallons', 'miles', 'used')} if isinstance(fill, dict) else None
+  tires, filled, whole, tow = value.get('tiresStart'), value.get('tiresFilled'), value.get('whole'), value.get('tow')
+  return _numbers(value, FACTS) | {
+    'whole': _part(whole) if isinstance(whole, dict) else None, 'tow': _part(tow) if isinstance(tow, dict) else None,
+    'tiresStart': [_limited(psi, 5, 120) for psi in tires] if isinstance(tires, list) and len(tires) == 4 else [None] * 4,
+    'tiresFilled': [item is True for item in filled] if isinstance(filled, list) and len(filled) == 4 else [False] * 4,
+    'steady': _list(value.get('steady'), len(SPEEDS) - 1, pair), 'steadyTow': _list(value.get('steadyTow'), len(SPEEDS) - 1, pair),
+    'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
+    'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
+  }
+
+
+NOTHING = _facts({})
+KEPT = ('miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd', 'boostMaxPsi',
+        'horsepowerMax', 'torqueMaxLbFt')
+
+
+def drives(records: Iterable[dict], zone: ZoneInfo) -> list[dict]:
+  """Every drive in the order they happened, with its facts and its day by the phone's calendar."""
+  result = []
+  # The trip log goes by the truck's distance counter. A drive that doesn't know it would come first there, so here the time decides, and one that
+  # knows neither can't be put anywhere.
+  dated = sorted((trip for trip in _dated(records) if trip['startTime'] is not None or trip['counterStart'] is not None), key=lambda trip: trip['when'])
+  for trip in dated[-MAX_DRIVES:]:
+    facts = parse_facts(trip['truck']) or NOTHING
+    moment = datetime.fromtimestamp(trip['when'], zone)
+    tow = facts['tow'] if facts['tow'] is not None and (facts['tow']['miles'] or 0) >= MIN_TOW_MILES else None
+    towed = tow['miles'] if tow is not None else trip['towMiles'] if (trip['towMiles'] or 0) >= MIN_TOW_MILES else 0.0
+    result.append({'id': trip['routeId'], 'day': moment.date(), 'time': moment.strftime('%H:%M') if trip['startTime'] is not None else None,
+                   'facts': facts, 'tow': tow, 'towMiles': towed, **{key: trip[key] for key in KEPT}})
+  return result
+
+
+def _sum(items, key) -> float:
+  return sum(item[key] for item in items if item[key] is not None)
+
+
+def _mpg(miles, gallons, at_least=MIN_MPG_MILES) -> float | None:
+  return round(miles / gallons, 1) if gallons and miles >= at_least and miles / gallons < 100 else None
+
+
+def _monday(day: date) -> date:
+  return day - timedelta(days=day.weekday())
+
+
+def _weeks(trips, today: date, most=WEEKS) -> list[date]:
+  """The Mondays of the last weeks, not before the first drive. Goes on to today, so an old page doesn't look new."""
+  first, last = _monday(trips[0]['day']), _monday(max(today, trips[-1]['day']))
+  return [last - timedelta(weeks=back) for back in reversed(range(min(most, (last - first).days // 7 + 1)))]
+
+
+def _change(values: list[float]) -> float | None:
+  """The middle of the last ten against the middle of all before."""
+  return median(values[-LAST:]) - median(values[:-LAST]) if len(values) >= MIN_COMPARED else None
+
+
+# ---- Truck health
+
+def cold_starts(trips: list[dict]) -> list[dict]:
+  """The pressure of each tire before a drive, as if it were always 60 F. Only after ten hours of standing, and with a cold engine:
+  the truck repeats the minutes it stood when the comma starts a new recording without a stop."""
+  found = []
+  for index, trip in enumerate(trips):
+    facts = trip['facts']
+    if (facts['parkedMinutes'] or 0) >= COLD_MINUTES and trip['coolantStartF'] is not None and trip['coolantStartF'] < COLD_COOLANT_F and \
+       facts['outsideStartF'] is not None and any(psi is not None for psi in facts['tiresStart']):
+      share = (facts['outsideStartF'] - SAME_F) / (FREEZING_POINT + SAME_F)
+      psi = [None if psi is None else psi - (psi + AIR_PRESSURE_PSI) * share for psi in facts['tiresStart']]
+      found.append({'index': index, 'day': trip['day'], 'psi': psi})
+  return found
+
+
+def _air(trips, starts, tire) -> tuple[int, date] | None:
+  """When this tire last got air: seen during a drive, or, with the comma off, as a step that stays. The first drive after it, and the day."""
+  last = max(((index + 1, trip['day']) for index, trip in enumerate(trips) if trip['facts']['tiresFilled'][tire]), default=None)
+  mine = [(start['index'], start['day'], start['psi'][tire]) for start in starts if start['psi'][tire] is not None]
+  step = 0  # the middle of the starts before still shows the old pressure for a while after the step
+  for at in range(AIR_STARTS, len(mine) - 1):
+    before, after = median(item[2] for item in mine[at - AIR_STARTS:at]), min(item[2] for item in mine[at:at + AIR_STARTS])
+    if after - before >= AIR_PSI and at >= step + AIR_STARTS:
+      step = at
+      seen = any(trip['facts']['tiresFilled'][tire] for trip in trips[mine[at - 1][0]:mine[at][0]])
+      if not seen and (last is None or mine[at][0] > last[0]):
+        last = mine[at][:2]
+  return last
+
+
+def tires(trips: list[dict], first_day: date) -> dict:
+  starts = cold_starts(trips)
+  filled = [_air(trips, starts, tire) for tire in range(4)]
+  rows, drops = [], []
+  for tire in range(4):
+    air = filled[tire]
+    begin = air[0] if air is not None else 0
+    mine = [start for start in starts if start['psi'][tire] is not None]
+    since = [start for start in mine if start['index'] >= begin]
+    drop = rest = None
+    if len(since) >= MIN_STARTS:
+      early, late = since[:EARLY], since[-LATE:]
+      drop = median(start['psi'][tire] for start in late) - median(start['psi'][tire] for start in early)
+      others = [median(new) - median(old) for other, theirs in enumerate(filled) if other != tire and (theirs is None or theirs[0] <= early[0]['index']) and
+                (new := [start['psi'][other] for start in late if start['psi'][other] is not None]) and
+                (old := [start['psi'][other] for start in early if start['psi'][other] is not None])]
+      rest = median(others) if others else None
+    drops.append(drop)
+    rows.append({'psi': round(mine[-1]['psi'][tire]) if mine else None, 'starts': len(since), 'drop': None if drop is None else round(drop, 1),
+                 'since': since[0]['day'].isoformat() if since else None,
+                 'leaking': drop is not None and drop <= -LEAK_PSI and rest is not None and drop - rest <= -LEAK_PSI,
+                 'filled': None if air is None else air[1].isoformat(),
+                 'points': [[(start['day'] - first_day).days, round(start['psi'][tire], 1)] for start in mine if start['day'] >= first_day]})
+  known = [drop for drop in drops if drop is not None]
+  leaking = [tire for tire, row in enumerate(rows) if row['leaking']]
+  verdict = 'early' if not known else 'leak' if leaking else 'all' if len(known) == 4 and max(known) <= -ALL_PSI else 'steady'
+  return {'verdict': verdict, 'starts': len(starts), 'needed': MIN_STARTS, 'rows': rows}
+
+
+def _weekly(trips, weeks, usual, weight, highest) -> list[dict]:
+  result = []
+  for monday in weeks:
+    inside = [trip for trip in trips if monday <= trip['day'] < monday + timedelta(weeks=1)]
+    known = [(usual(trip), weight(trip)) for trip in inside if usual(trip) is not None and weight(trip)]
+    result.append({'usual': round(sum(value * part for value, part in known) / sum(part for _, part in known), 1) if known else None,
+                   'highest': max((highest(trip) for trip in inside if highest(trip) is not None), default=None)})
+  return result
+
+
+def _temperature(trips, weeks, key, whole_key) -> dict:
+  highest = lambda trip: (trip['facts']['whole'] or {}).get(whole_key)  # noqa: E731
+  values = [trip['facts'][key] for trip in trips if trip['facts'][key] is not None]
+  change = _change(values)
+  top = max((trip for trip in trips if highest(trip) is not None), key=lambda trip: (highest(trip), trip['day']), default=None)
+  return {'usual': round(median(values[-LAST:])) if values else None, 'drives': len(values), 'change': None if change is None else round(change, 1),
+          'highest': top and highest(top), 'highestDay': top and top['day'].isoformat(),
+          'highestTow': bool(top and top['tow'] and top['tow'][whole_key] == highest(top)),
+          'weeks': _weekly(trips, weeks, lambda trip: trip['facts'][key], lambda trip: (trip['facts']['whole'] or {}).get('seconds') or 0, highest)}
+
+
+def _oil(trips) -> dict | None:
+  known = [trip for trip in trips if trip['facts']['oilLife'] is not None and trip['facts']['oilMiles'] is not None]
+  if not known:
+    return None
+  newest = known[-1]
+  life, miles = newest['facts']['oilLife'], newest['facts']['oilMiles']
+  changed = next((after['day'] for before, after in reversed(list(zip(known, known[1:], strict=False)))
+                  if after['facts']['oilMiles'] < before['facts']['oilMiles'] - 5), None)
+  pressure = {}
+  for key in ('oilIdle', 'oilCruise'):
+    values = [trip['facts'][key] for trip in trips if trip['facts'][key] is not None]
+    change = _change(values)
+    pressure[key] = None if change is None else round(change / median(values[:-LAST]), 3)
+  measured = [change for change in pressure.values() if change is not None]
+  return {'life': life, 'miles': round(miles), 'hours': newest['facts']['oilHours'], 'changed': changed and changed.isoformat(),
+          'left': round(miles * life / (100 - life), -2) if life <= 95 and miles >= 500 else None,
+          'pressure': None if not measured else 'lower' if min(measured) <= -PRESSURE else 'higher' if max(measured) >= PRESSURE else 'same',
+          'pressureChange': max((abs(change) for change in measured), default=None)}
+
+
+def _battery(trips, weeks) -> dict:
+  charging = [trip['facts']['batteryV'] for trip in trips if trip['facts']['batteryV'] is not None]
+  started = [trip for trip in trips if trip['facts']['batteryStartV'] is not None and (trip['facts']['parkedMinutes'] or 0) >= COLD_MINUTES and
+             trip['coolantStartF'] is not None and trip['coolantStartF'] < COLD_COOLANT_F]
+  lows = [trip['facts']['batteryStartV'] for trip in started]
+  change = _change(charging)
+  lower = median(lows[-STARTS:]) - median(lows[:-STARTS]) if len(lows) >= 2 * STARTS else None
+  lowest = min(started, key=lambda trip: trip['facts']['batteryStartV'], default=None)
+  word = None if change is None and lower is None else 'same'
+  if lower is not None and lower <= -START_VOLTS:
+    word = 'start'
+  if change is not None and change <= -CHARGING_VOLTS:
+    word = 'charging'
+  by_week = []
+  for monday in weeks:
+    inside = [trip for trip in trips if monday <= trip['day'] < monday + timedelta(weeks=1)]
+    volts = [trip['facts']['batteryV'] for trip in inside if trip['facts']['batteryV'] is not None]
+    by_week.append({'charging': round(median(volts), 1) if volts else None,
+                    'start': min((trip['facts']['batteryStartV'] for trip in inside if trip in started), default=None)})
+  return {'charging': round(median(charging[-LAST:]), 1) if charging else None, 'verdict': word, 'start': lows[-1] if lows else None,
+          'lowest': lowest and lowest['facts']['batteryStartV'], 'lowestDay': lowest and lowest['day'].isoformat(), 'starts': len(lows), 'weeks': by_week}
+
+
+def _fluid(trips, weeks) -> dict | None:
+  """DEF. The level takes minutes to show a fill-up, so what counts is the highest one after it."""
+  known = [trip for trip in trips if trip['facts']['defEnd'] is not None]
+  if not known:
+    return None
+  filled = None
+  for before, after in zip([None, *known], known, strict=False):
+    start = after['facts']['defStart'] if before is None else before['facts']['defEnd']
+    if start is not None and after['facts']['defEnd'] - start >= DEF_FILLED:
+      filled = after
+  since = known[known.index(filled):] if filled is not None else known
+  top = max(since, key=lambda trip: (trip['facts']['defEnd'], trip['day'], trip['counterEnd'] or 0))
+  newest, left = known[-1], None
+  used = top['facts']['defEnd'] - newest['facts']['defEnd']
+  if used >= 5 and top['counterEnd'] is not None and newest['counterEnd'] is not None:
+    left = round((newest['counterEnd'] - top['counterEnd']) / 10 / used * newest['facts']['defEnd'], -2)
+  last = {monday: trip['facts']['defEnd'] for monday in weeks for trip in known if monday <= trip['day'] < monday + timedelta(weeks=1)}
+  return {'percent': newest['facts']['defEnd'], 'filled': filled and filled['day'].isoformat(), 'left': left, 'weeks': [last.get(monday) for monday in weeks]}
+
+
+def _filter(trips) -> dict | None:
+  known = [trip for trip in trips if trip['facts']['filterEnd'] is not None]
+  if not known:
+    return None
+  cleanings: list[list[dict]] = []
+  gap = CLEANING_GAP + 1
+  for trip in known:
+    if (trip['facts']['cleaningSeconds'] or 0) >= 60:
+      if gap > CLEANING_GAP:
+        cleanings.append([])
+      cleanings[-1].append(trip)
+      gap = 0
+    else:
+      gap += 1
+  shown = []
+  for own in cleanings[-3:]:
+    shown.append({'first': own[0]['day'].isoformat(), 'last': own[-1]['day'].isoformat(),
+                  'seconds': round(sum(trip['facts']['cleaningSeconds'] for trip in own)),
+                  'miles': round(sum(trip['facts']['cleaningMiles'] or 0 for trip in own)), 'counter': own[0]['counterStart']})
+  apart = [(after['counter'] - before['counter']) / 10 for before, after in zip(shown, shown[1:], strict=False)
+           if None not in (before['counter'], after['counter']) and after['counter'] > before['counter']]
+  now, end = known[-1]['counterEnd'], cleanings[-1][-1]['counterEnd'] if cleanings else None
+  return {'step': known[-1]['facts']['filterEnd'], 'cleanings': [{key: item[key] for key in ('first', 'last', 'seconds', 'miles')} for item in reversed(shown)],
+          'every': round(median(apart)) if apart else None, 'ago': round((now - end) / 10) if None not in (now, end) and now >= end else None}
+
+
+def health(trips: list[dict], today: date) -> dict:
+  weeks, tire_weeks = _weeks(trips, today), _weeks(trips, today, TIRE_WEEKS)
+  peaks = {}
+  for key in ('horsepowerMax', 'torqueMaxLbFt', 'boostMaxPsi', 'rpmMax'):
+    value = lambda trip, key=key: (trip['facts']['whole'] or {}).get(key) if key == 'rpmMax' else trip[key]  # noqa: E731
+    top = max((trip for trip in trips if value(trip) is not None), key=lambda trip: (value(trip), trip['day']), default=None)
+    peaks[key] = top and {'value': value(top), 'day': top['day'].isoformat()}
+  seconds, geared = _sum(trips, 'seconds'), [trip['facts']['whole']['gears'] for trip in trips if trip['facts']['whole'] and trip['facts']['whole']['gears']]
+  timed = [trip for trip in trips if trip['idleSeconds'] is not None and trip['seconds']]
+  cruised = [trip for trip in trips if trip['cruiseSeconds'] is not None and trip['seconds']]
+  counters = [trip['counterEnd'] for trip in trips if trip['counterEnd'] is not None]
+  return {'weeks': [monday.isoformat() for monday in weeks], 'tireWeeks': [monday.isoformat() for monday in tire_weeks], 'tires': tires(trips, tire_weeks[0]),
+          'coolant': _temperature(trips, weeks, 'coolantF', 'coolantMaxF') | {'hotter': HOTTER_F},
+          'oilTemperature': _temperature(trips, weeks, 'oilF', 'oilMaxF'),
+          'transmission': _temperature(trips, weeks, 'transmissionF', 'transmissionMaxF'), 'oil': _oil(trips), 'battery': _battery(trips, weeks),
+          'fluid': _fluid(trips, weeks), 'filter': _filter(trips), 'peaks': peaks,
+          'all': {'drives': sum(trip['miles'] >= MIN_DRIVE_MILES for trip in trips), 'miles': round(_sum(trips, 'miles')), 'seconds': round(seconds),
+                  'counter': max(counters) / 10 if counters else None,
+                  'idlePercent': round(100 * _sum(timed, 'idleSeconds') / _sum(timed, 'seconds')) if timed else None,
+                  'cruisePercent': round(100 * _sum(cruised, 'cruiseSeconds') / _sum(cruised, 'seconds')) if cruised else None,
+                  'gears': [round(sum(gear)) for gear in zip(*geared, strict=True)] if geared else None}}
+
+
+# ---- Prices
+
+class PriceStore(TripStore):
+  """What a gallon costs from a day on. Lines are only added; the newest one of a day counts."""
+  KEY = 'day'
+
+  @staticmethod
+  def parse(line: bytes) -> dict | None:
+    value = parse_json(line)
+    if value is None or type(value.get('day')) is not str or (price := _limited(value.get('price'), PRICE_LOW, PRICE_HIGH)) is None:
+      return None
+    try:
+      return {'day': date.fromisoformat(value['day']).isoformat(), 'price': price}
+    except ValueError:
+      return None
+
+  @staticmethod
+  def follow(before, record):
+    return record
+
+
+def price_on(prices: list[tuple[date, float]], day: date) -> float | None:
+  """prices by day. A new one counts from its day on. The first one also counts for the drives before it: nothing better is known."""
+  known = [price for since, price in prices if since <= day]
+  return known[-1] if known else prices[0][1] if prices else None
+
+
+def _cost(trip, prices, gallons) -> float | None:
+  price = price_on(prices, trip['day'])
+  return None if price is None or gallons is None else gallons * price
+
+
+def _money(trips, prices, gallons=lambda trip: trip['gallons']) -> float | None:
+  costs = [cost for trip in trips if (cost := _cost(trip, prices, gallons(trip))) is not None]
+  return round(sum(costs), 2) if costs else None
+
+
+# ---- Towing log
+
+def _split(trips) -> tuple[float, float, float, float]:
+  """Miles and gallons with tow/haul off and on, of the drives that know both."""
+  off_miles = off_gallons = on_miles = on_gallons = 0.0
+  for trip in trips:
+    if trip['gallons'] is None or trip['towMiles'] and (trip['tow'] is None or trip['tow']['gallons'] is None):
+      continue
+    miles, gallons = (trip['tow']['miles'], trip['tow']['gallons']) if trip['tow'] is not None else (0.0, 0.0)
+    on_miles, on_gallons = on_miles + miles, on_gallons + gallons
+    off_miles, off_gallons = off_miles + max(0.0, trip['miles'] - miles), off_gallons + max(0.0, trip['gallons'] - gallons)
+  return off_miles, off_gallons, on_miles, on_gallons
+
+
+def towing(trips: list[dict], prices) -> dict:
+  towed = [trip for trip in trips if trip['towMiles'] >= MIN_TOW_MILES]
+  known = [trip['tow'] for trip in towed if trip['tow'] is not None]
+  off_miles, off_gallons, on_miles, on_gallons = _split(trips)
+  highest = lambda key: max((part[key] for part in known if part[key] is not None), default=None)  # noqa: E731
+  rows = []
+  for trip in reversed(towed[-LISTED:]):
+    tow = trip['tow'] or _part({})
+    cost = _cost(trip, prices, tow['gallons'])
+    rows.append({'id': trip['id'], 'day': trip['day'].isoformat(), 'time': trip['time'], 'miles': round(trip['towMiles'], 1),
+                 'driveMiles': round(trip['miles'], 1),
+                 'mpg': _mpg(tow['miles'] or 0, tow['gallons']), 'cost': None if cost is None else round(cost, 2),
+                 'averageMph': round(tow['miles'] / tow['seconds'] * 3600) if tow['miles'] and tow['seconds'] else None,
+                 **{key: tow[key] for key in ('seconds', 'gallons', 'idleSeconds', 'brakingSeconds', 'hardSeconds', 'gears', 'coolantF', 'outsideF',
+                                              'coolantMaxF', 'oilMaxF', 'transmissionMaxF', 'boostMaxPsi', 'torqueMaxLbFt', 'horsepowerMax',
+                                              'speedMaxMph')}})
+  return {'drives': rows, 'count': len(towed), 'miles': round(sum(trip['towMiles'] for trip in towed), 1), 'mpg': _mpg(on_miles, on_gallons),
+          'without': _mpg(off_miles, off_gallons),
+          'seconds': round(_sum(known, 'seconds')) if known else None, 'gallons': round(_sum(known, 'gallons'), 1) if known else None,
+          'cost': _money(towed, prices, lambda trip: trip['tow'] and trip['tow']['gallons']),
+          'brakingSeconds': round(_sum(known, 'brakingSeconds')) if known else None,
+          **{key: highest(key) for key in ('coolantMaxF', 'oilMaxF', 'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')}}
+
+
+# ---- Fuel
+
+def _period(inside, prices, start, end) -> dict:
+  both = [trip for trip in inside if trip['gallons'] is not None]
+  return {'start': start.isoformat(), 'end': (end - timedelta(days=1)).isoformat(), 'miles': round(_sum(inside, 'miles'), 1),
+          'gallons': round(_sum(both, 'gallons'), 2) if both else None, 'mpg': _mpg(_sum(both, 'miles'), _sum(both, 'gallons')), 'cost': _money(inside, prices),
+          'towMiles': round(sum(trip['towMiles'] for trip in inside), 1)}
+
+
+def _periods(trips, prices, today) -> dict:
+  last = max(today, trips[-1]['day'])
+  weeks = _weeks(trips, today, PERIODS)
+  first = trips[0]['day']
+  months = [month for back in reversed(range(PERIODS)) if (month := _months_back(last, back)) >= date(first.year, first.month, 1)]
+  result = {}
+  for name, starts, end in (('weeks', weeks, weeks[-1] + timedelta(weeks=1)), ('months', months, _months_back(last, -1))):
+    result[name] = [_period([trip for trip in trips if start <= trip['day'] < after], prices, start, after)
+                    for start, after in zip(starts, [*starts[1:], end], strict=True)]
+  return result
+
+
+def _tanks(trips, prices) -> list[dict]:
+  """From one fill-up to the next, newest first; the first entry is the tank being used."""
+  fills = []  # drive, counter in tenths of a mile, gallons this drive had used by then, gauge
+  before = None
+  for index, trip in enumerate(trips):
+    facts = trip['facts']
+    if facts['fill'] is not None and trip['counterStart'] is not None:
+      fills.append((index, trip['counterStart'] + facts['fill']['miles'] * 10, facts['fill']['used'], facts['fill']['gallons']))
+    elif None not in (before, facts['gaugeStart'], trip['counterStart']) and facts['gaugeStart'] - before >= FILL_GALLONS:
+      fills.append((index, trip['counterStart'], 0.0, round(facts['gaugeStart'] - before, 1)))
+    before = facts['gaugeEnd'] if facts['gaugeEnd'] is not None else before
+  if not fills:
+    return []
+  end = max((trip['counterEnd'] for trip in trips if trip['counterEnd'] is not None), default=None)
+  result = []
+  for number, (index, counter, used, added) in enumerate(fills):
+    following = fills[number + 1] if number + 1 < len(fills) else None
+    inside = trips[index:following[0] + 1 if following else None]
+    until = following[1] if following else end
+    miles = None if until is None else (until - counter) / 10
+    first, last = trips[index], inside[-1]
+    recorded = _sum(inside, 'miles') - (first['facts']['fill'] or {'miles': 0.0})['miles']
+    if following:
+      recorded -= last['miles'] - (following[1] - last['counterStart']) / 10
+    gallons = _sum(inside, 'gallons') - used - (max(0.0, (last['gallons'] or 0.0) - following[2]) if following else 0.0)
+    # The fuel of a few miles without a recording is taken as that of the others; with more of them missing it stays unknown.
+    complete = miles is not None and miles > 0 and recorded / miles >= .9 and all(trip['gallons'] is not None for trip in inside)
+    burned = gallons * miles / recorded if complete else None
+    result.append({'day': first['day'].isoformat(), 'added': added, 'miles': None if miles is None else round(miles),
+                   'gallons': None if burned is None else round(burned, 1),
+                   'mpg': None if burned is None else _mpg(miles, burned, 20), 'current': following is None,
+                   'cost': None if (price := price_on(prices, first['day'])) is None or burned is None else round(burned * price, 2)})
+  return result[::-1][:12]
+
+
+def fuel(trips: list[dict], prices, today: date) -> dict:
+  both = [trip for trip in trips if trip['gallons'] is not None]
+  miles, gallons = _sum(both, 'miles'), _sum(both, 'gallons')
+  off_miles, off_gallons, on_miles, on_gallons = _split(trips)
+
+  steady = {'off': [[0.0, 0.0] for _ in SPEEDS[1:]], 'on': [[0.0, 0.0] for _ in SPEEDS[1:]]}
+  bands = [[0.0, 0.0, 0] for _ in OUTSIDE_BANDS[1:]]
+  for trip in trips:
+    facts = trip['facts']
+    for key, name in (('steady', 'off'), ('steadyTow', 'on' if trip['tow'] is not None else 'off')):
+      for index, (driven, burned) in enumerate(facts[key] or ()):
+        steady[name][index][0] += driven
+        steady[name][index][1] += burned
+    outside = (facts['whole'] or {}).get('outsideF')
+    if outside is not None and facts['steady'] is not None and (facts['cleaningSeconds'] or 0) < 60:  # cleaning the exhaust filter burns more
+      band = next(index for index, high in enumerate(OUTSIDE_BANDS[1:]) if high is None or outside < high)
+      for index in STEADY_CLASSES:
+        bands[band][0] += facts['steady'][index][0]
+        bands[band][1] += facts['steady'][index][1]
+      bands[band][2] += sum(facts['steady'][index][0] for index in STEADY_CLASSES) >= .5
+
+  plain = [trip for trip in both if trip['tow'] is None and not trip['towMiles']]
+  lengths = []
+  for low, high in zip(LENGTHS, LENGTHS[1:], strict=False):
+    inside = [trip for trip in plain if trip['miles'] >= max(low or 0, MIN_DRIVE_MILES) and (high is None or trip['miles'] < high)]
+    lengths.append({'from': low, 'to': high, 'drives': len(inside),
+                    'mpg': _mpg(_sum(inside, 'miles'), _sum(inside, 'gallons'), MIN_CLASS_MILES) if len(inside) >= MIN_LENGTH_DRIVES else None})
+
+  # What a cold engine burns beyond what the same miles take with a warm one.
+  started = [trip for trip in plain if trip['facts']['cold'] is not None and trip['facts']['hot'] is not None and
+             trip['coolantStartF'] is not None and trip['coolantStartF'] < COLD_COOLANT_F]
+  hot_miles, hot_gallons = (sum(trip['facts']['hot'][index] for trip in plain if trip['facts']['hot'] is not None) for index in (1, 2))
+  warm_up = None
+  if len(started) >= MIN_WARM_UPS and hot_gallons and hot_miles >= 20:
+    cold_miles, cold_gallons = (sum(trip['facts']['cold'][index] for trip in started) for index in (1, 2))
+    extra = {trip['id']: max(0.0, trip['facts']['cold'][2] - trip['facts']['cold'][1] * hot_gallons / hot_miles) for trip in started}
+    warm_up = {'starts': len(started), 'gallons': round(sum(extra.values()), 2), 'each': round(sum(extra.values()) / len(started), 2),
+               'cost': _money(started, prices, lambda trip: extra[trip['id']]), 'seconds': round(median(trip['facts']['cold'][0] for trip in started)),
+               'miles': round(median(trip['facts']['cold'][1] for trip in started), 1), 'mpg': _mpg(cold_miles, cold_gallons),
+               'warmMpg': _mpg(hot_miles, hot_gallons)}
+
+  row = lambda trip: {'id': trip['id'], 'day': trip['day'].isoformat(), 'time': trip['time'], 'miles': round(trip['miles'], 1),  # noqa: E731
+                      'mpg': _mpg(trip['miles'], trip['gallons']), 'gallons': None if trip['gallons'] is None else round(trip['gallons'], 2),
+                      'cost': None if (cost := _cost(trip, prices, trip['gallons'])) is None else round(cost, 2), 'tow': bool(trip['towMiles'])}
+  ranked = sorted((trip for trip in both if trip['miles'] >= MIN_BEST_MILES and trip['gallons']), key=lambda trip: trip['miles'] / trip['gallons'])
+  listed = [trip for trip in trips if trip['miles'] >= MIN_DRIVE_MILES]
+  idle = [trip for trip in trips if trip['idleSeconds'] is not None]
+  idle_gallons = _sum(idle, 'idleGallons')
+  return {
+    'price': {'now': prices[-1][1], 'since': prices[-1][0].isoformat(), 'first': prices[0][0].isoformat()} if prices else None,
+    'miles': round(miles, 1), 'gallons': round(gallons, 2) if both else None, 'mpg': _mpg(miles, gallons), 'cost': _money(trips, prices),
+    'off': {'miles': round(off_miles, 1), 'mpg': _mpg(off_miles, off_gallons)}, 'on': {'miles': round(on_miles, 1), 'mpg': _mpg(on_miles, on_gallons)},
+    **_periods(trips, prices, today), 'tanks': _tanks(trips, prices),
+    'speeds': [{'from': low, 'to': high, **{name: {'miles': round(parts[index][0], 1), 'mpg': _mpg(parts[index][0], parts[index][1], MIN_CLASS_MILES)}
+                                            for name, parts in steady.items()}}
+               for index, (low, high) in enumerate(zip(SPEEDS, SPEEDS[1:], strict=False))],
+    'outside': [{'from': low, 'to': high, 'miles': round(part[0]), 'mpg': _mpg(part[0], part[1], MIN_BAND_MILES)}
+                for low, high, part in zip(OUTSIDE_BANDS, OUTSIDE_BANDS[1:], bands, strict=False) if part[0] >= MIN_BAND_MILES and part[2] >= MIN_BAND_DRIVES],
+    'lengths': lengths, 'warmUp': warm_up,
+    'idle': {'seconds': round(_sum(idle, 'idleSeconds')), 'gallons': round(idle_gallons, 2),
+             'percent': round(100 * idle_gallons / gallons) if gallons else None,
+             'cost': _money(idle, prices, lambda trip: trip['idleGallons'])} if idle else None,
+    'best': row(ranked[-1]) if len(ranked) >= 3 else None, 'worst': row(ranked[0]) if len(ranked) >= 3 else None,
+    'drives': [row(trip) for trip in reversed(listed[-LISTED:])], 'count': len(listed),
+  }
+
+
+# ---- For the server
+
+class TruckPages:
+  NAMES = ('health', 'towing', 'fuel')
+
+  def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
+    self.trips, self.prices, self.clock = trips, PriceStore(store), clock
+    self.lock = threading.Lock()
+    self.kept: int | None = None
+    self.by_zone: dict[str, list[dict]] = {}
+    self.made: dict[tuple[str, str, date], dict] = {}
+
+  def _prices(self) -> list[tuple[date, float]]:
+    return sorted((date.fromisoformat(record['day']), record['price']) for record in self.prices.records.values())
+
+  def page(self, name: str, timezone: str = 'UTC') -> dict:
+    """Raises ValueError for an unknown time zone, KeyError for an unknown page."""
+    if name not in self.NAMES:
+      raise KeyError(name)
+    zone = self.trips._zone(timezone)
+    today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
+    with self.lock:  # one phone after the other: the second one finds the numbers made
+      kept, records, state = self.trips.drives()
+      if kept != self.kept:
+        self.by_zone, self.made, self.kept = {}, {}, kept
+      key = name, timezone, today
+      if key not in self.made:
+        if len(self.made) >= 12:  # another day, or phones from other time zones
+          self.by_zone, self.made = {}, {}
+        if timezone not in self.by_zone:
+          self.by_zone[timezone] = drives(records, zone)
+        trips = self.by_zone[timezone]
+        body = None
+        if trips:
+          body = health(trips, today) if name == 'health' else towing(trips, self._prices()) if name == 'towing' else fuel(trips, self._prices(), today)
+        self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
+      return state | self.made[key]
+
+  def price(self, payload) -> dict:
+    """A new price counts from today on. The comma's clock can be behind until GPS sets it, but today isn't before the newest drive."""
+    if type(payload) is not dict or set(payload) != {'price', 'timezone'}:
+      raise ValueError('Invalid price')
+    zone = self.trips._zone(payload['timezone'])
+    price = _limited(payload['price'], PRICE_LOW, PRICE_HIGH)
+    if price is None or not math.isfinite(price):
+      raise ValueError(f'Use a price from ${PRICE_LOW:.2f} to ${PRICE_HIGH:.0f}')
+    today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
+    with self.lock:
+      _, records, _ = self.trips.drives()
+      newest = max((trip['when'] for trip in _dated(records)), default=None)
+      if newest is not None:
+        today = max(today, datetime.fromtimestamp(newest, zone).date())
+      self.prices.append({'day': today.isoformat(), 'price': round(price, 3)})
+      self.made = {key: value for key, value in self.made.items() if key[0] == 'health'}
+    return {'saved': True, 'since': today.isoformat()}

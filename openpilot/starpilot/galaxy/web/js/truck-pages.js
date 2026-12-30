@@ -1,0 +1,402 @@
+import { displayLocale } from "./localization.js"
+import { SnapshotFeed } from "./snapshot-feed.js"
+import { GxState } from "./state.js"
+import { duration, scale, shortDay, tripName } from "./trips.js"
+import { TruckFeed, tireName } from "./truck.js"
+
+// Truck health, Towing log and Fuel: what the drives say about the truck, for looking at in Park. Quiet: no alerts, no reminders, no badges.
+// Something unusual is only a line of text on its page. What isn't known shows a dash, never a zero.
+// The only thing that can be changed is the price of a gallon, and only while parked.
+const finite = value => typeof value === "number" && Number.isFinite(value)
+export const known = value => value !== null && value !== undefined
+
+// ---- What the comma may answer. "?" also allows null, a list has one kind of item.
+const DAY = /^\d{4}-\d{2}-\d{2}$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/
+const SIMPLE = { number: finite, text: value => typeof value === "string" && value.length < 200, flag: value => typeof value === "boolean",
+  day: value => DAY.test(value), time: value => TIME.test(value) }
+export function fits(value, shape) {
+  if (typeof shape === "string") return shape.endsWith("?") ? value === null || SIMPLE[shape.slice(0, -1)](value) : SIMPLE[shape](value)
+  if (Array.isArray(shape)) return Array.isArray(value) && value.length <= 1000 && value.every(item => fits(item, shape[0]))
+  if (shape.maybe) return value === null || fits(value, shape.maybe)
+  return value !== null && typeof value === "object" && Object.entries(shape).every(([key, inner]) => Object.hasOwn(value, key) && fits(value[key], inner))
+}
+const maybe = shape => ({ maybe: shape })
+const temperature = { usual: "number?", drives: "number", change: "number?", highest: "number?", highestDay: "day?", highestTow: "flag", weeks: [{ usual: "number?", highest: "number?" }] }
+const peak = maybe({ value: "number", day: "day" })
+const HEALTH = {
+  weeks: ["day"], tireWeeks: ["day"], coolant: { ...temperature, hotter: "number" }, oilTemperature: temperature, transmission: temperature,
+  tires: { verdict: "text", starts: "number", needed: "number", rows: [{ psi: "number?", starts: "number", drop: "number?", since: "day?", leaking: "flag", filled: "day?", points: [["number"]] }] },
+  oil: maybe({ life: "number", miles: "number", hours: "number?", changed: "day?", left: "number?", pressure: "text?", pressureChange: "number?" }),
+  battery: { charging: "number?", verdict: "text?", start: "number?", lowest: "number?", lowestDay: "day?", starts: "number", weeks: [{ charging: "number?", start: "number?" }] },
+  fluid: maybe({ percent: "number", filled: "day?", left: "number?", weeks: ["number?"] }),
+  filter: maybe({ step: "number", every: "number?", ago: "number?", cleanings: [{ first: "day", last: "day", seconds: "number", miles: "number" }] }),
+  peaks: { horsepowerMax: peak, torqueMaxLbFt: peak, boostMaxPsi: peak, rpmMax: peak },
+  all: { drives: "number", miles: "number", seconds: "number", counter: "number?", idlePercent: "number?", cruisePercent: "number?", gears: maybe(["number"]) },
+}
+const TOWED = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallons", "idleSeconds", "brakingSeconds", "hardSeconds", "coolantF", "outsideF", "coolantMaxF", "oilMaxF",
+  "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax", "speedMaxMph"].map(key => [key, "number?"]))
+const TOWING = { count: "number", miles: "number", mpg: "number?", without: "number?", seconds: "number?", gallons: "number?", cost: "number?", brakingSeconds: "number?",
+  coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?", horsepowerMax: "number?", torqueMaxLbFt: "number?",
+  drives: [{ id: "text", day: "day", time: "time?", miles: "number", driveMiles: "number", gears: maybe(["number"]), ...TOWED }] }
+const DRIVE = { id: "text", day: "day", time: "time?", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", tow: "flag" }
+const PERIOD = { start: "day", end: "day", miles: "number", gallons: "number?", mpg: "number?", cost: "number?", towMiles: "number" }
+const SHARE = { miles: "number", mpg: "number?" }
+const FUEL = {
+  price: maybe({ now: "number", since: "day", first: "day" }), miles: "number", gallons: "number?", mpg: "number?", cost: "number?", off: SHARE, on: SHARE,
+  weeks: [PERIOD], months: [PERIOD], tanks: [{ day: "day", added: "number", miles: "number?", gallons: "number?", mpg: "number?", cost: "number?", current: "flag" }],
+  speeds: [{ from: "number", to: "number", off: SHARE, on: SHARE }], outside: [{ from: "number?", to: "number?", miles: "number", mpg: "number?" }],
+  lengths: [{ from: "number", to: "number?", drives: "number", mpg: "number?" }],
+  warmUp: maybe({ starts: "number", gallons: "number", each: "number", cost: "number?", seconds: "number", miles: "number", mpg: "number?", warmMpg: "number?" }),
+  idle: maybe({ seconds: "number", gallons: "number", percent: "number?", cost: "number?" }), best: maybe(DRIVE), worst: maybe(DRIVE), drives: [DRIVE], count: "number",
+}
+const FOUR = data => data.health.tires.rows.length === 4 && data.health.tires.rows.every(row => row.points.every(point => point.length === 2))
+export const valid = (name, shape, more = () => true) => data => data?.schemaVersion === 1 && ["ready", "reading", "other-vehicle"].includes(data.state) &&
+  fits(data, { pending: "number", since: "day?", until: "day?", [name]: maybe(shape) }) && (data[name] === null || known(data.since) && more(data))
+export const validHealth = valid("health", HEALTH, FOUR), validTowing = valid("towing", TOWING), validFuel = valid("fuel", FUEL, data => data.fuel.weeks.length > 0 && data.fuel.months.length > 0)
+
+// A drive is added once, in Park. So there is little to ask for: a look when the page opens, and every five minutes.
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+export const pageFeed = (name, check) => class extends SnapshotFeed {
+  static interval = 300000
+  static subject = "this page"
+  static unavailable = "This page is unavailable."
+  static invalid = "This page is unavailable."
+  static valid = check
+  static get endpoint() { return `./api/truck/${name}?timezone=${encodeURIComponent(zone())}` }
+}
+
+// ---- Writing numbers
+export const number = (value, digits = 0) => known(value) ? value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }) : "—"
+export const money = value => !known(value) ? "—" : value < 99.995 ? "$" + value.toFixed(2) : "$" + number(value)
+export const cents = (cost, miles) => known(cost) && miles > 0 ? number(cost / miles * 100) : "—"
+export const short = seconds => !known(seconds) ? "—" : seconds < 100 ? `${seconds} s` : seconds < 6000 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : duration(seconds)
+export const onDay = day => known(day) ? shortDay({ day }) : ""
+const days = (first, last) => first === last ? onDay(first) : `${onDay(first)} to ${onDay(last)}`
+const percent = value => `${Math.max(0, Math.min(100, value))}%`
+const degrees = value => known(value) ? number(value) : "—"
+
+// ---- Charts
+// Two dots a week with a band between them: the usual value and the highest, or charging and the lowest at a start.
+export const WeekDots = {
+  props: { weeks: { type: Array, required: true }, items: { type: Array, required: true }, step: { type: Number, default: 10 }, label: { type: String, required: true } },
+  computed: {
+    range() { return scale(this.items.flatMap(item => [item.main, item.other]), this.step) },
+    dots() {
+      const width = 316 / this.weeks.length
+      return this.items.map((item, index) => ({ index, x: 34 + width * (index + .5), main: known(item.main) ? this.y(item.main) : null, other: known(item.other) ? this.y(item.other) : null,
+        name: this.weeks.length > 5 && (this.weeks.length - 1 - index) % 3 ? "" : onDay(this.weeks[index]) }))
+    },
+  },
+  methods: { known, y(value) { return 8 + (this.range.high - value) / (this.range.high - this.range.low) * 106 } },
+  template: `<svg v-if="range" class="gx-facts__chart" viewBox="0 0 356 142" role="img" :aria-label="label"><g v-for="tick in range.ticks" :key="tick"><line x1="34" x2="350" :y1="y(tick)" :y2="y(tick)" class="is-grid" /><text x="26" :y="y(tick) + 4" text-anchor="end">{{ tick }}</text></g>
+    <g v-for="dot in dots" :key="dot.index"><line v-if="known(dot.main) && known(dot.other)" :x1="dot.x" :x2="dot.x" :y1="dot.main" :y2="dot.other" class="is-span" /><circle v-if="known(dot.other)" :cx="dot.x" :cy="dot.other" r="4.5" class="is-high" /><circle v-if="known(dot.main)" :cx="dot.x" :cy="dot.main" r="6" class="is-usual" />
+      <text v-if="dot.name" :x="dot.x" y="139" text-anchor="middle">{{ dot.name }}</text></g></svg>`,
+}
+
+export const Gears = {
+  props: { gears: { type: Array, required: true } },
+  computed: { shares() { const all = this.gears.reduce((sum, item) => sum + item, 0); return this.gears.map((item, index) => ({ gear: index + 1, share: all ? item * 100 / all : 0 })) } },
+  methods: { percent },
+  template: `<div class="gx-facts__gears" role="group" aria-label="Time in each gear"><p v-for="item in shares" :key="item.gear"><span>{{ item.gear }}</span><i><b :style="{ height: percent(item.share) }"></b></i><small>{{ Math.round(item.share) }}%</small></p></div>`,
+}
+
+// ---- Truck health
+const STILL = "steady", LOST_PSI = -2.5  // as in truck_pages.py: less is the sensor's own whole psi and the weather
+export const tireTitle = tires => ({ early: "Too early to see a leak", all: "All four are losing air slowly", steady: "No slow leak seen",
+  leak: `${tireName(tires.rows.findIndex(row => row.leaking))} is losing air` })[tires.verdict] ?? ""
+export const tireNote = (row, needed) => row.filled && row.starts < needed ? ["air added", onDay(row.filled)] : row.starts < needed ? [`${row.starts} of ${needed}`, "cold starts"] :
+  known(row.drop) && row.drop <= LOST_PSI ? [`down ${number(-row.drop, 1)} psi`, `since ${onDay(row.since)}`] : [STILL, row.filled ? `air ${onDay(row.filled)}` : ""]
+export const warmTitle = ({ usual, drives, change, hotter }) => !known(usual) ? "No warm drive yet" : !known(change) ? "Too early to compare" :
+  change >= hotter ? `Runs ${Math.round(change)} °F hotter than before` : change <= -hotter ? `Runs ${Math.round(-change)} °F cooler than before` : "Engine as warm as always"
+export const batteryTitle = battery => ({ charging: "Charges lower than before", start: "Lower at a cold start than before", same: "Battery as always" })[battery.verdict] ?? "Battery"
+export const pressureLine = oil => !oil.pressure ? "Oil pressure: too early to compare." : oil.pressure === "same" ? `Oil pressure as always with a warm engine, within ${Math.max(1, Math.ceil(oil.pressureChange * 100))}%.` :
+  `Oil pressure ${Math.round(oil.pressureChange * 100)}% ${oil.pressure} than before with a warm engine.`
+
+const TireLine = {
+  props: { row: { type: Object, required: true }, weeks: { type: Array, required: true }, low: { type: Number, required: true }, high: { type: Number, required: true }, air: { type: Number, default: null } },
+  computed: {
+    x() { return day => 24 + day / (this.weeks.length * 7) * 130 },
+    y() { return psi => 42 - (psi - this.low) / (this.high - this.low) * 40 },
+    dots() { return this.row.points.map(point => [this.x(point[0]), this.y(point[1])]) },
+    // The middle of five neighbors, so one start in the sun doesn't look like a change. A new line begins when the tire got air.
+    lines() {
+      const { points } = this.row, parts = known(this.air) ? [points.filter(point => point[0] <= this.air), points.filter(point => point[0] > this.air)] : [points]
+      const middle = (list, index) => { const near = list.slice(Math.max(0, index - 2), index + 3).map(point => point[1]).sort((a, b) => a - b); return near[near.length >> 1] }
+      return parts.filter(list => list.length).map(list => list.map((point, index) => [this.x(point[0]), this.y(middle(list, index))]))
+    },
+    end() { return this.lines.at(-1)?.at(-1) },
+    middle() { return Math.round((this.low + this.high) / 10) * 5 },
+  },
+  methods: { known, path: line => line.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)} ${point[1].toFixed(1)}`).join("") },
+  template: `<svg viewBox="0 0 162 44" aria-hidden="true"><line x1="20" x2="156" :y1="y(middle)" :y2="y(middle)" class="is-grid" /><text x="0" :y="y(middle) + 4">{{ middle }}</text>
+    <circle v-for="(dot, index) in dots" :key="index" :cx="dot[0]" :cy="dot[1]" r="1.6" class="is-start" /><template v-for="(line, index) in lines" :key="index"><path v-if="line.length > 1" :d="path(line)" /></template>
+    <path v-if="known(air) && air >= 0" class="is-air" :d="'M' + (x(air) - 3) + ' 43l3 -5l3 5'" /><circle v-if="end" :cx="end[0]" :cy="end[1]" r="4.5" class="is-now" /></svg>`,
+}
+
+export const HealthView = {
+  name: "HealthView",
+  components: { TireLine, WeekDots, Gears },
+  props: { data: { type: Object, required: true } },
+  data: () => ({ heat: "coolant" }),
+  created() { this.heats = [["coolant", "Coolant"], ["oilTemperature", "Engine oil"], ["transmission", "Transmission"]] },
+  computed: {
+    page() { return this.data.health },
+    psi() { return this.page.tires.rows.flatMap(row => row.points.map(point => point[1])) },
+    low() { return Math.floor(Math.min(60, ...this.psi) - 1) },
+    high() { return Math.ceil(Math.max(60, ...this.psi) + 1) },
+    months() {
+      const first = Date.parse(this.page.tireWeeks[0] + "T00:00:00Z"), all = this.page.tireWeeks.length * 7, out = []
+      for (let day = 0; day < all; day++) {
+        const at = new Date(first + day * 86400000)
+        if (at.getUTCDate() === 1 && day < all - 7) out.push({ x: 24 + day / all * 130, name: new Intl.DateTimeFormat(displayLocale(), { month: "short", timeZone: "UTC" }).format(at) })
+      }
+      return out
+    },
+    temperature() { return this.page[this.heat] },
+    heatDots() { return this.temperature.weeks.map(week => ({ main: week.usual, other: week.highest })) },
+    voltDots() { return this.page.battery.weeks.map(week => ({ main: week.charging, other: week.start })) },
+    peaks() {
+      const { horsepowerMax, torqueMaxLbFt, boostMaxPsi, rpmMax } = this.page.peaks
+      return [["Power", horsepowerMax, "hp"], ["Torque", torqueMaxLbFt, "lb-ft"], ["Boost", boostMaxPsi, "psi"], ["Engine speed", rpmMax, "rpm"]].filter(item => item[1])
+    },
+    cleaning() { return this.page.filter?.cleanings[0] ?? null },
+  },
+  methods: { known, number, degrees, duration, onDay, days, percent, tireName, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine,
+    air(row) { return row.filled ? (Date.parse(row.filled + "T00:00:00Z") - Date.parse(this.page.tireWeeks[0] + "T00:00:00Z")) / 86400000 : null } },
+  template: `
+    <div class="gx-facts gx-trips">
+      <section class="gx-card"><h3>{{ tireTitle(page.tires) }}</h3>
+        <div class="gx-facts__tires"><div v-for="(row, index) in page.tires.rows" :key="index"><span>{{ tireName(index) }}</span><p><strong>{{ row.psi ?? '—' }}</strong> psi</p><TireLine :row="row" :weeks="page.tireWeeks" :low="low" :high="high" :air="air(row)" />
+          <small><b>{{ tireNote(row, page.tires.needed)[0] }}</b>{{ tireNote(row, page.tires.needed)[1] }}</small></div>
+          <div v-if="months.length" class="is-axis"><svg viewBox="0 0 162 14" aria-hidden="true"><text v-for="month in months" :key="month.x" :x="month.x" y="11">{{ month.name }}</text></svg></div></div>
+        <small>Cold, before a drive, as if it were always 60 °F. Which wheel is which isn't known yet.</small></section>
+
+      <section class="gx-card"><h3>{{ heat === 'coolant' ? warmTitle(page.coolant) : heat === 'transmission' ? 'Transmission temperature' : 'Engine oil temperature' }}</h3>
+        <div class="gx-tabs" role="group" aria-label="Temperature of"><button v-for="item in heats" :key="item[0]" type="button" class="gx-btn gx-btn--tonal" :aria-pressed="heat === item[0]" @click="heat = item[0]">{{ item[1] }}</button></div>
+        <div class="gx-facts__pair"><p><strong>{{ degrees(temperature.usual) }}</strong> °F<small>usual while driving</small></p><p><strong>{{ degrees(temperature.highest) }}</strong> °F<small>highest{{ temperature.highestDay ? ', ' + onDay(temperature.highestDay) : '' }}{{ temperature.highestTow ? ', tow/haul' : '' }}</small></p></div>
+        <WeekDots :weeks="page.weeks" :items="heatDots" label="Usual and highest temperature by week" />
+        <p class="gx-facts__key"><span><i class="is-usual"></i>usual</span><span><i class="is-high"></i>highest</span><span>by week</span></p></section>
+
+      <section v-if="page.oil" class="gx-card"><h3>Engine oil: {{ page.oil.life }}% life left</h3><div class="gx-facts__bar"><i :style="{ width: percent(page.oil.life) }"></i></div>
+        <div class="gx-facts__pair"><p><strong>{{ number(page.oil.miles) }}</strong> mi<small>since the oil change{{ page.oil.changed ? ', ' + onDay(page.oil.changed) : '' }}</small></p><p><strong>{{ number(page.oil.hours) }}</strong> h<small>engine hours since then</small></p></div>
+        <small><template v-if="known(page.oil.left)">At this rate it lasts about {{ number(page.oil.left) }} more miles. </template>{{ pressureLine(page.oil) }}</small></section>
+
+      <section class="gx-card"><h3>{{ batteryTitle(page.battery) }}</h3>
+        <div class="gx-facts__pair"><p><strong>{{ number(page.battery.charging, 1) }}</strong> V<small>usual while charging</small></p><p><strong>{{ number(page.battery.start, 1) }}</strong> V<small>lowest at the last cold start</small></p></div>
+        <WeekDots :weeks="page.weeks" :items="voltDots" :step="1" label="Battery by week: charging, and lowest at a cold start" />
+        <p class="gx-facts__key"><span><i class="is-usual"></i>charging</span><span><i class="is-high"></i>lowest at a cold start</span></p>
+        <small>Cold start: in the first seconds, before it charges, after ten hours of standing.<template v-if="page.battery.lowestDay"> Lowest so far {{ number(page.battery.lowest, 1) }} V, {{ onDay(page.battery.lowestDay) }}.</template></small></section>
+
+      <section v-if="page.fluid || page.filter" class="gx-card"><h3>DEF and exhaust filter</h3>
+        <div class="gx-facts__pair"><p><strong>{{ page.fluid ? page.fluid.percent : '—' }}</strong> %<small>DEF{{ page.fluid?.filled ? ', filled ' + onDay(page.fluid.filled) : '' }}</small></p>
+          <p><strong>{{ page.filter ? page.filter.step : '—' }}</strong> of 4<small>filter load</small></p></div>
+        <div v-if="page.fluid" class="gx-facts__bar"><i :style="{ width: percent(page.fluid.percent) }"></i></div>
+        <small v-if="known(page.fluid?.left)">The DEF lasts about {{ number(page.fluid.left) }} more miles at this rate.</small>
+        <small v-if="cleaning">Last cleaning of the filter: {{ days(cleaning.first, cleaning.last) }}, {{ duration(cleaning.seconds) }} over {{ cleaning.miles }} miles{{ known(page.filter.ago) ? ', ended ' + number(page.filter.ago) + ' miles ago' : '' }}.<template v-if="known(page.filter.every)"> It starts about every {{ number(Math.round(page.filter.every / 10) * 10) }} miles.</template></small>
+        <small v-else-if="page.filter">No cleaning of the filter seen yet. The truck starts it by itself at 4.</small></section>
+
+      <section v-if="peaks.length" class="gx-card"><h3>Highest so far</h3>
+        <dl class="gx-trips__facts"><div v-for="item in peaks" :key="item[0]"><dt>{{ item[0] }}</dt><dd><strong>{{ number(item[1].value) }}</strong> {{ item[2] }}<small>{{ onDay(item[1].day) }}</small></dd></div></dl></section>
+
+      <section class="gx-card"><h3>{{ number(page.all.miles) }} miles in {{ page.all.drives }} {{ page.all.drives === 1 ? 'drive' : 'drives' }}</h3>
+        <dl class="gx-trips__facts"><div><dt>On the odometer</dt><dd><strong>{{ number(page.all.counter) }}</strong> mi</dd></div><div><dt>Time</dt><dd><strong>{{ duration(page.all.seconds) }}</strong></dd></div>
+          <div><dt>Idling</dt><dd><strong>{{ page.all.idlePercent ?? '—' }}%</strong> of the time</dd></div><div><dt>Cruise on</dt><dd><strong>{{ page.all.cruisePercent ?? '—' }}%</strong> of the time</dd></div></dl>
+        <template v-if="page.all.gears"><h4>Time in each gear, while moving</h4><Gears :gears="page.all.gears" /></template></section>
+    </div>`,
+}
+
+// ---- Towing log
+export function towFacts(drive) {
+  return [
+    ["Time", drive.seconds === null ? "—" : duration(drive.seconds), "", drive.idleSeconds >= 60 ? `${duration(drive.idleSeconds)} of it standing` : ""],
+    ["Speed", number(drive.averageMph), "mph", known(drive.speedMaxMph) ? `highest ${number(drive.speedMaxMph)}` : ""],
+    ["Most power", number(drive.horsepowerMax), "hp", known(drive.torqueMaxLbFt) ? `${number(drive.torqueMaxLbFt)} lb-ft` : ""],
+    ["Over 200 hp", short(drive.hardSeconds), drive.hardSeconds >= 100 && drive.hardSeconds < 6000 ? "min" : "", ""],
+    ["Fuel", number(drive.gallons, 2), "gal", known(drive.cost) ? `${money(drive.cost)}, ${cents(drive.cost, drive.miles)} ¢ a mile` : ""],
+    ["Outside", degrees(drive.outsideF), "°F", ""],
+    ["Coolant", degrees(drive.coolantF), "°F", known(drive.coolantMaxF) ? `highest ${drive.coolantMaxF}` : ""],
+    ["Engine oil", degrees(drive.oilMaxF), "°F", "highest"],
+    ["Transmission", degrees(drive.transmissionMaxF), "°F", "highest"],
+    ["Exhaust brake", short(drive.brakingSeconds), drive.brakingSeconds >= 100 && drive.brakingSeconds < 6000 ? "min" : "", "really slowing"],
+  ].map(([label, value, unit, note]) => ({ label, value, unit, note: value === "—" ? "" : note }))
+}
+
+export const TowingView = {
+  name: "TowingView",
+  components: { GxState, Gears },
+  props: { data: { type: Object, required: true } },
+  emits: ["drive"],
+  data: () => ({ open: null }),
+  computed: {
+    page() { return this.data.towing },
+    days() {
+      const out = []
+      for (const drive of this.page.drives) {
+        if (out.at(-1)?.day !== drive.day) out.push({ day: drive.day, name: tripName(drive).day, drives: [] })
+        out.at(-1).drives.push(drive)
+      }
+      return out
+    },
+  },
+  methods: { known, number, money, cents, short, duration, degrees, tripName, towFacts, toggle(drive) { this.open = this.open === drive.id ? null : drive.id } },
+  template: `
+    <GxState v-if="!page.count" title="No towing yet">Every drive with tow/haul on for a mile or more shows up here.</GxState>
+    <div v-else class="gx-facts gx-trips">
+      <section class="gx-card"><p class="gx-facts__hero"><strong>{{ number(page.miles) }}</strong> miles with tow/haul on</p>
+        <div class="gx-facts__stats"><p><strong>{{ number(page.mpg, 1) }}</strong><small>mpg<br>{{ number(page.without, 1) }} without</small></p><p><strong>{{ degrees(page.coolantMaxF) }}</strong><small>°F highest<br>coolant</small></p><p><strong>{{ number(page.boostMaxPsi) }}</strong><small>psi most<br>boost</small></p><p><strong>{{ short(page.brakingSeconds) }}</strong><small>exhaust<br>brake</small></p></div>
+        <div class="gx-facts__stats"><p><strong>{{ number(page.gallons, 1) }}</strong><small>gallons<br>{{ known(page.cost) ? money(page.cost) : 'no price yet' }}</small></p><p><strong>{{ degrees(page.oilMaxF) }}</strong><small>°F highest<br>engine oil</small></p><p><strong>{{ degrees(page.transmissionMaxF) }}</strong><small>°F highest<br>transm.</small></p><p><strong>{{ number(page.horsepowerMax) }}</strong><small>hp most<br>{{ number(page.torqueMaxLbFt) }} lb-ft</small></p></div></section>
+      <section class="gx-card gx-facts__table"><table><thead><tr><th></th><th>mi</th><th>mpg</th><th>coolant<br>°F</th><th>boost<br>psi</th><th>exhaust<br>brake</th></tr></thead>
+        <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6">{{ day.name }}</th></tr>
+          <template v-for="drive in day.drives" :key="drive.id"><tr class="is-drive" @click="toggle(drive)"><th><button type="button" :aria-expanded="open === drive.id" @click.stop="toggle(drive)">{{ tripName(drive).time || 'no time' }}</button></th><td><strong>{{ number(drive.miles, 1) }}</strong></td><td>{{ number(drive.mpg, 1) }}</td><td>{{ degrees(drive.coolantMaxF) }}</td><td>{{ number(drive.boostMaxPsi) }}</td><td>{{ short(drive.brakingSeconds) }}</td></tr>
+            <tr v-if="open === drive.id" class="is-open"><td colspan="6"><dl class="gx-trips__facts"><div v-for="fact in towFacts(drive)" :key="fact.label"><dt>{{ fact.label }}</dt><dd><strong>{{ fact.value }}</strong> {{ fact.unit }}<small v-if="fact.note">{{ fact.note }}</small></dd></div></dl>
+              <template v-if="drive.gears"><h4>Time in each gear, while moving</h4><Gears :gears="drive.gears" /></template>
+              <small v-if="drive.driveMiles - drive.miles >= .5">All of this is for the {{ number(drive.miles, 1) }} miles with tow/haul on. The whole drive was {{ number(drive.driveMiles, 1) }}.</small>
+              <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', drive.id)">Report of this drive</button></td></tr></template></tbody></table>
+        <small>Tap a drive for more. Exhaust brake: how long it really slowed the truck. The truck doesn't say whether a trailer is on, only tow/haul.</small>
+        <small v-if="page.count > page.drives.length">The newest {{ page.drives.length }} of {{ page.count }} drives are listed. The sums above have all of them.</small></section>
+    </div>`,
+}
+
+// ---- Fuel
+const band = ({ from, to }, unit) => !known(from) ? `under ${to}${unit}` : !known(to) ? `over ${from}${unit}` : `${from}–${to}${unit}`
+export const FuelView = {
+  name: "FuelView",
+  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, note: { type: String, default: "" } },
+  emits: ["editing", "price", "drive"],
+  data: () => ({ editing: false, price: "", unit: "weeks", chosen: null, all: false }),
+  computed: {
+    page() { return this.data.fuel },
+    periods() { return this.page[this.unit] },
+    costs() { return this.periods.some(item => known(item.cost)) },
+    selected() { const index = this.periods.findIndex(item => item.start === this.chosen); return index >= 0 ? index : Math.max(0, this.periods.findLastIndex(item => item.miles > 0)) },
+    period() { return this.periods[this.selected] },
+    bars() {
+      const key = this.costs ? "cost" : "gallons", most = Math.max(...this.periods.map(item => item[key] ?? 0), .01)
+      return this.periods.map((item, index) => ({ index, start: item.start, height: (item[key] ?? 0) * 100 / most, value: this.costs ? known(item.cost) ? "$" + number(item.cost) : "" : number(item.gallons, 1),
+        tick: this.periods.length > 6 && (this.periods.length - 1 - index) % 3 ? "" : this.name(item, false) }))
+    },
+    towed() { return this.page.speeds.some(item => known(item.on.mpg)) },
+    fastest() { return Math.max(...this.page.speeds.flatMap(item => [item.off.mpg ?? 0, item.on.mpg ?? 0]), 1) },
+    lengths() { return this.page.lengths.filter(item => item.drives) },
+    listed() { return this.all ? this.page.drives : this.page.drives.slice(0, 6) },
+    typed() { const value = Number(this.price.trim().replace(/^\$/, "").replace(",", ".")); return this.price.trim() && value >= .5 && value <= 20 ? value : null },
+  },
+  methods: {
+    known, number, money, cents, duration, onDay, percent, tripName, band,
+    name(item, long = true) {
+      const date = new Date(item.start + "T00:00:00Z"), end = new Date(item.end + "T00:00:00Z"), format = options => new Intl.DateTimeFormat(displayLocale(), { ...options, timeZone: "UTC" })
+      if (this.unit === "months") return format(long ? { month: "long", year: "numeric" } : { month: "short" }).format(date)
+      return long ? format({ month: "short", day: "numeric" }).formatRange(date, end) : onDay(item.start)
+    },
+    edit(open) { this.editing = open; this.price = open && this.page.price ? String(this.page.price.now) : ""; this.$emit("editing", open) },
+    save() { if (this.typed !== null) this.$emit("price", this.typed) },
+    show(unit) { this.unit = unit; this.chosen = null },
+  },
+  watch: { note(value) { if (value === "Saved") this.edit(false) } },
+  beforeUnmount() { this.$emit("editing", false) },
+  template: `
+    <div class="gx-facts gx-trips">
+      <section class="gx-card">
+        <div class="gx-facts__price"><p>Diesel<small v-if="page.price">since {{ onDay(page.price.since) }}</small></p><strong v-if="page.price && !editing">{{ '$' + number(page.price.now, page.price.now * 100 % 1 > .001 ? 3 : 2) }}</strong>
+          <button type="button" class="gx-btn gx-btn--tonal" @click="edit(!editing)">{{ editing ? 'Cancel' : page.price ? 'Change' : 'Type in a price' }}</button></div>
+        <form v-if="editing" class="gx-facts__form" @submit.prevent="save"><template v-if="parked"><label>$ a gallon <input v-model="price" class="gx-field" type="text" inputmode="decimal" maxlength="7" aria-label="Price of a gallon of diesel in dollars" placeholder="3.50"></label><button type="submit" class="gx-btn" :disabled="typed === null">Save</button></template>
+          <small v-else>You can type in a price when the truck is in park.</small><small v-if="parked">It counts from today on. Older drives keep the price they had.</small></form>
+        <small v-if="note" role="status">{{ note }}</small>
+        <div class="gx-facts__pair"><p><strong>{{ number(page.mpg, 1) }}</strong> mpg<small>{{ number(page.gallons, 1) }} gallons</small></p><p><strong>{{ cents(page.cost, page.miles) }}</strong> ¢ a mile<small>{{ known(page.cost) ? money(page.cost) + ' in all' : 'needs a price' }}</small></p></div>
+        <div v-if="known(page.on.mpg) && known(page.off.mpg)" class="gx-facts__two"><div v-for="row in [['Tow/haul off', page.off, 'is-off'], ['Tow/haul on', page.on, 'is-on']]" :key="row[0]"><span>{{ row[0] }}</span><div class="gx-facts__bar"><i :class="row[2]" :style="{ width: percent(row[1].mpg / Math.max(page.off.mpg, page.on.mpg) * 100) }"></i></div><strong>{{ number(row[1].mpg, 1) }}</strong><small>{{ number(row[1].miles) }} mi</small></div></div>
+        <small v-if="page.price && data.since < page.price.first">Drives before {{ onDay(page.price.first) }} are counted with the first price you typed in.</small></section>
+
+      <section class="gx-card"><header class="gx-facts__head"><h3>{{ costs ? 'Cost' : 'Gallons' }} by {{ unit === 'weeks' ? 'week' : 'month' }}</h3><div class="gx-tabs" role="group" aria-label="Sum up by"><button v-for="tab in [['weeks', 'Weeks'], ['months', 'Months']]" :key="tab[0]" type="button" class="gx-btn gx-btn--tonal" :aria-pressed="unit === tab[0]" @click="show(tab[0])">{{ tab[1] }}</button></div></header>
+        <div class="gx-trips__bars" role="group" :aria-label="costs ? 'Cost' : 'Gallons'"><button v-for="bar in bars" :key="bar.start" type="button" :class="{ 'is-selected': bar.index === selected }" :aria-label="name(periods[bar.index]) + ': ' + (bar.value || 'nothing')" :aria-pressed="bar.index === selected" @click="chosen = bar.start"><span><i :style="{ height: percent(bar.height) }"><b v-if="bar.index === selected">{{ bar.value }}</b></i></span></button></div>
+        <div class="gx-trips__axis" aria-hidden="true"><span v-for="bar in bars" :key="bar.start">{{ bar.tick }}</span></div>
+        <p class="gx-facts__line"><strong>{{ name(period) }}</strong> {{ number(period.miles) }} mi, {{ number(period.gallons, 1) }} gal, {{ number(period.mpg, 1) }} mpg{{ known(period.cost) ? ', ' + money(period.cost) : '' }}</p></section>
+
+      <section v-if="page.tanks.length" class="gx-card gx-facts__table"><h3>From fill-up to fill-up</h3><table><thead><tr><th>filled</th><th>mi</th><th>gal</th><th>mpg</th><th v-if="known(page.cost)">cost</th></tr></thead>
+        <tbody><tr v-for="tank in page.tanks" :key="tank.day + tank.added"><th>{{ onDay(tank.day) }}<small v-if="tank.current">so far</small></th><td><strong>{{ number(tank.miles) }}</strong></td><td>{{ number(tank.gallons, 1) }}</td><td>{{ number(tank.mpg, 1) }}</td><td v-if="known(page.cost)">{{ money(tank.cost) }}</td></tr></tbody></table>
+        <small>Gallons are the engine's own count. The tank gauge falls a bit faster.</small></section>
+
+      <section class="gx-card"><header class="gx-facts__head"><h3>MPG by speed</h3><p v-if="towed" class="gx-facts__key"><span><i class="is-off"></i>tow/haul off</span><span><i class="is-on"></i>on</span></p></header>
+        <div class="gx-facts__speed"><div v-for="item in page.speeds" :key="item.from"><span>{{ item.from }}–{{ item.to }}</span><div><p v-for="key in towed ? ['off', 'on'] : ['off']" :key="key"><i v-if="known(item[key].mpg)" :class="'is-' + key" :style="{ width: item[key].mpg / fastest * 84 + '%' }"></i><b v-if="known(item[key].mpg)">{{ number(item[key].mpg, 1) }}</b><small v-else>too few miles</small></p></div></div></div>
+        <small>Steady speed in mph, engine warm. Starts, stops and idling pull the average down.</small></section>
+
+      <section v-if="page.outside.length > 1" class="gx-card"><h3>MPG by outside temperature</h3>
+        <div class="gx-facts__speed"><div v-for="item in page.outside" :key="item.to"><span>{{ band(item, '°') }}</span><div><p><i class="is-off" :style="{ width: item.mpg / fastest * 84 + '%' }"></i><b>{{ number(item.mpg, 1) }}</b></p></div></div></div>
+        <small>Steady 55 to 75 mph, engine warm, tow/haul off.</small></section>
+
+      <section v-if="page.warmUp || lengths.length > 1" class="gx-card"><h3>Short drives and the cold engine</h3>
+        <div v-if="page.warmUp" class="gx-facts__pair"><p><strong>{{ known(page.warmUp.cost) ? money(page.warmUp.cost / page.warmUp.starts) : number(page.warmUp.each, 2) }}</strong>{{ known(page.warmUp.cost) ? '' : ' gal' }}<small>extra for each warm-up</small></p><p><strong>{{ number(page.warmUp.gallons, 1) }}</strong> gal<small>extra in {{ page.warmUp.starts }} warm-ups{{ known(page.warmUp.cost) ? ', ' + money(page.warmUp.cost) : '' }}</small></p></div>
+        <div class="gx-facts__speed"><div v-for="item in lengths" :key="item.from"><span>{{ band(item, '') }}</span><div><p><i v-if="known(item.mpg)" class="is-off" :style="{ width: item.mpg / fastest * 84 + '%' }"></i><b v-if="known(item.mpg)">{{ number(item.mpg, 1) }}</b><small v-else>too few drives</small></p></div></div></div>
+        <small>MPG by the length of the drive in miles, tow/haul off.<template v-if="page.warmUp"> A cold engine gets {{ number(page.warmUp.mpg, 1) }} mpg, a warm one {{ number(page.warmUp.warmMpg, 1) }}. It takes about {{ duration(page.warmUp.seconds) }} to get warm.</template></small></section>
+
+      <section v-if="page.idle" class="gx-card"><h3>Idling: {{ duration(page.idle.seconds) }}</h3><div v-if="known(page.idle.percent)" class="gx-facts__bar"><i :style="{ width: percent(Math.max(1, page.idle.percent)) }"></i></div><small>{{ number(page.idle.gallons, 1) }} gal{{ known(page.idle.cost) ? ', ' + money(page.idle.cost) : '' }}.<template v-if="known(page.idle.percent)"> That is {{ page.idle.percent }}% of all fuel.</template></small></section>
+
+      <section v-if="page.best" class="gx-card gx-facts__drives"><h3>Best and worst drive</h3><button v-for="item in [['Best', page.best], ['Worst', page.worst]]" :key="item[0]" type="button" @click="$emit('drive', item[1].id)"><span><strong>{{ item[0] }}</strong><small>{{ tripName(item[1]).day }}</small></span><span>{{ number(item[1].miles, 1) }} mi<small>{{ item[1].tow ? 'tow/haul' : '' }}</small></span><strong>{{ number(item[1].mpg, 1) }}<em>mpg</em></strong></button>
+        <small>Of all drives of five miles and more.</small></section>
+
+      <section class="gx-card gx-facts__drives"><h3>What each drive cost</h3><button v-for="drive in listed" :key="drive.id" type="button" @click="$emit('drive', drive.id)"><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span><span>{{ number(drive.miles, 1) }} mi<small>{{ known(drive.mpg) ? number(drive.mpg, 1) + ' mpg' : '' }}</small></span><strong>{{ known(drive.cost) ? money(drive.cost) : number(drive.gallons, 2) }}<em v-if="!known(drive.cost)">gal</em></strong></button>
+        <button v-if="page.drives.length > listed.length" type="button" class="gx-btn gx-btn--tonal is-more" @click="all = true">Show {{ page.drives.length }}</button>
+        <small v-if="all && page.count > page.drives.length">The newest {{ page.drives.length }} of {{ page.count }}.</small></section>
+    </div>`,
+}
+
+// ---- The pages around them
+const page = ({ name, title, view, check }) => ({
+  name: title.replaceAll(" ", "") + "Page",
+  components: { GxState, PageView: view },
+  props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
+  data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null }, saved: "" }),
+  created() {
+    this.title = title
+    this.extra = name === "fuel"
+    this.source = new (pageFeed(name, check))({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
+    this.live = new TruckFeed({ publish: update => { this.truck = update }, unauthorized: this.unauthorized })  // only while a price is typed in: is the truck parked?
+  },
+  mounted() {
+    if (this.mode !== "local") return
+    this.visibility = () => { if (document.hidden) this.source.stop(); else this.source.start() }
+    document.addEventListener("visibilitychange", this.visibility)
+    this.visibility()
+  },
+  beforeUnmount() {
+    if (this.visibility) document.removeEventListener("visibilitychange", this.visibility)
+    this.source.stop()
+    this.live.stop()
+  },
+  computed: {
+    parked() { return this.truck.state === "off" || this.truck.values?.gear === "P" },
+    line() {
+      const { state, pending, since } = this.feed.data
+      return state === "reading" && pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : since ? `since ${onDay(since)}` : ""
+    },
+  },
+  methods: {
+    editing(open) {
+      if (open) this.saved = ""
+      if (open !== this.live.active) open ? this.live.start() : this.live.stop()
+    },
+    async price(value, fetcher = (...args) => fetch(...args)) {
+      this.saved = "Saving…"
+      try {
+        const response = await fetcher("./api/truck/fuel/price", { method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(5000),
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ price: value, timezone: zone() }) })
+        const body = await response.json().catch(() => null)
+        this.saved = response.ok && body?.saved === true ? "Saved" : `Not saved. ${body?.error ?? ""}`.trim()
+      } catch {
+        this.saved = "Not saved. No connection"
+      }
+      if (this.saved === "Saved") await this.source.load()
+    },
+  },
+  template: `
+    <div class="gx-view">
+      <header class="gx-settings__header gx-page-header"><div><h2>{{ title }}</h2><p v-if="mode === 'local' && feed.data">{{ line }}</p></div></header>
+      <GxState v-if="mode !== 'local'">This page is available on your device.</GxState>
+      <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading…' }}</GxState>
+      <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
+      <GxState v-else-if="!feed.data.since" title="No drives yet">The first ones show up after a few minutes in Park, or when the comma has power with the truck off.</GxState>
+      <PageView v-else :data="feed.data" v-bind="extra ? { parked, note: saved } : {}" @editing="editing" @price="price" @drive="id => go('/truck/drive/' + id)" />
+    </div>`,
+})
+export const HealthPage = page({ name: "health", title: "Truck health", view: HealthView, check: validHealth })
+export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing })
+export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel })

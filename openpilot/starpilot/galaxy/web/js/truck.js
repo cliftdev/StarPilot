@@ -224,6 +224,7 @@ export const TruckPage = {
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
   data: () => ({ live: { state: "waiting", values: null, old: false }, last: null, marking: false }),
   created() {
+    this.more = [["/truck/health", "bi-heart-pulse", "Truck health"], ["/truck/towing", "bi-truck", "Towing log"], ["/truck/fuel", "bi-fuel-pump", "Fuel"]]
     this.feed = new TruckFeed({ publish: live => { this.live = live; this.marking = markable(live.state, this.marking) }, unauthorized: this.unauthorized })
     this.history = new LastDrivesFeed({ publish: update => { this.last = update.data ?? this.last }, unauthorized: this.unauthorized })
   },
@@ -247,6 +248,7 @@ export const TruckPage = {
   template: `
     <div class="gx-view">
       <header class="gx-settings__header gx-page-header gx-truck__header"><div><h2>Truck</h2></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/dashboard')"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/drive')"><i class="bi bi-signpost-split" aria-hidden="true"></i> Last drive</button><button type="button" class="gx-btn gx-btn--tonal" @click="go('/truck/trips')"><i class="bi bi-journal-text" aria-hidden="true"></i> Trip log</button></div></header>
+      <nav class="gx-truck__more" aria-label="More about the truck"><button v-for="item in more" :key="item[0]" type="button" class="gx-btn gx-btn--tonal" @click="go(item[0])"><i class="bi" :class="item[1]" aria-hidden="true"></i> {{ item[2] }}</button></nav>
       <GxState v-if="mode !== 'local'">Truck values are available on your device.</GxState>
       <TruckView v-else :state="live.state" :values="live.values" :old="live.old" :drives="drives" />
       <MarkButton v-if="mode === 'local' && marking" />

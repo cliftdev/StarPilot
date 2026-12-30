@@ -101,7 +101,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None, truck=None, trips=None,
+                replay_client=None, replay_root=None, truck=None, trips=None, truck_pages=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
@@ -274,6 +274,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   plots_lock = threading.Lock()
   truck_source = truck
   trips_source = trips
+  truck_pages_source = truck_pages
   trips_lock = threading.Lock()
   bluetooth_lock = threading.Lock()
   bluetooth_source = bluetooth
@@ -533,6 +534,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root, marks=marks)
       server.trips_source = trips_source
       return trips_source
+
+  def truck_pages_owner():
+    nonlocal truck_pages_source
+    trips = trips_owner()
+    with trips_lock:
+      if truck_pages_source is None:
+        from openpilot.starpilot.galaxy.truck_pages import TruckPages
+        from openpilot.starpilot.storage import galaxy_storage_root
+        truck_pages_source = TruckPages(trips, galaxy_storage_root() / 'fuel-prices.jsonl')
+      return truck_pages_source
 
   def newest_report():
     """The Dashboard goes on without the trip log."""
@@ -1666,6 +1677,23 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
+      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel'):
+        if not self.require_session():
+          return
+        try:
+          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=1)
+          if not set(query) <= {'timezone'} or any(len(values) != 1 for values in query.values()):
+            raise ValueError('Invalid query')
+          result = truck_pages_owner().page(path.rsplit('/', 1)[1], **{key: values[0] for key, values in query.items()})
+        except ValueError:
+          if self.require_session():
+            self.json(400, {'error': 'Invalid timezone'})
+        except (OSError, RuntimeError):
+          if self.require_session():
+            self.json(503, {'error': 'This page is unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
       elif path == '/api/favorites/slots':
         if not self.require_session():
           return
@@ -1891,7 +1919,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
-                      '/api/truck/marks', '/api/truck/marks/word'):
+                      '/api/truck/marks', '/api/truck/marks/word', '/api/truck/fuel/price'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -1988,6 +2016,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Could not confirm this finding was saved. Refresh the saved settings before trying again.'})
         else:
           self.json(200 if authorized() else 401, result if authorized() else {'error': 'Sign in to Galaxy'})
+        return
+      if path == '/api/truck/fuel/price':
+        if not self.require_session():
+          return
+        try:
+          if not (trips_owner().permitted() or (truck_status()['values'] or {}).get('gear') == 'P'):
+            raise PermissionError('The price can be changed while the truck is parked')
+          result = truck_pages_owner().price(payload)
+        except PermissionError as error:
+          self.json(409, {'error': str(error)})
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except (OSError, RuntimeError, AttributeError):
+          self.json(503, {'error': 'It could not be saved'})
+        else:
+          self.json(200, result)
         return
       if path in ('/api/truck/marks', '/api/truck/marks/word'):
         if not self.require_session():

@@ -1,0 +1,632 @@
+"""Truck health, Towing log and Fuel: made-up drives with known answers. What a drive itself says: test_truck_facts."""
+
+from datetime import date, datetime, timedelta
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from openpilot.starpilot.galaxy import trip_merge, truck_pages
+from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
+from openpilot.starpilot.galaxy.server import make_server
+from openpilot.starpilot.galaxy.tests.test_trip_log import name, report, trip
+from openpilot.starpilot.galaxy.tests.test_truck_facts import STANDING, facts, moment
+from openpilot.starpilot.galaxy.trip_log import TRIP_VERSION, TripLog, TripStore, parse_record
+from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
+from openpilot.starpilot.galaxy.truck_pages import TruckPages, drives, fuel, health, parse_facts, price_on, towing
+
+ZONE = ZoneInfo('America/Boise')
+FIRST = date(2026, 10, 5)  # a Monday
+PRICE = [(FIRST, 4.0)]
+
+
+def part(miles=10.0, gallons=.7, seconds=1200, **changes):
+  return {'seconds': seconds, 'miles': miles, 'gallons': gallons, 'idleSeconds': 60, 'brakingSeconds': 0, 'hardSeconds': 0, 'gears': [10, 20, 30, 40, 50, 60],
+          'coolantF': 190.0,
+          'outsideF': 50.0, 'coolantMaxF': 200, 'oilMaxF': 205, 'transmissionMaxF': 170, 'boostMaxPsi': 20, 'torqueMaxLbFt': 500, 'horsepowerMax': 200,
+          'rpmMax': 2000,
+          'speedMaxMph': 70} | changes
+
+
+def truck(whole=None, **changes):
+  """What truck_facts says about ten uneventful miles after a night."""
+  return {'whole': part(**(whole or {})), 'tow': None, 'coolantF': 191.0, 'warmSeconds': 900, 'oilF': 192.0, 'transmissionF': 165.0, 'batteryV': 14.1,
+          'batteryStartV': 11.8,
+          'oilIdle': 54.0, 'oilCruise': 87.0, 'tiresStart': [60, 60, 60, 60], 'tiresFilled': [False] * 4, 'outsideStartF': 60, 'parkedMinutes': 700,
+          'defStart': 60, 'defEnd': 60,
+          'filterStart': 1, 'filterEnd': 1, 'cleaningSeconds': 0, 'cleaningMiles': 0.0, 'oilLife': 80, 'oilHours': 90, 'oilMiles': 3000,
+          'steady': [[0, 0], [0, 0], [0, 0], [4.0, .2], [2.0, .1], [0, 0]], 'steadyTow': None, 'cold': [300, 2.0, .3], 'hot': [900, 8.0, .4],
+          'gaugeStart': 20.0, 'gaugeEnd': 19.0, 'fill': None} | changes
+
+
+def day(number, hour=8):
+  return datetime(FIRST.year, FIRST.month, FIRST.day, hour, tzinfo=ZONE).timestamp() + number * 86400
+
+
+def line(number, on=None, changes=None, **own):
+  """A drive as the trip log writes it: one a day, ten miles, no gaps between them. changes: what the truck says differently."""
+  return trip(name(number), startTime=day(number if on is None else on), gallons=.7, truck=truck(**(changes or {})), coolantStartF=50) | own
+
+
+def parsed(*lines):
+  return [parse_record(json.dumps(item).encode()) for item in lines]
+
+
+def ready(*lines):
+  return drives(parsed(*lines), ZONE)
+
+
+def today(trips):
+  return trips[-1]['day']
+
+
+def lines(count, change=lambda number: {}, **own):
+  return [line(number, changes=change(number), **own) for number in range(count)]
+
+
+class ParseTest(unittest.TestCase):
+  def test_damaged_or_impossible_is_unknown(self):
+    good = parse_facts(json.dumps(truck()))
+    self.assertEqual((good['coolantF'], good['whole']['miles'], good['tow'], good['steady'][3]), (191.0, 10.0, None, [4.0, .2]))
+    for text in (None, '', '{', '[]', '7', 'null'):
+      self.assertIsNone(parse_facts(text), text)
+    for key in good:
+      for wrong in ('x', [], {}, True, -999, 1e99, None, [None], [[1]], {'miles': 'x'}):
+        value = parse_facts(json.dumps(truck() | {key: wrong}))
+        self.assertEqual({other for other in good if value[other] != good[other]} - {key}, set())
+        self.assertIn(value[key], (None, [None] * 4, [False] * 4, *([parse_facts('{"tow":{}}')['tow'] | {'miles': None}] if key in ('whole', 'tow') else [])),
+                      (key, wrong))
+    self.assertIsNone(parse_facts('{"coolantF":NaN}')['coolantF'])
+
+  def test_every_page_survives_every_damage(self):
+    for key in truck():
+      for wrong in (None, 'x', [], {}, -1, 1e300, [[]] * 6, [1, 2, 3, 4]):
+        trips = ready(*lines(12), *[line(number, truck=truck() | {key: wrong}) for number in range(12, 25)])
+        for body in (health(trips, today(trips)), towing(trips, PRICE), fuel(trips, PRICE, today(trips))):
+          json.dumps(body, allow_nan=False)
+
+  def test_a_drive_that_does_not_know_its_distance_counter_is_still_in_its_place(self):
+    trips = ready(line(1), line(2), line(9, counterStart=None, counterEnd=None), line(5), line(3, startTime=None, counterStart=None, counterEnd=None))
+    self.assertEqual([item['id'] for item in trips], [name(number) for number in (1, 2, 5, 9)])
+
+  def test_drives_of_an_older_version_and_ones_without_a_clock(self):
+    old = trip(name(1), startTime=None, truck=None, gallons=None, miles=5.0, towMiles=3.0)
+    trips = ready(old, line(2))
+    self.assertEqual([(item['id'], item['time'], item['day'], item['tow'], item['towMiles']) for item in trips],
+                     [(name(1), None, FIRST + timedelta(days=2), None, 3.0), (name(2), '08:00', FIRST + timedelta(days=2), None, 0.0)])
+    self.assertEqual(ready(old), [])  # nobody knows which day it was
+    row = towing(trips, PRICE)['drives'][0]
+    self.assertEqual((row['miles'], row['time'], {row[key] for key in ('mpg', 'cost', 'gallons', 'coolantMaxF', 'seconds', 'gears')}), (3.0, None, {None}))
+
+
+class TireTest(unittest.TestCase):
+  def page(self, *lines_):
+    trips = ready(*lines_)
+    return health(trips, today(trips))['tires']
+
+  def test_too_few_cold_starts_say_nothing(self):
+    leak = lambda number: {'tiresStart': [60, 60, 60, 60 - 2 * number]}  # noqa: E731
+    self.assertEqual(self.page(*lines(7, leak))['verdict'], 'early')
+    self.assertEqual(self.page(*lines(30, lambda number: leak(number % 9) | {'parkedMinutes': 60}))['starts'], 0)
+    warm = self.page(*lines(30, coolantStartF=150))  # the truck repeats the minutes parked when a new recording starts without a stop
+    self.assertEqual((warm['starts'], warm['verdict'], [row['psi'] for row in warm['rows']]), (0, 'early', [None] * 4))
+    self.assertEqual(self.page(*lines(20, lambda number: {'tiresStart': [None] * 4}))['rows'][0]['psi'], None)
+
+  def test_one_tire_falling_away_from_the_others_is_named(self):
+    for tire in range(4):
+      def leak(number, tire=tire):
+        return {'tiresStart': [60 - (number // 4 if index == tire else 0) for index in range(4)]}
+      page = self.page(*lines(16, leak))
+      self.assertEqual((page['verdict'], [row['leaking'] for row in page['rows']]), ('leak', [index == tire for index in range(4)]))
+      self.assertEqual((page['rows'][tire]['psi'], page['rows'][tire]['drop'], page['rows'][tire]['since']), (57, -3.0, FIRST.isoformat()))
+      self.assertEqual(self.page(*lines(12, leak))['verdict'], 'steady')  # two psi can be the sensor's own steps
+
+  def test_cold_weather_is_no_leak(self):
+    def winter(number):
+      outside = 90 - 5 * number
+      return {'outsideStartF': outside, 'tiresStart': [round((60 + 12.2) * (460 + outside) / 520 - 12.2)] * 4}
+    page = self.page(*lines(18, winter))
+    self.assertEqual(page['verdict'], 'steady')
+    self.assertLessEqual(max(max(abs(row['drop']), abs(row['psi'] - 60)) for row in page['rows']), 1)  # the sensor shows whole psi
+
+  def test_real_mornings_of_a_tire_that_held_its_air(self):
+    # Three starts at each end and 1.5 psi called the fourth tire leaking here.
+    outside = (66, 66, 65, 66, 66, 66, 64, 64, 66, 63, 63, 61, 63, 63, 63, 64, 64, 59, 61, 61, 57, 59, 57)
+    psi = ((62, 62, 58, 58), (61, 62, 57, 57), (62, 62, 57, 58), (62, 62, 57, 57), (61, 61, 57, 58), (62, 62, 57, 57), (61, 61, 57, 57), (62, 61, 58, 57),
+           (62, 61, 57, 57),
+           (62, 61, 57, 56), (61, 61, 57, 56), (61, 61, 57, 57), (61, 61, 57, 57), (61, 61, 56, 57), (62, 61, 57, 57), (61, 61, 57, 56), (61, 61, 57, 57),
+           (60, 62, 57, 56),
+           (61, 61, 57, 56), (61, 61, 56, 56), (60, 61, 55, 56), (60, 60, 56, 56), (60, 60, 56, 56))
+    for count in range(1, len(psi) + 1):
+      page = self.page(*lines(count, lambda number: {'outsideStartF': outside[number], 'tiresStart': list(psi[number])}))
+      self.assertEqual((page['verdict'], [row['filled'] for row in page['rows']]), ('early' if count < 8 else 'steady', [None] * 4), count)
+
+  def test_all_four_together(self):
+    page = self.page(*lines(16, lambda number: {'tiresStart': [60 - number // 4] * 4}))
+    self.assertEqual((page['verdict'], [row['leaking'] for row in page['rows']]), ('all', [False] * 4))
+
+  def test_air_starts_a_new_count(self):
+    def pumped(number, seen=True):
+      return {'tiresStart': [60, 60, 60, 56 if number < 10 else 60], 'tiresFilled': [False, False, False, seen and number == 9]}
+    for seen in (True, False):  # with the comma off nobody sees the pump, but the step stays
+      page = self.page(*lines(14, lambda number, seen=seen: pumped(number, seen)))
+      self.assertEqual((page['verdict'], page['rows'][3]['starts'], page['rows'][3]['drop'], page['rows'][0]['starts']), ('steady', 4, None, 14))
+      self.assertEqual(page['rows'][3]['filled'], (FIRST + timedelta(days=9 if seen else 10)).isoformat())
+      self.assertIsNone(page['rows'][0]['filled'])
+    page = self.page(*lines(28, lambda number: {'tiresStart': [60, 60, 60, 56 if number < 10 else 60 - (number - 10) // 5]}))
+    self.assertEqual((page['verdict'], page['rows'][3]['drop']), ('leak', -3.0))  # and a leak after the air is found again
+    twice = self.page(*lines(40, lambda number: {'tiresStart': [60, 60, 60, 52 if number < 8 else 56 if number < 24 else 60],
+                                                 'tiresFilled': [False, False, False, number == 23]}))
+    self.assertEqual((twice['rows'][3]['filled'], twice['rows'][3]['starts']), ((FIRST + timedelta(days=23)).isoformat(), 16))  # the last air counts
+    one = self.page(*lines(20, lambda number: {'tiresStart': [60, 60, 60, 64 if number == 10 else 60]}))  # one start in the sun
+    self.assertEqual((one['rows'][3]['filled'], one['verdict']), (None, 'steady'))
+
+
+class HealthTest(unittest.TestCase):
+  def page(self, *lines_):
+    trips = ready(*lines_)
+    return health(trips, today(trips))
+
+  def test_temperatures_against_before(self):
+    for degrees, change in ((0, 0), (4, 4), (-4, -4)):
+      page = self.page(*lines(30, lambda number, degrees=degrees: {'coolantF': 191.0 + number % 3 + (degrees if number >= 20 else 0)}))['coolant']
+      self.assertAlmostEqual(page['change'], change, delta=1)
+    self.assertIsNone(self.page(*lines(19))['coolant']['change'])
+    none = self.page(*lines(3, lambda number: {'coolantF': None, 'whole': {'coolantMaxF': None}}))['coolant']
+    self.assertEqual((none['usual'], none['highest'], none['highestDay'], none['weeks']), (None, None, None, [{'usual': None, 'highest': None}]))
+
+  def test_the_highest_and_when(self):
+    page = self.page(*lines(9, lambda number: {'whole': {'coolantMaxF': 215 if number == 4 else 200}, 'tow': part(coolantMaxF=215) if number == 4 else None}))
+    self.assertEqual([page['coolant'][key] for key in ('highest', 'highestDay', 'highestTow')], [215, (FIRST + timedelta(days=4)).isoformat(), True])
+    self.assertEqual([week['highest'] for week in page['coolant']['weeks']], [215, 200])
+    self.assertFalse(page['oilTemperature']['highestTow'])
+
+  def test_oil(self):
+    page = self.page(*lines(30, lambda number: {'oilMiles': 14000 + 40 * number if number < 20 else 40 * (number - 20),
+                                                'oilLife': 6 if number < 20 else 98}))['oil']
+    self.assertEqual((page['life'], page['miles'], page['changed'], page['left'], page['pressure']),
+                     (98, 360, (FIRST + timedelta(days=20)).isoformat(), None, 'same'))
+    self.assertEqual(self.page(line(0))['oil']['left'], 12000)  # 3,000 miles took a fifth
+    for factor, word in ((.9, 'lower'), (1.1, 'higher'), (.97, 'same')):
+      page = self.page(*lines(30, lambda number, factor=factor: {'oilCruise': 87.0 * (factor if number >= 20 else 1)}))['oil']
+      self.assertEqual((page['pressure'], round(page['pressureChange'], 2)), (word, round(abs(1 - factor), 2)))
+    self.assertEqual((self.page(line(0))['oil']['pressure'], self.page(line(0, changes={'oilLife': None}))['oil']), (None, None))
+
+  def test_battery(self):
+    page = lambda change, count=30: self.page(*lines(count, change))['battery']  # noqa: E731
+    self.assertEqual([page(lambda number: {})[key] for key in ('verdict', 'charging', 'start', 'lowest')], ['same', 14.1, 11.8, 11.8])
+    self.assertEqual([page(lambda number, volts=volts: {'batteryV': volts if number >= 20 else 14.1})['verdict'] for volts in (13.5, 13.7)],
+                     ['charging', 'same'])
+    self.assertEqual(page(lambda number: {'batteryStartV': 11.3 if number >= 25 else 11.8})['verdict'], 'same')
+    low = page(lambda number: {'batteryStartV': 11.0 if number >= 25 else 11.8})
+    self.assertEqual((low['verdict'], low['start'], low['lowest'], low['lowestDay']), ('start', 11.0, 11.0, (FIRST + timedelta(days=25)).isoformat()))
+    self.assertEqual(page(lambda number: {'batteryStartV': 10.0 if number == 28 else 11.8})['verdict'], 'same')  # one cold morning
+    self.assertEqual((page(lambda number: {'parkedMinutes': 30})['starts'], page(lambda number: {}, 5)['verdict']), (0, None))
+
+  def test_fluid_for_the_exhaust(self):
+    level = lambda number: 60 - 2 * number if number < 10 else 90 - 2 * (number - 10)  # noqa: E731
+    page = self.page(*lines(16, lambda number: {'defStart': level(number), 'defEnd': level(number)}))['fluid']
+    self.assertEqual((page['percent'], page['filled'], page['left']), (80, (FIRST + timedelta(days=10)).isoformat(), 400))  # 50 miles took 10%
+    slow = self.page(*lines(4, lambda number: {'defStart': 40, 'defEnd': 40 if number < 2 else 88}))['fluid']
+    self.assertEqual((slow['filled'], slow['left']), ((FIRST + timedelta(days=2)).isoformat(), None))
+    moving = self.page(*lines(9, lambda number: {'defStart': 60 + 3 * (number % 2), 'defEnd': 60 + 3 * (number % 2)}))['fluid']  # it moves in its tank
+    self.assertEqual((moving['percent'], moving['filled']), (60, None))
+    self.assertIsNone(self.page(line(0, changes={'defEnd': None}))['fluid'])
+
+  def test_cleanings_of_the_exhaust_filter(self):
+    busy = {5: 300, 6: 200, 8: 400, 38: 900}
+    page = self.page(*lines(42, lambda number: {'filterEnd': number % 5, 'cleaningSeconds': busy.get(number, 0),
+                                                'cleaningMiles': busy.get(number, 0) / 100}))['filter']
+    self.assertEqual(page['cleanings'], [{'first': '2026-11-12', 'last': '2026-11-12', 'seconds': 900, 'miles': 9},
+                                         {'first': '2026-10-10', 'last': '2026-10-13', 'seconds': 900, 'miles': 9}])
+    self.assertEqual((page['step'], page['every'], page['ago']), (1, 330, 30))
+    self.assertEqual({key: self.page(line(0))['filter'][key] for key in ('every', 'ago', 'cleanings')}, {'every': None, 'ago': None, 'cleanings': []})
+
+  def test_all_drives_together(self):
+    page = self.page(line(1, horsepowerMax=350), line(2, horsepowerMax=360, seconds=600.0, cruiseSeconds=None),
+                     line(3, truck=None, idleSeconds=None, horsepowerMax=None))
+    self.assertEqual(page['peaks']['horsepowerMax'], {'value': 360, 'day': '2026-10-07'})
+    self.assertEqual((page['all']['drives'], page['all']['miles'], page['all']['counter'], page['all']['gears']), (3, 30, 40, [20, 40, 60, 80, 100, 120]))
+    unknown = self.page(trip(name(1), startTime=day(1), truck=None, **dict.fromkeys(('horsepowerMax', 'idleSeconds', 'cruiseSeconds', 'counterEnd'))))
+    self.assertEqual((unknown['peaks']['horsepowerMax'], unknown['peaks']['rpmMax'], unknown['all']['idlePercent'], unknown['all']['cruisePercent'],
+                      unknown['all']['counter'],
+                      unknown['all']['gears'], unknown['oil'], unknown['fluid'], unknown['filter']), (None,) * 9)
+
+  def test_weeks_go_on_until_today(self):
+    trips = ready(*lines(3))
+    page = health(trips, FIRST + timedelta(days=15))
+    self.assertEqual((page['weeks'], [week['usual'] for week in page['coolant']['weeks']]), (['2026-10-05', '2026-10-12', '2026-10-19'], [191.0, None, None]))
+    self.assertEqual((len(health(trips, FIRST + timedelta(days=900))['weeks']), len(health(trips, FIRST + timedelta(days=900))['tireWeeks'])), (10, 26))
+
+
+class TowingTest(unittest.TestCase):
+  def test_the_button_touched_for_a_moment_is_no_towing(self):
+    trips = ready(line(1, changes={'tow': part(miles=.6, gallons=.1)}, towMiles=.6), line(2, changes={'tow': part(miles=4.0, gallons=.4)}, towMiles=4.0))
+    page = towing(trips, PRICE)
+    self.assertEqual((page['count'], page['miles'], page['mpg'], page['gallons'], page['cost']), (1, 4.0, 10.0, .4, 1.6))
+    self.assertEqual(page['without'], round(16 / 1.0, 1))
+    split = fuel(trips, PRICE, today(trips))
+    self.assertEqual((split['off'], split['on']), ({'miles': 16.0, 'mpg': 16.0}, {'miles': 4.0, 'mpg': 10.0}))
+    self.assertEqual(split['miles'], split['off']['miles'] + split['on']['miles'])
+
+  def test_a_drive_opened(self):
+    trips = ready(line(1), line(2, changes={'tow': part(miles=6.0, gallons=.5, seconds=720, coolantMaxF=207, hardSeconds=42)}, towMiles=6.0))
+    row = towing(trips, PRICE)['drives'][0]
+    self.assertEqual({key: row[key] for key in ('id', 'day', 'time', 'miles', 'driveMiles', 'mpg', 'cost', 'averageMph', 'coolantMaxF', 'hardSeconds',
+                                                'gears')},
+                     {'id': name(2), 'day': '2026-10-07', 'time': '08:00', 'miles': 6.0, 'driveMiles': 10.0, 'mpg': 12.0, 'cost': 2.0, 'averageMph': 30,
+                      'coolantMaxF': 207,
+                      'hardSeconds': 42, 'gears': [10, 20, 30, 40, 50, 60]})
+
+  def test_nothing_towed_and_very_much(self):
+    self.assertEqual({key: towing(ready(line(1)), [])[key] for key in ('count', 'drives', 'miles', 'mpg', 'cost', 'coolantMaxF', 'brakingSeconds')},
+                     {'count': 0, 'drives': [], 'miles': 0, 'mpg': None, 'cost': None, 'coolantMaxF': None, 'brakingSeconds': None})
+    page = towing(ready(*lines(130, lambda number: {'tow': part()}, towMiles=10.0)), [])
+    self.assertEqual((page['count'], len(page['drives']), page['drives'][0]['id'], page['miles'], page['cost']), (130, 100, name(129), 1300.0, None))
+
+
+class FuelTest(unittest.TestCase):
+  def page(self, *lines_, prices=PRICE):
+    trips = ready(*lines_)
+    return fuel(trips, prices, today(trips))
+
+  def test_a_new_price_counts_from_its_day_on(self):
+    prices = [(FIRST + timedelta(days=5), 3.0), (FIRST + timedelta(days=10), 5.0)]
+    self.assertEqual([price_on(prices, FIRST + timedelta(days=number)) for number in (0, 5, 9, 10, 99)], [3.0, 3.0, 3.0, 5.0, 5.0])
+    self.assertIsNone(price_on([], FIRST))
+    page = self.page(*lines(15), prices=prices)
+    self.assertAlmostEqual(page['cost'], 10 * .7 * 3 + 5 * .7 * 5, places=2)
+    self.assertEqual((page['drives'][0]['cost'], page['drives'][-1]['cost']), (3.5, 2.1))
+    self.assertEqual(page['price'], {'now': 5.0, 'since': '2026-10-15', 'first': '2026-10-10'})
+    without = self.page(*lines(3), prices=[])
+    self.assertEqual((without['price'], without['cost'], without['weeks'][0]['cost'], without['idle']['cost'], without['drives'][0]['cost']), (None,) * 5)
+
+  def test_weeks_and_months_add_up(self):
+    page = self.page(*lines(60))
+    for key in ('weeks', 'months'):
+      self.assertAlmostEqual(sum(item['miles'] for item in page[key]), 600, places=3)
+      self.assertAlmostEqual(sum(item['cost'] for item in page[key]), page['cost'], delta=.05)
+      for before, after in zip(page[key], page[key][1:], strict=False):
+        self.assertEqual(date.fromisoformat(before['end']) + timedelta(days=1), date.fromisoformat(after['start']))
+    self.assertEqual(([month['start'] for month in page['months']], page['weeks'][0]['start']), (['2026-10-01', '2026-11-01', '2026-12-01'], '2026-10-05'))
+    gap = self.page(line(0), line(20))['weeks'][1]
+    self.assertEqual((gap['miles'], gap['gallons'], gap['mpg'], gap['cost']), (0, None, None, None))
+
+  def test_a_drive_that_does_not_know_its_fuel_spoils_no_average(self):
+    page = self.page(line(1), line(2, gallons=None, miles=500.0, changes={'whole': {'gallons': None}, 'steady': None, 'cold': None, 'hot': None}))
+    self.assertEqual((page['mpg'], page['miles'], page['drives'][0]['cost'], page['drives'][0]['mpg'], page['weeks'][0]['mpg']), (14.3, 10.0, None, None, 14.3))
+
+  def test_from_fill_up_to_fill_up(self):
+    def tank(number):
+      if number == 10:  # seen during the drive, after four of its ten miles
+        return {'fill': {'gallons': 15.0, 'miles': 4.0, 'used': .3}, 'gaugeStart': 8.0, 'gaugeEnd': 22.0}
+      return {'gaugeStart': 26.0, 'gaugeEnd': 25.0} if number >= 20 else {}  # or while the comma was off
+    page = self.page(*lines(25, tank))['tanks']
+    self.assertEqual([(item['day'], item['added'], item['miles'], item['current']) for item in page],
+                     [('2026-10-25', 7.0, 50, True), ('2026-10-15', 15.0, 96, False)])
+    self.assertAlmostEqual(page[1]['gallons'], 10 * .7 - .3, delta=.051)
+    self.assertAlmostEqual(page[1]['cost'], (10 * .7 - .3) * 4, delta=.02)
+    self.assertEqual(self.page(*lines(9))['tanks'], [])
+    self.assertEqual(self.page(*lines(9, lambda number: {'gaugeStart': 20 + 3 * (number % 2)}))['tanks'], [])  # it moves with the fuel
+
+  def test_a_tank_with_missing_drives_is_unknown(self):
+    some = [line(number, changes={'gaugeStart': 26.0, 'gaugeEnd': 25.0} if number >= 2 else {}) for number in (0, 1, 2, 3, 9)]
+    tank = self.page(*some)['tanks'][0]
+    self.assertEqual((tank['miles'], tank['gallons'], tank['mpg'], tank['cost']), (80, None, None, None))
+
+  def test_speed_classes_need_some_miles(self):
+    page = self.page(line(1))['speeds']
+    self.assertEqual([item['off']['mpg'] for item in page], [None, None, None, 20.0, None, None])
+    towed = self.page(line(1, changes={'tow': part(), 'steadyTow': [[0, 0]] * 3 + [[5.0, .5], [0, 0], [0, 0]]}, towMiles=10.0))['speeds'][3]
+    self.assertEqual((towed['on'], towed['off']), ({'miles': 5.0, 'mpg': 10.0}, {'miles': 4.0, 'mpg': 20.0}))
+    touched = self.page(line(1, changes={'tow': part(miles=.5), 'steadyTow': [[0, 0]] * 3 + [[.5, .025], [0, 0], [0, 0]]}, towMiles=.5))['speeds'][3]
+    self.assertEqual((touched['on'], touched['off']), ({'miles': 0, 'mpg': None}, {'miles': 4.5, 'mpg': 20.0}))
+
+  def test_outside_temperature_waits_for_enough_miles(self):
+    def weather(number):
+      cold = number % 2
+      return {'whole': {'outsideF': 30.0 if cold else 50.0}, 'steady': [[0, 0]] * 3 + [[6.0, .3 if cold else .25], [0, 0], [0, 0]]}
+    self.assertEqual(self.page(*lines(30, weather))['outside'], [])
+    page = self.page(*lines(36, weather))['outside']
+    self.assertEqual([(item['from'], item['to'], item['miles'], item['mpg']) for item in page], [(None, 32, 108, 20.0), (45, 60, 108, 24.0)])
+    self.assertEqual(self.page(*lines(36, lambda number: weather(number) | {'cleaningSeconds': 300}))['outside'], [])
+
+  def test_short_drives_and_warming_up(self):
+    page = self.page(*lines(6, miles=3.0, gallons=.3), *[line(number) for number in range(6, 12)])
+    self.assertEqual([(item['drives'], item['mpg']) for item in page['lengths']], [(6, 10.0), (0, None), (6, 14.3), (0, None)])
+    # 2 miles in .3 gallons, a warm engine takes .1 for them
+    self.assertEqual({key: page['warmUp'][key] for key in ('starts', 'each', 'gallons', 'cost', 'seconds', 'warmMpg', 'mpg')},
+                     {'starts': 12, 'each': .2, 'gallons': 2.4, 'cost': 9.6, 'seconds': 300, 'warmMpg': 20.0, 'mpg': 6.7})
+    self.assertEqual([(item['drives'], item['mpg']) for item in self.page(*lines(4))['lengths']][2], (4, None))
+    self.assertIsNone(self.page(line(1), line(2))['warmUp'])
+    self.assertIsNone(self.page(*lines(6, coolantStartF=150))['warmUp'])
+
+  def test_best_worst_and_idling(self):
+    page = self.page(line(1, gallons=.5), line(2, gallons=1.0), line(3, miles=2.0, gallons=1.0), line(4))
+    self.assertEqual((page['best']['id'], page['best']['mpg'], page['worst']['id'], page['worst']['mpg']), (name(1), 20.0, name(2), 10.0))
+    self.assertEqual((page['idle']['seconds'], page['idle']['gallons'], page['idle']['cost']), (240, .04, .16))
+    alone = self.page(line(1, idleSeconds=None, idleGallons=None))
+    self.assertEqual((alone['best'], alone['worst'], alone['idle']), (None, None, None))
+
+
+class PagesTest(unittest.TestCase):
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.folder, self.now = Path(folder.name), day(20, 12)
+    history = types.SimpleNamespace(root=self.folder, snapshot=lambda: {'routes': []})
+    self.log = TripLog(lambda: FINGERPRINT, lambda: True, store=self.folder / 'trip-log.jsonl', history=history, clock=lambda: self.now)
+
+  def pages(self):
+    return TruckPages(self.log, self.folder / 'fuel-prices.jsonl', clock=lambda: self.now)
+
+  def add(self, *items):
+    for item in items:
+      self.log._keep(item['routeId'], 1, {key: value for key, value in item.items() if key not in ('routeId', 'version', 'segments')})
+
+  def test_no_drive_yet_and_a_single_one(self):
+    pages = self.pages()
+    for page in TruckPages.NAMES:
+      self.assertEqual(pages.page(page, 'America/Boise'), {'schemaVersion': 1, 'state': 'ready', 'pending': 0, 'since': None, 'until': None, page: None})
+    self.add(line(1))
+    for page in TruckPages.NAMES:
+      answer = pages.page(page, 'America/Boise')
+      self.assertEqual((answer['since'], answer['until'], answer[page] is None), ('2026-10-06', '2026-10-06', False))
+    for wrong in ('Nowhere', '', '../etc/passwd'):
+      with self.assertRaises(ValueError):
+        pages.page('fuel', wrong)
+    with self.assertRaises(KeyError):
+      pages.page('trips')
+
+  def test_the_numbers_are_worked_out_once_per_new_drive(self):
+    self.add(*lines(5))
+    pages = self.pages()
+    with mock.patch.object(truck_pages, 'fuel', wraps=fuel) as work, mock.patch.object(truck_pages, 'health', wraps=health) as other, \
+         mock.patch.object(truck_pages, 'parse_facts', wraps=parse_facts) as parse:
+      for _ in range(50):
+        first = pages.page('fuel', 'America/Boise')
+        pages.page('health', 'America/Boise')
+      self.assertEqual((work.call_count, other.call_count, parse.call_count), (1, 1, 5))
+      self.add(line(5))
+      self.assertNotEqual(pages.page('fuel', 'America/Boise'), first)
+      self.assertEqual((work.call_count, parse.call_count), (2, 11))
+      pages.page('health', 'America/Boise')
+      pages.price({'price': 4.0, 'timezone': 'America/Boise'})  # changes what drives cost, not how the truck is
+      self.assertAlmostEqual(pages.page('fuel', 'America/Boise')['fuel']['cost'], 6 * .7 * 4, places=2)
+      pages.page('health', 'America/Boise')
+      self.assertEqual((work.call_count, other.call_count, parse.call_count), (3, 2, 11))
+      self.now += 86400  # the next day begins a new week sometime
+      pages.page('fuel', 'America/Boise')
+      self.assertEqual(work.call_count, 4)
+      for number in range(-14, 13):
+        pages.page('fuel', f'Etc/GMT{number:+d}')
+      self.assertLessEqual(max(len(pages.made), len(pages.by_zone)), 12)
+
+  def test_every_phone_gets_its_own_calendar(self):
+    self.add(line(1, startTime=day(1, 21)))
+    pages = self.pages()
+    self.assertEqual([pages.page('fuel', zone)['since'] for zone in ('America/Boise', 'UTC', 'America/Boise')], ['2026-10-06', '2026-10-07', '2026-10-06'])
+
+  def test_years_of_drives(self):
+    self.log.store.records = {record['routeId']: record
+                              for record in parsed(*lines(3000, lambda number: {'tow': part()} if number % 5 == 0 else {}, towMiles=0.0))}
+    self.now = day(2999, 12)
+    pages, start = self.pages(), time.process_time()
+    sizes = {page: len(json.dumps(pages.page(page, 'America/Boise'))) for page in TruckPages.NAMES}
+    self.assertLess(time.process_time() - start, 5)
+    self.assertLess(max(sizes.values()), 100_000, sizes)
+    self.assertEqual(pages.page('fuel', 'America/Boise')['fuel']['miles'], 10 * truck_pages.MAX_DRIVES)
+
+  def test_another_truck_and_drives_still_being_read(self):
+    self.log.vehicle = lambda: 'RAM_1500_5TH_GEN'
+    pages = self.pages()
+    self.assertEqual(pages.page('fuel')['state'], 'other-vehicle')
+    self.add(line(1))
+    self.log.vehicle, self.log.reading, self.log.old = lambda: FINGERPRINT, True, ['a', 'b']
+    self.assertEqual({key: pages.page('fuel')[key] for key in ('state', 'pending')}, {'state': 'reading', 'pending': 2})
+    self.log.reading, self.log.old = False, []  # no new drive, but the page says at once that it is up to date
+    self.assertEqual({key: pages.page('fuel')[key] for key in ('state', 'pending')}, {'state': 'ready', 'pending': 0})
+
+  def test_prices(self):
+    pages, price = self.pages(), lambda value, zone='America/Boise': {'price': value, 'timezone': zone}
+    for wrong in (None, [], {}, {'price': 3.0}, price(0), price(.49), price(20.01), price('3.50'), price(True), price(float('nan')), price(None),
+                  price(3.0, 'Nowhere'), price(3.0, 7),
+                  price(3.0) | {'day': '2020-01-01'}):
+      with self.assertRaises(ValueError, msg=wrong):
+        pages.price(wrong)
+    self.assertFalse((self.folder / 'fuel-prices.jsonl').exists())
+    self.add(line(1), line(2))
+    self.assertEqual(pages.price(price(3.459)), {'saved': True, 'since': '2026-10-25'})
+    pages.price(price(3.5))  # typed wrong the first time: the newest of a day counts
+    self.now = day(30, 12)
+    pages.price(price(4.0))
+    self.assertEqual(pages._prices(), [(date(2026, 10, 25), 3.5), (date(2026, 11, 4), 4.0)])
+    with (self.folder / 'fuel-prices.jsonl').open('ab') as target:
+      target.write(b'{"day":"2026-13-45","price":3}\n{"day":7,"price":3}\n[]\n{"day":"2026-12-01","price":-1}\n\xff\n{"day":"2026-12-02","pri')
+    again = self.pages()
+    self.assertEqual(again._prices(), pages._prices())
+    again.price(price(5.0))  # a line cut off by a power cut spoils nothing that is written after it
+    self.assertEqual(self.pages()._prices()[-1], (date(2026, 11, 4), 5.0))
+
+  def test_a_clock_that_is_behind_never_dates_a_price_before_the_drives(self):
+    self.add(line(1), line(15))
+    self.now = day(-300)
+    pages = self.pages()
+    self.assertEqual(pages.price({'price': 3.5, 'timezone': 'America/Boise'})['since'], '2026-10-20')
+    self.assertEqual(pages.page('fuel', 'America/Boise')['fuel']['weeks'][-1]['start'], '2026-10-19')
+
+  def test_the_page_script_takes_what_this_sends(self):
+    node = shutil.which(os.environ.get('STARPILOT_NODE') or 'node')
+    self.assertIsNotNone(node, 'Node.js is required')
+    pages, answers = self.pages(), []
+    ask = lambda: answers.extend([page, pages.page(page, 'America/Boise')] for page in TruckPages.NAMES)  # noqa: E731
+    ask()
+    self.add(trip(name(0), startTime=day(0), truck=None,
+                  **dict.fromkeys(('gallons', 'idleSeconds', 'idleGallons', 'towMiles', 'cruiseSeconds', 'counterStart', 'counterEnd', 'horsepowerMax'))))
+    ask()
+    self.add(line(1, startTime=None, truck={}), *[line(number,
+                                                       changes={'tow': part(), 'tiresFilled': [number == 9, False, False, False],
+                                                                'fill': {'gallons': 9.0, 'miles': 1.0, 'used': .1},
+                                                                        'cleaningSeconds': 90 * (number % 9 == 0)}, towMiles=10.0) for number in range(2, 40)])
+    ask()
+    pages.price({'price': 3.459, 'timezone': 'America/Boise'})
+    ask()
+    real = facts(moment(400, tow=True), moment(60, **STANDING))  # and what the recorder itself makes
+    self.add(line(41, truck=real), *[line(number) for number in range(42, 80)])
+    ask()
+    script = """
+import { readFileSync } from 'node:fs'
+import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
+const check = { health: validHealth, towing: validTowing, fuel: validFuel }
+for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
+    result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
+                            capture_output=True,
+                            text=True, timeout=30, check=False)
+    self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
+    self.assertEqual(len(answers), 15)
+
+
+class MergeTest(unittest.TestCase):
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.path = Path(folder.name) / 'trip-log.jsonl'
+    self.mark = {'monoNs': 7, 'source': 'phone', 'atSeconds': 3.0, 'speedMph': 50.0, 'driving': [False, 'you'], 'before': None, 'beforeSeconds': None,
+                 'word': ''}
+
+  def text(self, *items):
+    return b''.join(json.dumps(item).encode() + b'\n' for item in items)
+
+  def test_nothing_is_lost_or_doubled_and_a_second_run_does_nothing(self):
+    store = TripStore(self.path)
+    old = line(1) | {'version': TRIP_VERSION - 1, 'truck': None, 'report': report()}  # read by the version before
+    whole, unread = line(2) | {'version': TRIP_VERSION}, line(3)
+    for item in (old, whole):
+      store.append(item)
+    file = self.text(line(1) | {'version': TRIP_VERSION, 'miles': 9.9}, line(2) | {'version': TRIP_VERSION, 'miles': 9.9}, unread) + b'{"routeId":"x"\n\n[]\n'
+    self.assertEqual(trip_merge.merge(store, file, write=False), {'added': 1, 'completed': 1, 'there': 1, 'damaged': 2})
+    self.assertEqual(len(TripStore(self.path).records), 2)
+    before = self.path.read_bytes()
+    self.assertEqual(trip_merge.merge(store, file), {'added': 1, 'completed': 1, 'there': 1, 'damaged': 2})
+    self.assertTrue(self.path.read_bytes().startswith(before))
+    after = TripStore(self.path).records
+    self.assertEqual((set(after), after), ({name(1), name(2), name(3)}, store.records))
+    self.assertEqual((after[name(1)]['miles'], json.loads(after[name(1)]['truck']), after[name(1)]['version'], json.loads(after[name(1)]['report'])),
+                     (10.0, truck(), TRIP_VERSION, report()))
+    self.assertEqual(after[name(2)], parsed(whole)[0])
+    size = self.path.stat().st_size
+    self.assertEqual(trip_merge.merge(TripStore(self.path), file), {'added': 0, 'completed': 0, 'there': 3, 'damaged': 2})
+    self.assertEqual(self.path.stat().st_size, size)
+
+  def test_the_longer_look_counts_and_marks_stay(self):
+    for mine, theirs, miles, facts_ in ((600.0, 1200.0, 7.0, True), (1200.0, 600.0, 10.0, False), (1200.0, 1199.5, 10.0, True)):
+      with self.subTest(theirs):
+        self.path.unlink(missing_ok=True)
+        store = TripStore(self.path)
+        store.append(line(1, truck=None, seconds=mine, marks=[self.mark], cruiseSeconds=None))
+        trip_merge.merge(store, self.text(line(1, miles=7.0, seconds=theirs)))
+        record = TripStore(self.path).records[name(1)]
+        self.assertEqual((record['miles'], record['truck'] is not None, len(record['marks']), record['seconds'], record['cruiseSeconds'] is not None),
+                         (miles, facts_, 1, max(mine, theirs), facts_))
+
+  def test_a_drive_that_still_lacks_its_report_is_read_once_more(self):
+    store = TripStore(self.path)
+    store.append(line(1, truck=None) | {'version': TRIP_VERSION - 1})
+    trip_merge.merge(store, self.text(line(1) | {'version': TRIP_VERSION}))
+    self.assertEqual(TripStore(self.path).records[name(1)]['version'], TRIP_VERSION - 1)
+
+  def test_the_power_can_go_at_any_byte(self):
+    TripStore(self.path).append(line(1))
+    start = self.path.read_bytes()
+    file = self.text(*[line(number, truck={'oilLife': number}) for number in range(1, 4)])
+    trip_merge.merge(TripStore(self.path), file)
+    whole, records = self.path.read_bytes(), TripStore(self.path).records
+    self.assertEqual(len(records), 3)
+    for cut in range(len(start), len(whole), 7):
+      for rest in (b'', b'\0' * 5):
+        self.path.write_bytes(whole[:cut] + rest)
+        store = TripStore(self.path)
+        self.assertEqual(store.records[name(1)], records[name(1)])
+        trip_merge.merge(store, file)
+        self.assertEqual(TripStore(self.path).records, records, cut)
+
+  def test_a_full_log_is_refused_before_old_drives_are_lost(self):
+    store = TripStore(self.path)
+    store.append(line(1))
+    with mock.patch.object(trip_merge, 'MAX_STORE_BYTES', self.path.stat().st_size + 100), self.assertRaises(OSError):
+      trip_merge.merge(store, self.text(line(2)))
+    self.assertEqual(set(TripStore(self.path).records), {name(1)})
+
+  def test_by_hand(self):
+    file = self.path.parent / 'drives.jsonl'
+    file.write_bytes(self.text(line(1), line(2)))
+    with mock.patch('openpilot.starpilot.storage.galaxy_storage_root', return_value=self.path.parent), mock.patch('builtins.print') as said:
+      self.assertEqual([trip_merge.main(arguments) for arguments in ([], ['a', 'b'], [str(file), '--look'])], [2, 2, 0])
+      self.assertFalse(self.path.exists())
+      self.assertEqual([trip_merge.main([str(file)]) for _ in range(2)], [0, 0])
+    self.assertEqual([call.args[0] for call in said.call_args_list[-2:]],
+                     ['0 drives before, 2 now. 2 added, 0 completed, 0 there, 0 damaged', '2 drives before, 2 now. 0 added, 0 completed, 2 there, 0 damaged'])
+
+
+class HTTPTest(unittest.TestCase):
+  def test_the_pages_and_the_price(self):
+    with tempfile.TemporaryDirectory() as folder:
+      parked, gear = [False], ['D']
+      history = types.SimpleNamespace(root=Path(folder), snapshot=lambda: {'routes': []})
+      log = TripLog(lambda: FINGERPRINT, lambda: parked[0], store=Path(folder) / 'trip-log.jsonl', history=history, clock=lambda: day(3))
+      log.store.append(line(1))
+      live = types.SimpleNamespace(snapshot=lambda: {'schemaVersion': 1, 'state': 'current', 'values': {'gear': gear[0]}}, close=lambda: None)
+      statistics = types.SimpleNamespace(snapshot=lambda: {'recentDrives': []})
+      server = make_server(port=0, owner=GalaxyAccessOwner(Path(folder)), trips=log, truck=live, drive_stats=statistics,
+                           truck_pages=TruckPages(log, Path(folder) / 'fuel-prices.jsonl', clock=lambda: day(3)))
+      threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True).start()
+      state = {'cookie': None}
+
+      def request(path, method='GET', body=None, **headers):
+        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+        try:
+          own = {'Cookie': state['cookie']} if state['cookie'] else {}
+          if body is not None:
+            own |= {'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{server.server_port}'}
+          connection.request(method, path, body=None if body is None else json.dumps(body), headers=headers | own)
+          response = connection.getresponse()
+          if response.getheader('Set-Cookie'):
+            state['cookie'] = response.getheader('Set-Cookie').split(';', 1)[0]
+          return response.status, json.loads(response.read() or b'null')
+        finally:
+          connection.close()
+      try:
+        for page in TruckPages.NAMES:
+          self.assertEqual(request(f'/api/truck/{page}', Forwarded='for=203.0.113.8')[0], 503)
+        price = {'price': 3.5, 'timezone': 'America/Boise'}
+        self.assertIn(request('/api/truck/fuel/price', 'POST', price, Forwarded='for=203.0.113.8')[0], (401, 403, 503))
+        self.assertEqual(request('/api/auth/session')[0], 200)
+        for page in TruckPages.NAMES:
+          status, body = request(f'/api/truck/{page}?timezone=' + quote('America/Boise'))
+          self.assertEqual((status, body['schemaVersion'], body['since'], page in body), (200, 1, '2026-10-06', True))
+          for query in ('timezone=Nowhere', 'other=1', 'timezone=UTC&timezone=UTC'):
+            self.assertEqual(request(f'/api/truck/{page}?' + query)[0], 400, query)
+          self.assertNotEqual(request(f'/api/truck/{page}', 'POST', {})[0], 200)
+        self.assertEqual(request('/api/truck/fuel/price')[0], 404)
+        for off, lever, expected in ((False, 'D', 409), (False, 'R', 409), (False, None, 409), (False, 'P', 200), (True, None, 200)):
+          parked[0], gear[0] = off, lever
+          self.assertEqual(request('/api/truck/fuel/price', 'POST', price)[0], expected, (off, lever))
+        self.assertEqual(request('/api/truck/fuel/price', 'POST', price | {'price': 99})[0], 400)
+        self.assertEqual(request('/api/truck/fuel')[1]['fuel']['cost'], 2.45)
+      finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == '__main__':
+  unittest.main()
