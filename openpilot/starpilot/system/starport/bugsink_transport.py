@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from openpilot.starpilot import reports
 from openpilot.starpilot.system.starport import identity
 from openpilot.starpilot.system.starport.bugsink_diagnosis import sanitize
 
@@ -100,6 +101,8 @@ def device_metadata():
 
 
 def configured_sender(path: Path = CONFIG_PATH, *, active=lambda: True, **sender_options):
+  if not reports.SENT_BY_ITSELF:
+    return None
   try:
     config = json.loads(path.read_text())
   except FileNotFoundError:
