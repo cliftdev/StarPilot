@@ -1,0 +1,30 @@
+/* The service log: the cards of the truck's other pages. No color says that something is late. */
+.gx-service > .gx-service__jobs, .gx-service > .gx-service__all { gap: 0 !important; }
+.gx-service__jobs article + article, .gx-service__all > div:not(.gx-service__buttons) + div:not(.gx-service__buttons) { border-top: 1px solid var(--glass-border); }
+.gx-service__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
+.gx-service__row > button:first-child { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: 0 8px; min-height: 64px; min-width: 0; padding: 10px 0; border: 0; background: none; color: var(--on-surface-variant); font: inherit; text-align: left; cursor: pointer; }
+.gx-service__row > button:first-child > span { flex: 0 0 100%; color: var(--on-surface); font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
+.gx-service__row > button:first-child > strong { color: var(--on-surface); font-size: 22px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gx-service__row small { white-space: nowrap; }
+.gx-service__row small.is-wide { flex: 0 0 100%; white-space: normal; }
+.gx-service__row .gx-btn, .gx-service__buttons .gx-btn, .gx-service__open p .gx-btn { min-height: 48px; padding-inline: 14px; white-space: nowrap; }
+.gx-service__today { padding-inline: 14px; color: var(--on-surface); white-space: nowrap; }
+.gx-service__open { display: grid; gap: var(--sp-3); padding: 4px 0 16px; }
+.gx-service__open > p, .gx-service > .gx-card > p[role] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.gx-service__entry { display: grid; gap: 4px; padding-left: 12px; border-left: 2px solid var(--glass-border); }
+.gx-service__entry p, .gx-service__all > div p, .gx-service__sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; color: var(--on-surface-variant); }
+.gx-service__entry strong, .gx-service__all strong { color: var(--on-surface); font-weight: 600; overflow-wrap: anywhere; }
+.gx-service__entry b, .gx-service__all b { margin-left: auto; color: var(--on-surface); font-variant-numeric: tabular-nums; }
+.gx-service__entry small, .gx-service__all small { display: block; overflow-wrap: anywhere; }
+.gx-service__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.gx-service__entry .gx-service__buttons { margin-top: 4px; }
+.gx-service__form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.gx-service__form label { display: grid; gap: 4px; min-width: 0; color: var(--on-surface-variant); font-size: 13px; }
+.gx-service__form .gx-field { width: 100%; min-height: 48px; box-sizing: border-box; font-size: 16px; }
+.gx-service__form textarea { resize: vertical; }
+.gx-service__form .is-wide { grid-column: 1 / -1; }
+.gx-service__all > div:not(.gx-service__buttons) { padding: 10px 0; }
+.gx-service__all .gx-service__buttons { padding-top: 12px; }
+.gx-service__sum { padding-top: 10px; border-top: 1px solid var(--glass-border); }
+.gx-service__text { width: 100%; box-sizing: border-box; margin-top: 8px; font-size: 13px; white-space: pre; overflow: auto; }
+@media (max-width: 345px) { .gx-service__form { grid-template-columns: minmax(0, 1fr); } }

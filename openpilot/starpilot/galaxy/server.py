@@ -1729,7 +1729,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         from openpilot.starpilot.galaxy.trip_clip import answer
         answer(self, path, clips_owner(), local_media, in_park)
-      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers'):
+      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers', '/api/truck/service'):
         if not self.require_session():
           return
         try:
@@ -1972,7 +1972,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
                       '/api/truck/marks', '/api/truck/marks/word', '/api/truck/fuel/price',
-                      '/api/truck/trailers'):
+                      '/api/truck/trailers', '/api/truck/service'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -2086,15 +2086,17 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           self.json(200, result)
         return
-      if path == '/api/truck/trailers':
+      if path in ('/api/truck/trailers', '/api/truck/service'):
         if not self.require_session():
           return
         try:
+          own = path == '/api/truck/service'
           values = truck_now()['values'] or {}
           # Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows.
           if values.get('gear') != 'P' and (values.get('gear') is not None or not trips_owner().permitted()):
-            raise PermissionError('Trailers can be changed while the truck is parked')
-          result = truck_pages_owner().trailer(payload, values.get('odometerMiles'))
+            raise PermissionError(('The service log' if own else 'Trailers') + ' can be changed while the truck is parked')
+          change = truck_pages_owner().service if own else truck_pages_owner().trailer
+          result = change(payload, values.get('odometerMiles'))
         except PermissionError as error:
           self.json(409, {'error': str(error)})
         except ValueError as error:

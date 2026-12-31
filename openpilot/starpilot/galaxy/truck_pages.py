@@ -13,6 +13,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_miles, valid_note
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
@@ -714,11 +715,14 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
+  SERVICE_CHANGES = {'done': {'job', 'name', 'day'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
+                     'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today'}, 'remove': {'entry'}, 'restore': {'entry'}}
 
   def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
     self.trips, self.prices, self.trailers, self.clock = trips, PriceStore(store), Trailers(store.with_name('trailers.jsonl')), clock
+    self.services = ServiceLog(store.with_name('service-log.jsonl'))
     self.lock = threading.Lock()
     self.kept: int | None = None
     self.by_zone: dict[str, list[dict]] = {}
@@ -745,7 +749,9 @@ class TruckPages:
           self.by_zone[timezone] = drives(records, zone)
         trips = self.by_zone[timezone]
         body = None
-        if trips:
+        if name == 'service':
+          body = service(trips, self.services)  # work can be written down before the first drive is read
+        elif trips:
           body = (health(trips, today) if name == 'health' else fuel(trips, self._prices(), today) if name == 'fuel' else
                   self._towing(trips) if name == 'towing' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
@@ -783,6 +789,28 @@ class TruckPages:
           self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
       self.made = {key: value for key, value in self.made.items() if key[0] not in ('towing', 'trailers')}
     return result
+
+  def service(self, payload, odometer: float | None = None) -> dict:
+    """One change in the service log. odometer as for a trailer. Errors never have a name or a note in them."""
+    action = payload.get('action') if type(payload) is dict else None
+    if type(action) is not str or action not in self.SERVICE_CHANGES or set(payload) != self.SERVICE_CHANGES[action] | {'action'}:
+      raise ValueError('Invalid change')
+    with self.lock:
+      if action in ('remove', 'restore'):
+        entry = getattr(self.services, action)(payload['entry'])
+      elif action == 'done':
+        _, records, _ = self.trips.drives()
+        newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)  # as for a trailer: the clock can be behind
+        entry = self.services.done(self.services.work(payload['job'], payload['name']), valid_day(payload['day']), odometer, max(self.clock(), newest))
+      else:
+        content = (valid_day(payload['day'], date.fromisoformat(valid_day(payload['today']))), valid_miles(payload['odometer'], odometer),
+                   valid_note(payload['note']), valid_cost(payload['cost']))
+        if action == 'add':
+          entry = self.services.add(self.services.work(payload['job'], payload['name']), *content)
+        else:
+          entry = self.services.edit(payload['entry'], payload['name'], *content)
+      self.made = {key: value for key, value in self.made.items() if key[0] != 'service'}
+    return {'saved': True, 'entry': entry}
 
   def price(self, payload) -> dict:
     """A new price counts from today on. The comma's clock can be behind until GPS sets it, but today isn't before the newest drive.

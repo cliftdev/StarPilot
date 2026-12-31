@@ -610,7 +610,7 @@ class PagesTest(unittest.TestCase):
 
   def test_no_drive_yet_and_a_single_one(self):
     pages = self.pages()
-    for page in TruckPages.NAMES:
+    for page in set(TruckPages.NAMES) - {'service'}:  # work can be written down before the first drive: test_service_log
       self.assertEqual(pages.page(page, 'America/Boise'), {'schemaVersion': 1, 'state': 'ready', 'pending': 0, 'since': None, 'until': None, page: None})
     self.add(line(1))
     for page in TruckPages.NAMES:
@@ -740,13 +740,14 @@ class PagesTest(unittest.TestCase):
 import { readFileSync } from 'node:fs'
 import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
 import { validTrailers } from './web/js/trailers.js'
-const check = { health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers }
+import { validService } from './web/js/service-log.js'
+const check = { health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
                             text=True, timeout=30, check=False)
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
-    self.assertEqual(len(answers), 20)
+    self.assertEqual(len(answers), 25)
 
 
 class MergeTest(unittest.TestCase):
