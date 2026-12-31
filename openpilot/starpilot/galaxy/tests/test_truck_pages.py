@@ -646,6 +646,40 @@ class PagesTest(unittest.TestCase):
         pages.page('fuel', f'Etc/GMT{number:+d}')
       self.assertLessEqual(max(len(pages.made), len(pages.by_zone)), 12)
 
+  def test_miles_left_on_the_fuel_page_and_the_dashboard(self):
+    pages = self.pages()
+    self.assertIsNone(pages.miles_left(20.0, False))  # no drive yet
+    self.add(*lines(9, lambda number: {'gaugeEnd': 20.0 if number < 8 else None}))
+    self.assertIsNone(pages.miles_left(20.0, False))  # the look before this one was a moment ago
+    pages.looked -= truck_pages.LOOK_S
+    live, shown = pages.miles_left(20.0, False), pages.page('fuel', 'America/Boise')['fuel']['range']
+    self.assertEqual(shown, live | {'day': '2026-10-12'})  # the newest drive that knows its tank
+    self.assertEqual((live['now']['with'], live['now']['miles'], live['other']), ('alone', round(20 * .94 * 10 / .7 / 10) * 10, None))
+    towed = {'towMiles': 15.0, 'miles': 15.0, 'gallons': 1.5}
+    self.add(*[line(number, changes={'whole': part(15.0, 1.5), 'tow': part(15.0, 1.5), 'gaugeEnd': 20.0}, **towed) for number in range(9, 12)])
+    pages.looked -= truck_pages.LOOK_S
+    self.assertEqual([pages.miles_left(20.0, on)['now']['with'] for on in (False, True, None)], ['alone', 'tow', 'alone'])
+    # A tap counts at once, in both places.
+    self.assertEqual(pages.page('fuel', 'America/Boise')['fuel']['range']['now']['with'], 'alone')
+    trailer = pages.trailer({'action': 'add', 'name': 'Boat'})['trailer']
+    pages.trailer({'action': 'now', 'trailer': trailer}, None)
+    for found in (pages.miles_left(20.0, False), pages.page('fuel', 'America/Boise')['fuel']['range']):
+      self.assertEqual([found['now'][key] for key in ('with', 'name', 'own', 'miles')], ['trailer', 'Boat', False, 190])
+      self.assertEqual(found['other']['with'], 'alone')
+    pages.trailer({'action': 'now', 'trailer': None}, None)
+    self.assertEqual(pages.miles_left(20.0, False)['now']['with'], 'alone')
+
+  def test_the_dashboard_asks_twice_a_second_and_that_costs_nothing(self):
+    self.add(*lines(9))
+    pages = self.pages()
+    with mock.patch.object(self.log, 'drives', wraps=self.log.drives) as look, mock.patch.object(truck_pages, 'parse_facts', wraps=parse_facts) as parse:
+      for _ in range(1000):
+        pages.miles_left(20.0, False)
+      self.assertEqual((look.call_count, parse.call_count), (1, 9))
+      pages.looked -= truck_pages.LOOK_S
+      pages.miles_left(20.0, False)
+      self.assertEqual((look.call_count, parse.call_count), (2, 9))
+
   def test_every_phone_gets_its_own_calendar(self):
     self.add(line(1, startTime=day(1, 21)))
     pages = self.pages()

@@ -292,7 +292,7 @@ createApp({
         <TrailerPage v-else-if="route.path.startsWith('/truck/trailer/')" :key="'trailer ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :trailer="route.path.slice('/truck/trailer/'.length)" />
         <ParkedPage v-else-if="route.path === '/truck/parked'" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <ServicePage v-else-if="route.path === '/truck/service'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
-        <FuelPage v-else-if="route.path === '/truck/fuel'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
+        <FuelPage v-else-if="route.path === '/truck/fuel'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <LongTripPage v-else-if="route.path === '/truck/longtrips' || route.path.startsWith('/truck/longtrips/')" :key="'long trip ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :trip="route.path.slice('/truck/longtrips/'.length)" />
         <ReportPage v-else-if="route.path === '/truck/drive' || route.path.startsWith('/truck/drive/')" :key="'report ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :drive="route.path.slice('/truck/drive/'.length)" />
         <SpotifyPage v-else-if="['/starport/audio', '/spotify'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" />

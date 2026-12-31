@@ -601,6 +601,14 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     except Exception:
       return None
 
+  def miles_left(values):
+    """By the tank's gauge and the drives so far. As with the report, the Dashboard goes on without it."""
+    try:
+      gallons = truck_source.tank()
+      return None if gallons is None else truck_pages_owner().miles_left(gallons, values['towHaul'])
+    except Exception:
+      return None
+
   def ignored_drives():
     return [drive['routeId'] for drive in statistics_owner().snapshot()['recentDrives'] if drive['ignored']]
 
@@ -1687,6 +1695,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           result = truck_status(after)
           if after is not None:
             result['report'] = newest_report()
+            result['range'] = miles_left(result['values']) if result['values'] else None
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})
@@ -1884,8 +1893,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
-      if path == '/api/truck/service' and not self.direct_local():
-        self.json(403, {'error': 'The service log can only be changed with a direct connection to the comma', 'code': 'local_only'})
+      if path in ('/api/truck/service', '/api/truck/fuel/pump') and not self.direct_local():
+        what = 'The service log can' if path == '/api/truck/service' else "The pump's gallons can"
+        self.json(403, {'error': f'{what} only be changed with a direct connection to the comma', 'code': 'local_only'})
         return
       if path == '/api/starport/upload':
         if not self.require_session():
@@ -1993,7 +2003,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
                       '/api/truck/marks', '/api/truck/marks/word', '/api/truck/clip', '/api/truck/fuel/price',
-                      '/api/truck/trailers', '/api/truck/service'):
+                      '/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -2107,17 +2117,18 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           self.json(200, result)
         return
-      if path in ('/api/truck/trailers', '/api/truck/service'):
+      if path in ('/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump'):
         if not self.require_session():
           return
         try:
-          own = path == '/api/truck/service'
           values = truck_now()['values'] or {}
           # Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows.
           if values.get('gear') != 'P' and (values.get('gear') is not None or not trips_owner().permitted()):
-            raise PermissionError(('The service log' if own else 'Trailers') + ' can be changed while the truck is parked')
-          change = truck_pages_owner().service if own else truck_pages_owner().trailer
-          result = change(payload, values.get('odometerMiles'))
+            what = {'/api/truck/trailers': 'Trailers', '/api/truck/service': 'The service log'}.get(path, "The pump's gallons")
+            raise PermissionError(what + ' can be changed while the truck is parked')
+          pages, odometer = truck_pages_owner(), values.get('odometerMiles')
+          result = (pages.pumped(payload) if path == '/api/truck/fuel/pump' else
+                    pages.service(payload, odometer) if path == '/api/truck/service' else pages.trailer(payload, odometer))
         except PermissionError as error:
           self.json(409, {'error': str(error)})
         except ValueError as error:

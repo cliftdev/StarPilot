@@ -27,6 +27,8 @@ import threading
 from struct import pack
 import time
 
+from openpilot.starpilot.galaxy.fuel_range import Gauge
+
 
 FINGERPRINT = 'RAM_HD_5TH_GEN'
 SAMPLE_INTERVAL_S = 1.0
@@ -287,6 +289,7 @@ class TruckLive:
     self.supported = None
     self.vehicle_checked = -math.inf
     self.values = None
+    self.gauge = Gauge()  # of the tank, for the miles left
     self.failed = self.closed = False
 
   def _supported(self):
@@ -332,6 +335,11 @@ class TruckLive:
         result['rows'] = rows if rows and after > rows[-1]['ms'] else [row for row in rows if row['ms'] > after]
       return result
 
+  def tank(self) -> float | None:
+    """Gallons in the tank by the middle of the last minute, None while the truck sends nothing."""
+    with self.lock:
+      return self.gauge.level() if self.values is not None else None
+
   def _second_of_rows(self, reader):
     """An error here costs the Dashboard its rows and nothing else: the Truck page's values are read as ever."""
     from openpilot.starpilot.galaxy.truck_rows import ROW_INTERVAL_S, ROWS_KEPT
@@ -374,6 +382,10 @@ class TruckLive:
         frames = reader.sample()
         with self.lock:
           self.values = decode(frames) if frames else None
+          if self.values is None:
+            self.gauge.forget()  # the next thing it shows can be a full tank
+          else:
+            self.gauge.add(self.values['fuelGallons'])
           self.last_sample, self.failed = self.clock(), False
       except Exception:
         with self.lock:
@@ -383,6 +395,7 @@ class TruckLive:
         if self.clock() - self.last_request >= CLIENT_IDLE_S:
           self.viewer.clear()
           self.values, self.last_sample, resumed = None, 0.0, True
+          self.gauge.forget()
           if self.rows is not None:
             self.rows.clear()
     if reader is not None:

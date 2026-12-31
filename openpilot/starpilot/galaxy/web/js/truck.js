@@ -195,7 +195,7 @@ export const TruckView = {
         </section>
         <section class="gx-card gx-truck__fuel" aria-label="Fuel">
           <div><span class="gx-truck__label"><i class="bi bi-fuel-pump" aria-hidden="true"></i> Fuel</span><p class="gx-truck__value"><strong>{{ shown(values.fuelGallons) }}</strong> gal</p></div>
-          <div><span class="gx-truck__label">Range</span><p class="gx-truck__value"><strong>{{ shown(values.rangeMiles) }}</strong> mi</p></div>
+          <div><span class="gx-truck__label">Truck's range</span><p class="gx-truck__value"><strong>{{ shown(values.rangeMiles) }}</strong> mi</p></div>
           <div><span class="gx-truck__label">Average</span><p class="gx-truck__value"><strong>{{ shown(values.economyMpg, value => value.toFixed(1)) }}</strong> mpg</p></div>
         </section>
         <div class="gx-truck__tiles">

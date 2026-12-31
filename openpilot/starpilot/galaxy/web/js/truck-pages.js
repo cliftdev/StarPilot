@@ -7,7 +7,7 @@ import { TruckFeed, tireName } from "./truck.js"
 
 // Truck health, Towing log and Fuel: what the drives say about the truck, for looking at in Park. Quiet: no alerts, no reminders, no badges.
 // Something unusual is only a line of text on its page. What isn't known shows a dash, never a zero.
-// Only two things can be changed, and only while parked: the price of a gallon, and which trailer was on.
+// Only three things can be changed, and only while parked: the price of a gallon, what the pump showed at a fill-up, and which trailer was on.
 const finite = value => typeof value === "number" && Number.isFinite(value)
 export const known = value => value !== null && value !== undefined
 
@@ -43,9 +43,12 @@ const TOWING = { count: "number", miles: "number", mpg: "number?", without: "num
 const DRIVE = { id: "text", day: "day", time: "time?", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", tow: "flag" }
 const PERIOD = { start: "day", end: "day", miles: "number", gallons: "number?", mpg: "number?", cost: "number?", towMiles: "number" }
 const SHARE = { miles: "number", mpg: "number?" }
+const LEFT = maybe({ with: "text", name: "text?", own: "flag", miles: "number", low: "number", high: "number", quarter: "number?", mpg: "number", milesSeen: "number", drives: "number" })
 const FUEL = {
+  range: maybe({ gallons: "number", day: "day", now: LEFT, other: LEFT, unknown: maybe({ with: "text", name: "text?" }), lowest: "number" }),
   price: maybe({ now: "number", since: "day", first: "day" }), miles: "number", gallons: "number?", mpg: "number?", cost: "number?", off: SHARE, on: SHARE,
-  weeks: [PERIOD], months: [PERIOD], tanks: [{ day: "day", added: "number", miles: "number?", gallons: "number?", mpg: "number?", cost: "number?", current: "flag" }],
+  weeks: [PERIOD], months: [PERIOD], tanks: [{ day: "day", drive: "text", added: "number", pump: "number?", counted: "number?", compared: "text?", miles: "number?", gallons: "number?", mpg: "number?", cost: "number?", current: "flag" }],
+  pump: maybe({ count: "number", ratio: "number", mpg: "number?" }),
   speeds: [{ from: "number", to: "number", off: SHARE, on: SHARE }], outside: [{ from: "number?", to: "number?", miles: "number", mpg: "number?" }],
   lengths: [{ from: "number", to: "number?", drives: "number", mpg: "number?" }],
   warmUp: maybe({ starts: "number", gallons: "number", each: "number", cost: "number?", seconds: "number", miles: "number", mpg: "number?", warmMpg: "number?" }),
@@ -80,6 +83,8 @@ export const pageFeed = (name, check, more = {}) => class extends SnapshotFeed {
 // ---- Writing numbers
 export const number = (value, digits = 0) => known(value) ? value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }) : "—"
 export const money = value => !known(value) ? "—" : value < 99.995 ? "$" + value.toFixed(2) : "$" + number(value)
+// What a pump shows: up to three decimals. undefined: can't be right, or nothing there.
+export const parseGallons = text => { const value = text.trim().replace(",", "."); return /^\d{1,2}(\.\d{0,3})?$/.test(value) && Number(value) >= 1 && Number(value) <= 60 ? Number(value) : undefined }
 export const cents = (cost, miles) => known(cost) && miles > 0 ? number(cost / miles * 100) : "—"
 export const short = seconds => !known(seconds) ? "—" : seconds < 100 ? `${seconds} s` : seconds < 6000 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : duration(seconds)
 export const onDay = day => known(day) ? shortDay({ day }) : ""
@@ -304,12 +309,34 @@ export const TowingView = {
 const band = ({ from, to }, unit) => !known(from) ? `under ${to}${unit}` : !known(to) ? `over ${from}${unit}` : `${from}–${to}${unit}`
 export const FuelView = {
   name: "FuelView",
-  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, note: { type: String, default: "" } },
-  emits: ["editing", "price", "drive"],
-  data: () => ({ editing: false, price: "", unit: "weeks", chosen: null, all: false }),
+  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, direct: { type: Boolean, default: false }, note: { type: String, default: "" } },
+  emits: ["editing", "price", "drive", "pump"],
+  // filling: the fill-up that is open, by its drive. started: what the comma had when it was opened. sent: what was sent and isn't seen on the page yet.
+  // told: what the note is about. calm: until when a tap is still the second one on a form that has just closed.
+  data: () => ({ editing: false, price: "", unit: "weeks", chosen: null, all: false, filling: null, typedPump: "", started: null, newer: false, sent: null, busy: false, told: "price", calm: 0 }),
   computed: {
     page() { return this.data.fuel },
     periods() { return this.page[this.unit] },
+    left() { const { now, other, unknown } = this.page.range; return [now ?? unknown, other].filter(known) },
+    // From where the numbers are, and how sure. A trailer without miles of its own has the number of all tow/haul drives.
+    sure() {
+      const { gallons, day, lowest } = this.page.range, seen = this.left.filter(item => known(item.miles)), few = item => item.milesSeen < 200
+      const words = [`${number(gallons, 1)} gal on the gauge, ${onDay(day)}.`]
+      for (const item of seen) {
+        const name = item.with === "alone" ? "Truck alone" : item.with === "tow" ? "Tow/haul" : item.name
+        if (item.with === "trailer" && !item.own) words.push(`${name} goes by all tow/haul drives so far, ${few(item) ? "only " : ""}${number(item.milesSeen)} miles.`)
+        else if (few(item)) words.push(`${name} is rough: only ${number(item.milesSeen)} miles so far.`)
+      }
+      if (seen.every(item => !known(item.quarter))) words.push(`Below ${lowest} gal nothing was ever recorded.`)
+      return words.join(" ")
+    },
+    // Three fill-ups are right within 2 to 4%, so less than that is no difference.
+    pumped() {
+      const { pump } = this.page, percents = pump && Math.round(Math.abs(pump.ratio - 1) * 100)
+      if (!pump) return ""
+      return `By the pump at ${pump.count} fill-ups the engine ` + (percents <= 2 ? "counts about right." : `counts about ${percents}% too ${pump.ratio > 1 ? "little" : "much"}${known(pump.mpg) ? `: the real average is about ${number(pump.mpg, 1)} mpg` : ""}.`)
+    },
+    amount() { return parseGallons(this.typedPump) },
     costs() { return this.periods.some(item => known(item.cost)) },
     selected() { const index = this.periods.findIndex(item => item.start === this.chosen); return index >= 0 ? index : Math.max(0, this.periods.findLastIndex(item => item.miles > 0)) },
     period() { return this.periods[this.selected] },
@@ -331,11 +358,38 @@ export const FuelView = {
       if (this.unit === "months") return format(long ? { month: "long", year: "numeric" } : { month: "short" }).format(date)
       return long ? format({ month: "short", day: "numeric" }).formatRange(date, end) : onDay(item.start)
     },
-    edit(open) { this.editing = open; this.price = open && this.page.price ? String(this.page.price.now) : ""; this.$emit("editing", open) },
-    save() { if (this.typed !== null) this.$emit("price", this.typed) },
+    filled({ added, counted, compared, pump }) {
+      const why = { first: "The pump's gallons aren't used here: the tank before it isn't completely recorded.", off: `The pump's ${number(pump, 1)} is too far from that and isn't used.`, small: "Under 10 gallons an amount isn't used: the gauge is too coarse for it." }[compared]
+      return [`The gauge rose by about ${number(added)} gal.`, known(counted) ? `The engine had counted ${number(counted, 1)} gal since the fill-up before.` : "", why].filter(Boolean).join(" ")
+    },
+    called(item) { return item.with === "alone" ? "truck alone" : item.with === "tow" ? "with tow/haul on" : `with ${item.name}` },
+    edit(open) { if (open) this.filling = null; this.editing = open; this.price = open && this.page.price ? String(this.page.price.now) : ""; this.$emit("editing", open) },
+    // ---- What the pump showed. A tap on a fill-up opens it; nothing on the page asks for it.
+    fill(tank) {
+      if (this.busy || Date.now() < this.calm) return
+      const open = this.direct && tank !== null && this.filling !== tank.drive
+      Object.assign(this, { editing: false, filling: open ? tank.drive : null, started: open ? tank.pump : null, typedPump: open && known(tank.pump) ? String(tank.pump) : "", newer: false, sent: null, told: "" })
+      this.$emit("editing", open)
+    },
+    pump(gallons) {
+      if (this.busy || this.filling === null || Date.now() < this.calm) return  // a second quick tap
+      Object.assign(this, { busy: true, sent: { drive: this.filling, gallons }, told: "pump" })
+      this.$emit("pump", { ...this.sent, before: this.started }, () => { this.busy = false; this.look() })
+    },
+    // The page itself says whether the comma has it, also after an answer that got lost. Another phone can have typed something in meanwhile.
+    look() {
+      const tank = this.page.tanks.find(tank => tank.drive === this.filling)
+      if (this.filling === null || this.busy) return
+      if (!tank || this.sent && tank.pump === this.sent.gallons) { this.fill(null); this.calm = Date.now() + 500; return }
+      if (tank.pump === this.started) return
+      if (this.typedPump === (known(this.started) ? String(this.started) : "")) this.typedPump = known(tank.pump) ? String(tank.pump) : ""
+      else this.newer = true
+      this.started = tank.pump
+    },
+    save() { if (this.typed !== null) { this.told = "price"; this.$emit("price", this.typed) } },
     show(unit) { this.unit = unit; this.chosen = null },
   },
-  watch: { note(value) { if (value === "Saved") this.edit(false) } },
+  watch: { note(value) { if (value === "Saved" && this.editing) this.edit(false) }, data() { this.look() } },
   beforeUnmount() { this.$emit("editing", false) },
   template: `
     <div class="gx-facts gx-trips">
@@ -344,10 +398,15 @@ export const FuelView = {
           <button type="button" class="gx-btn gx-btn--tonal" @click="edit(!editing)">{{ editing ? 'Cancel' : page.price ? 'Change' : 'Type in a price' }}</button></div>
         <form v-if="editing" class="gx-facts__form" @submit.prevent="save"><template v-if="parked"><label>$ a gallon <input v-model="price" class="gx-field" type="text" inputmode="decimal" maxlength="7" aria-label="Price of a gallon of diesel in dollars" placeholder="3.50"></label><button type="submit" class="gx-btn" :disabled="typed === null">Save</button></template>
           <small v-else>You can type in a price when the truck is in park.</small><small v-if="parked">It counts from today on. Older drives keep the price they had.</small></form>
-        <small v-if="note" role="status">{{ note }}</small>
+        <small v-if="note && told === 'price'" role="status">{{ note }}</small>
         <div class="gx-facts__pair"><p><strong>{{ number(page.mpg, 1) }}</strong> mpg<small>{{ number(page.gallons, 1) }} gallons</small></p><p><strong>{{ cents(page.cost, page.miles) }}</strong> ¢ a mile<small>{{ known(page.cost) ? money(page.cost) + ' in all' : 'needs a price' }}</small></p></div>
         <div v-if="known(page.on.mpg) && known(page.off.mpg)" class="gx-facts__two"><div v-for="row in [['Tow/haul off', page.off, 'is-off'], ['Tow/haul on', page.on, 'is-on']]" :key="row[0]"><span>{{ row[0] }}</span><div class="gx-facts__bar"><i :class="row[2]" :style="{ width: percent(row[1].mpg / Math.max(page.off.mpg, page.on.mpg) * 100) }"></i></div><strong>{{ number(row[1].mpg, 1) }}</strong><small>{{ number(row[1].miles) }} mi</small></div></div>
         <small v-if="page.price && data.since < page.price.first">Drives before {{ onDay(page.price.first) }} are counted with the first price you typed in.</small></section>
+
+      <section v-if="page.range" class="gx-card"><h3>Miles left</h3>
+        <div class="gx-facts__pair"><p v-for="item in left" :key="item.with"><strong>{{ item.miles === undefined ? '—' : number(item.miles) }}</strong> mi<small>{{ called(item) }}</small><small>{{ item.miles === undefined ? 'too few miles with it yet' : 'usually ' + number(item.low) + ' to ' + number(item.high) }}</small></p></div>
+        <p v-if="left.some(item => known(item.quarter))" class="gx-facts__line">To a quarter tank: <template v-for="(item, index) in left.filter(item => known(item.quarter))" :key="item.with"><strong>{{ number(item.quarter) }} mi{{ index === 0 && left.filter(item => known(item.quarter)).length > 1 ? ',' : '' }}</strong>{{ item === left[0] ? '' : called(item) }}</template></p>
+        <small>{{ sure }}</small></section>
 
       <section class="gx-card"><header class="gx-facts__head"><h3>{{ costs ? 'Cost' : 'Gallons' }} by {{ unit === 'weeks' ? 'week' : 'month' }}</h3><div class="gx-tabs" role="group" aria-label="Sum up by"><button v-for="tab in [['weeks', 'Weeks'], ['months', 'Months']]" :key="tab[0]" type="button" class="gx-btn gx-btn--tonal" :aria-pressed="unit === tab[0]" @click="show(tab[0])">{{ tab[1] }}</button></div></header>
         <div class="gx-trips__bars" role="group" :aria-label="costs ? 'Cost' : 'Gallons'"><button v-for="bar in bars" :key="bar.start" type="button" :class="{ 'is-selected': bar.index === selected }" :aria-label="name(periods[bar.index]) + ': ' + (bar.value || 'nothing')" :aria-pressed="bar.index === selected" @click="chosen = bar.start"><span><i :style="{ height: percent(bar.height) }"><b v-if="bar.index === selected">{{ bar.value }}</b></i></span></button></div>
@@ -355,8 +414,14 @@ export const FuelView = {
         <p class="gx-facts__line"><strong>{{ name(period) }}</strong> {{ number(period.miles) }} mi, {{ number(period.gallons, 1) }} gal, {{ number(period.mpg, 1) }} mpg{{ known(period.cost) ? ', ' + money(period.cost) : '' }}</p></section>
 
       <section v-if="page.tanks.length" class="gx-card gx-facts__table"><h3>From fill-up to fill-up</h3><table><thead><tr><th>filled</th><th>mi</th><th>gal</th><th>mpg</th><th v-if="known(page.cost)">cost</th></tr></thead>
-        <tbody><tr v-for="tank in page.tanks" :key="tank.day + tank.added"><th>{{ onDay(tank.day) }}<small v-if="tank.current">so far</small></th><td><strong>{{ number(tank.miles) }}</strong></td><td>{{ number(tank.gallons, 1) }}</td><td>{{ number(tank.mpg, 1) }}</td><td v-if="known(page.cost)">{{ money(tank.cost) }}</td></tr></tbody></table>
-        <small>Gallons are the engine's own count. The tank gauge falls a bit faster.</small></section>
+        <tbody><template v-for="tank in page.tanks" :key="tank.drive"><tr :class="{ 'is-fill': direct }" @click="fill(tank)"><th><component :is="direct ? 'button' : 'span'" :type="direct ? 'button' : null" :aria-expanded="direct ? filling === tank.drive : null" @click.stop="fill(tank)">{{ onDay(tank.day) }}<small v-if="tank.current">so far</small><i v-if="direct" class="bi bi-pencil" aria-hidden="true"></i><small v-if="known(tank.pump)" class="is-pump">pump {{ number(tank.pump, 1) }}{{ tank.compared === 'counts' ? '' : ', not used' }}</small></component></th><td><strong>{{ number(tank.miles) }}</strong></td><td>{{ number(tank.gallons, 1) }}</td><td>{{ number(tank.mpg, 1) }}</td><td v-if="known(page.cost)">{{ money(tank.cost) }}</td></tr>
+          <tr v-if="filling === tank.drive" class="is-open"><td :colspan="known(page.cost) ? 5 : 4"><p>{{ filled(tank) }}</p>
+            <form v-if="parked" class="gx-facts__form" @submit.prevent="amount && pump(amount)"><label>Gallons at the pump <input v-model="typedPump" class="gx-field" type="text" inputmode="decimal" autocomplete="off" maxlength="7"></label>
+              <div class="gx-facts__buttons"><button type="submit" class="gx-btn" :disabled="busy || !amount">Save</button><button v-if="known(started)" type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="pump(null)">Remove</button><button type="button" class="gx-btn gx-btn--tonal" @click="fill(tank)">Close</button></div></form>
+            <small v-else>The pump's gallons can be typed in when the truck is in park.</small>
+            <small v-if="newer" role="status">Changed in the meantime. It says {{ known(started) ? number(started, 1) + ' gal' : 'nothing' }} now.</small><small v-if="note && told === 'pump'" role="status">{{ note }}</small>
+            <small>From three fill-ups on they say what the real mpg is. The miles left don't change.</small></td></tr></template></tbody></table>
+        <small>Gallons are the engine's own count. {{ pumped || 'The tank gauge falls a bit faster.' }}</small></section>
 
       <section class="gx-card"><header class="gx-facts__head"><h3>MPG by speed</h3><p v-if="towed" class="gx-facts__key"><span><i class="is-off"></i>tow/haul off</span><span><i class="is-on"></i>on</span></p></header>
         <div class="gx-facts__speed"><div v-for="item in page.speeds" :key="item.from"><span>{{ item.from }}–{{ item.to }}</span><div><p v-for="key in towed ? ['off', 'on'] : ['off']" :key="key"><i v-if="known(item[key].mpg)" :class="'is-' + key" :style="{ width: item[key].mpg / fastest * 82 + '%' }"></i><b v-if="known(item[key].mpg)">{{ number(item[key].mpg, 1) }}</b><small v-else>too few miles</small></p></div></div></div>
@@ -434,6 +499,14 @@ export const page = ({ name, title, view, check, props = {}, more = () => ({}), 
     async price(value, fetcher = (...args) => fetch(...args)) {
       if (await this.post("./api/truck/fuel/price", { price: value, timezone: zone() }, fetcher)) await this.source.load()
     },
+    // done: when the page has been asked again, whatever came of it. After a lost connection only the page knows whether the comma got it.
+    async pump(change, done, fetcher = (...args) => fetch(...args)) {
+      const made = await this.post("./api/truck/fuel/pump", change, fetcher)
+      if (made) this.saved = ""
+      await this.source.load()
+      if (this.feed.data?.fuel?.tanks.some(tank => tank.drive === change.drive && tank.pump === change.gallons)) this.saved = ""
+      done()
+    },
     // then: what the new trailer is for. The page is asked again also after a refusal: another phone may have changed something.
     async change(change, then = null, fetcher = (...args) => fetch(...args)) {
       const made = await this.post("./api/truck/trailers", change, fetcher)
@@ -449,9 +522,9 @@ export const page = ({ name, title, view, check, props = {}, more = () => ({}), 
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="!feed.data.since" title="No drives yet">The first ones show up after a few minutes in Park, or when the comma has power with the truck off.</GxState>
-      <PageView v-else :data="feed.data" v-bind="extra" @editing="editing" @price="price" @trailer="change" @go="go" @drive="id => go('/truck/drive/' + id)" />
+      <PageView v-else :data="feed.data" v-bind="extra" @editing="editing" @price="price" @pump="pump" @trailer="change" @go="go" @drive="id => go('/truck/drive/' + id)" />
     </div>`,
 })
 export const HealthPage = page({ name: "health", title: "Truck health", view: HealthView, check: validHealth })
 export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing, bind: page => ({ note: page.saved }) })
-export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel, bind: page => ({ parked: page.parked, note: page.saved }) })
+export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel, props: { direct: { type: Boolean, default: false } }, bind: page => ({ parked: page.parked, note: page.saved, direct: page.direct }) })

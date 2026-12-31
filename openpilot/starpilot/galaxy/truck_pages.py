@@ -13,7 +13,9 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per_gallon, left
 from openpilot.starpilot.galaxy.long_trips import overview
+from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
 from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
@@ -62,6 +64,7 @@ LENGTHS, MIN_LENGTH_DRIVES = (0, 5, 10, 20, None), 5
 MIN_BEST_MILES = 5.0
 MIN_WARM_UPS = 3
 PRICE_LOW, PRICE_HIGH = .5, 20.0
+LOOK_S = 10.0  # how often the Dashboard's miles left look for a new drive
 
 
 def _limited(value, low, high):
@@ -611,42 +614,57 @@ def _periods(trips, prices, today) -> dict:
   return result
 
 
-def _tanks(trips, prices) -> list[dict]:
-  """From one fill-up to the next, newest first; the first entry is the tank being used."""
-  fills = []  # drive, counter in tenths of a mile, gallons this drive had used by then, gauge
+def _fills(trips) -> list[dict]:
+  """Every fill-up, the oldest first: the drive it was seen in and its place, the counter in tenths of a mile, the gallons this drive had used by then,
+  by how much the gauge rose, and where it stood then."""
+  fills = []
   before = None
   for index, trip in enumerate(trips):
-    facts = trip['facts']
+    facts, seen = trip['facts'], None
     if facts['fill'] is not None and trip['counterStart'] is not None:
-      fills.append((index, trip['counterStart'] + facts['fill']['miles'] * 10, facts['fill']['used'], facts['fill']['gallons']))
+      seen = trip['counterStart'] + facts['fill']['miles'] * 10, facts['fill']['used'], facts['fill']['gallons']
+      # Only the end of the drive is known: what was used since comes back on top.
+      after = None if None in (facts['gaugeEnd'], trip['gallons']) else facts['gaugeEnd'] + (trip['gallons'] - facts['fill']['used']) / COUNTED
     elif None not in (before, facts['gaugeStart'], trip['counterStart']) and facts['gaugeStart'] - before >= FILL_GALLONS:
-      fills.append((index, trip['counterStart'], 0.0, round(facts['gaugeStart'] - before, 1)))
+      seen, after = (trip['counterStart'], 0.0, round(facts['gaugeStart'] - before, 1)), facts['gaugeStart']
+    if seen is not None:
+      fills.append({'index': index, 'drive': trip['id'], 'counter': seen[0], 'used': seen[1], 'added': seen[2], 'after': after})
     before = facts['gaugeEnd'] if facts['gaugeEnd'] is not None else before
+  return fills
+
+
+def _tanks(trips, prices, pump) -> list[dict]:
+  """From one fill-up to the next, newest first; the first entry is the tank being used. pump: what was typed in for a drive's fill-up."""
+  fills = _fills(trips)
   if not fills:
     return []
   end = max((trip['counterEnd'] for trip in trips if trip['counterEnd'] is not None), default=None)
-  result = []
-  for number, (index, counter, used, added) in enumerate(fills):
+  result, share, before = [], counted_per_gallon(trips), None  # before: the engine's count from the fill-up before to this one, and the gauge then
+  for number, fill in enumerate(fills):
+    index, counter, used = fill['index'], fill['counter'], fill['used']
     following = fills[number + 1] if number + 1 < len(fills) else None
-    inside = trips[index:following[0] + 1 if following else None]
-    until = following[1] if following else end
+    inside = trips[index:following['index'] + 1 if following else None]
+    until = following['counter'] if following else end
     miles = None if until is None else (until - counter) / 10
     first, last = trips[index], inside[-1]
     recorded = _sum(inside, 'miles') - (first['facts']['fill'] or {'miles': 0.0})['miles']
     if following:
-      recorded -= last['miles'] - (following[1] - last['counterStart']) / 10
-    gallons = _sum(inside, 'gallons') - used - (max(0.0, (last['gallons'] or 0.0) - following[2]) if following else 0.0)
+      recorded -= last['miles'] - (following['counter'] - last['counterStart']) / 10
+    gallons = _sum(inside, 'gallons') - used - (max(0.0, (last['gallons'] or 0.0) - following['used']) if following else 0.0)
     # The fuel of a few miles without a recording is taken as that of the others; with more of them missing it stays unknown.
     complete = miles is not None and miles > 0 and recorded / miles >= .9 and all(trip['gallons'] is not None for trip in inside)
     burned = gallons * miles / recorded if complete else None
-    result.append({'day': first['day'].isoformat(), 'added': added, 'miles': None if miles is None else round(miles),
-                   'gallons': None if burned is None else round(burned, 1),
+    counted = None if before is None or None in (*before, fill['after']) else before[0] + (fill['after'] - before[1]) * share
+    before = burned, fill['after']
+    result.append({'day': first['day'].isoformat(), 'drive': fill['drive'], 'added': fill['added'], 'pump': pump(fill['drive']),
+                   'counted': None if counted is None else round(counted, 1), 'compared': compared(pump(fill['drive']), counted),
+                   'miles': None if miles is None else round(miles), 'gallons': None if burned is None else round(burned, 1),
                    'mpg': None if burned is None else _mpg(miles, burned, 20), 'current': following is None,
                    'cost': None if (price := price_on(prices, first['day'])) is None or burned is None else round(burned * price, 2)})
   return result[::-1][:12]
 
 
-def fuel(trips: list[dict], prices, today: date) -> dict:
+def fuel(trips: list[dict], prices, today: date, pump=lambda drive: None) -> dict:
   both = [trip for trip in trips if trip['gallons'] is not None]
   miles, gallons = _sum(both, 'miles'), _sum(both, 'gallons')
   off_miles, off_gallons, on_miles, on_gallons = _split(trips)
@@ -687,6 +705,7 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
                'miles': round(median(trip['facts']['cold'][1] for trip in started), 1), 'mpg': _mpg(cold_miles, cold_gallons),
                'warmMpg': _mpg(hot_miles, hot_gallons)}
 
+  tanks = _tanks(trips, prices, pump)
   row = lambda trip: {'id': trip['id'], 'day': trip['day'].isoformat(), 'time': trip['time'], 'miles': round(trip['miles'], 1),  # noqa: E731
                       'mpg': _mpg(trip['miles'], trip['gallons']), 'gallons': None if trip['gallons'] is None else round(trip['gallons'], 2),
                       'cost': None if (cost := _cost(trip, prices, trip['gallons'])) is None else round(cost, 2), 'tow': bool(trip['towMiles'])}
@@ -699,7 +718,7 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
     'price': {'now': price_on(prices, since), 'since': since.isoformat(), 'first': prices[0][0].isoformat()} if since is not None else None,
     'miles': round(miles, 1), 'gallons': round(gallons, 2) if both else None, 'mpg': _mpg(miles, gallons), 'cost': _money(trips, prices),
     'off': {'miles': round(off_miles, 1), 'mpg': _mpg(off_miles, off_gallons)}, 'on': {'miles': round(on_miles, 1), 'mpg': _mpg(on_miles, on_gallons)},
-    **_periods(trips, prices, today), 'tanks': _tanks(trips, prices),
+    **_periods(trips, prices, today), 'tanks': tanks, 'pump': correction(tanks, _mpg(miles, gallons)),
     'speeds': [{'from': low, 'to': high, **{name: {'miles': round(parts[index][0], 1), 'mpg': _mpg(parts[index][0], parts[index][1], MIN_CLASS_MILES)}
                                             for name, parts in steady.items()}}
                for index, (low, high) in enumerate(zip(SPEEDS, SPEEDS[1:], strict=False))],
@@ -726,10 +745,13 @@ class TruckPages:
   def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
     self.trips, self.prices, self.trailers, self.clock = trips, PriceStore(store), Trailers(store.with_name('trailers.jsonl')), clock
     self.services = ServiceLog(store.with_name('service-log.jsonl'))
+    self.pump = PumpGallons(store.with_name('pump-gallons.jsonl'))
     self.lock = threading.Lock()
     self.kept: int | None = None
     self.by_zone: dict[str, list[dict]] = {}
     self.made: dict[tuple[str, str, date], dict] = {}
+    self.averages: dict | None = None  # for the miles left
+    self.looked = -math.inf
 
   def _prices(self) -> list[tuple[date, float]]:
     return sorted((date.fromisoformat(record['day']), record['price']) for record in self.prices.records.values())
@@ -741,9 +763,7 @@ class TruckPages:
     zone = self.trips._zone(timezone)
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
     with self.lock:  # one phone after the other: the second one finds the numbers made
-      kept, records, state = self.trips.drives()
-      if kept != self.kept:
-        self.by_zone, self.made, self.kept = {}, {}, kept
+      records, state = self._records()
       key = name if trip is None else f'{name} {trip}', timezone, today
       if key not in self.made:
         if len(self.made) >= 12:  # another day, or phones from other time zones
@@ -755,10 +775,38 @@ class TruckPages:
         if name == 'service':
           body = service(trips, self.services)  # work can be written down before the first drive is read
         elif trips:
-          body = (health(trips, today) if name == 'health' else fuel(trips, self._prices(), today) if name == 'fuel' else
+          body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key]
+
+  def _records(self) -> tuple[list[dict], dict]:
+    """All drives. What was worked out from them goes when there is a new one."""
+    kept, records, state = self.trips.drives()
+    if kept != self.kept:
+      self.by_zone, self.made, self.averages, self.kept = {}, {}, None, kept
+    self.looked = time.monotonic()
+    return records, state
+
+  def _averages(self, trips) -> dict:
+    if self.averages is None:
+      self.averages = averages(trips, self.trailers.behind(with_tow_haul(trips)), self.trailers.names(), self.trailers.now())
+    return self.averages
+
+  def miles_left(self, gallons: float | None, tow_haul: bool | None) -> dict | None:
+    """For the Dashboard, twice a second while driving: whether there is a new drive is only looked up every few seconds."""
+    with self.lock:
+      if self.averages is None or time.monotonic() - self.looked >= LOOK_S:
+        records, _ = self._records()
+        if self.averages is None:
+          self._averages(next(iter(self.by_zone.values()), None) or drives(records, ZoneInfo('UTC')))
+      return left(gallons, self.averages, tow_haul)
+
+  def _fuel(self, trips, today) -> dict:
+    """With the miles left after the newest drive that knows its tank."""
+    last = next((trip for trip in reversed(trips) if trip['facts']['gaugeEnd'] is not None), None)
+    found = left(last['facts']['gaugeEnd'], self._averages(trips)) if last is not None else None
+    return fuel(trips, self._prices(), today, self.pump.of) | {'range': None if found is None else found | {'day': last['day'].isoformat()}}
 
   def _trailers(self, trips) -> dict:
     return trailers(trips, self._prices(), self.trailers.names(), self.trailers.behind(with_tow_haul(trips)))
@@ -795,7 +843,8 @@ class TruckPages:
           # The comma's clock can be weeks behind until GPS sets it.
           newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)
           self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
-      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips')}
+      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips', 'fuel')}
+      self.averages = None
     return result
 
   def service(self, payload, odometer: float | None = None) -> dict:
@@ -820,6 +869,17 @@ class TruckPages:
           entry = self.services.edit(payload['entry'], payload['name'], *content, payload['before'])
       self.made = {key: value for key, value in self.made.items() if key[0] != 'service'}
     return {'saved': True, 'entry': entry}
+
+  def pumped(self, payload) -> dict:
+    """What the pump showed at one fill-up, or null to take it back."""
+    if type(payload) is not dict or set(payload) != {'drive', 'gallons', 'before'}:
+      raise ValueError('Invalid change')
+    with self.lock:
+      records, _ = self._records()
+      trips = next(iter(self.by_zone.values()), None) or drives(records, ZoneInfo('UTC'))
+      self.pump.change(payload['drive'], payload['gallons'], payload['before'], lambda: {fill['drive'] for fill in _fills(trips)})
+      self.made = {key: value for key, value in self.made.items() if key[0] != 'fuel'}
+    return {'saved': True}
 
   def price(self, payload) -> dict:
     """A new price counts from today on. The comma's clock can be behind until GPS sets it, but today isn't before the newest drive.

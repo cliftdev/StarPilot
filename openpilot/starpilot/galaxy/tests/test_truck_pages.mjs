@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { FuelPage, FuelView, HealthPage, HealthView, TowingPage, TowingView, WeekDots, Gears, batteryTitle, cents, fits, money, number, pageFeed, pressureLine, short, tireNote, tirePsi, tireTitle, towFacts,
-  validFuel, validHealth, validTowing, warmTitle } from "../web/js/truck-pages.js"
+  parseGallons, validFuel, validHealth, validTowing, warmTitle } from "../web/js/truck-pages.js"
 
 const week = "2026-12-14", temperature = { usual: 191, drives: 70, change: -.4, highest: 207, highestDay: "2026-12-17", highestTow: true, weeks: [{ usual: 191.4, highest: 207 }, { usual: null, highest: null }] }
 const tire = (changes = {}) => ({ psi: 60, last: "2026-12-17", state: "steady", starts: 12, before: null, drop: -.5, since: "2026-11-02", changed: null, added: null, points: [[0, 60.1], [3, 60.4]], ...changes })
@@ -19,9 +19,12 @@ const towing = (changes = {}) => ({ count: 2, miles: 46.1, mpg: 12, without: 15.
 const drive = (id, changes = {}) => ({ id, day: "2026-12-17", time: "20:22", miles: 19, mpg: 13.6, gallons: 1.39, cost: 4.87, tow: true, ...changes })
 const period = (start, end, changes = {}) => ({ start, end, miles: 95.1, gallons: 6.42, mpg: 14.8, cost: 22.48, towMiles: 17.9, ...changes })
 const share = (miles, mpg) => ({ miles, mpg })
-const fuel = (changes = {}) => ({ price: { now: 3.5, since: "2026-12-30", first: "2026-12-30" }, miles: 832.8, gallons: 55.69, mpg: 15, cost: 194.9, off: share(786.7, 15.2), on: share(46.1, 12),
+const left = (changes = {}) => ({ with: "alone", name: null, own: false, miles: 350, low: 300, high: 400, quarter: 250, mpg: 14.9, milesSeen: 502, drives: 65, ...changes })
+const range = (changes = {}) => ({ gallons: 25.8, day: "2026-12-18", now: left(), other: left({ with: "tow", miles: 280, low: 230, high: 340, quarter: 200, mpg: 12, milesSeen: 46, drives: 7 }), unknown: null, lowest: 2.5, ...changes })
+const tank = (changes = {}) => ({ day: "2026-12-17", drive: "a", added: 26.2, pump: null, counted: 24, compared: null, miles: 42, gallons: 3.4, mpg: 12.4, cost: 11.92, current: true, ...changes })
+const fuel = (changes = {}) => ({ range: range(), price: { now: 3.5, since: "2026-12-30", first: "2026-12-30" }, miles: 832.8, gallons: 55.69, mpg: 15, cost: 194.9, off: share(786.7, 15.2), on: share(46.1, 12),
   weeks: [period("2026-12-07", "2026-12-13"), period(week, "2026-12-20", { cost: 37.4 }), period("2026-12-21", "2026-12-27", { miles: 0, gallons: null, mpg: null, cost: null, towMiles: 0 })],
-  months: [period("2026-12-01", "2026-12-31")], tanks: [{ day: "2026-12-17", added: 26.2, miles: 42, gallons: 3.4, mpg: 12.4, cost: 11.92, current: true }],
+  months: [period("2026-12-01", "2026-12-31")], tanks: [tank(), tank({ drive: "b", day: "2026-11-25", counted: 14.1, added: 14, miles: 367, current: false })], pump: null,
   speeds: [{ from: 25, to: 35, off: share(14.4, 21.9), on: share(2.8, null) }, { from: 55, to: 65, off: share(31.9, 23.4), on: share(3.8, 15.6) }], outside: [{ from: null, to: 32, miles: 108, mpg: 20 }],
   lengths: [{ from: 0, to: 5, drives: 24, mpg: 12.5 }, { from: 20, to: null, drives: 0, mpg: null }], warmUp: { starts: 35, gallons: 3.05, each: .09, cost: 10.68, seconds: 333, miles: 1.6, mpg: 8.7, warmMpg: 16.3 },
   idle: { seconds: 22377, gallons: 3.25, percent: 6, cost: 11.38 }, best: drive("x"), worst: drive("y"), drives: Array.from({ length: 9 }, (_, index) => drive(`d${index}`)), count: 87, ...changes })
@@ -258,3 +261,112 @@ for (const path of ["/truck/health", "/truck/towing", "/truck/fuel"]) {
 assert.doesNotMatch(read("../web/js/trips.js"), /Cold tires|tiresPsi/)
 const classes = new Set([...source.matchAll(/gx-facts__[a-z]+/g)].map(match => match[0])), styles = read("../web/css/truck-pages.css")
 assert.deepEqual([...classes].filter(name => !styles.includes("." + name)), [])
+
+// Miles left: the truck as it is now first, then the other case. A trailer without miles of its own says whose number it shows.
+{
+  const view = found => mount(FuelView, { data: answer("fuel", fuel({ range: found })) }), gauge = "25.8 gal on the gauge, Dec 18."
+  const both = view(range())
+  assert.deepEqual(both.left.map(item => [both.called(item), item.miles]), [["truck alone", 350], ["with tow/haul on", 280]])
+  assert.equal(both.sure, `${gauge} Tow/haul is rough: only 46 miles so far.`)
+  const boat = left({ with: "trailer", name: "Boat", milesSeen: 46 })
+  assert.equal(view(range({ now: boat, other: left() })).sure, `${gauge} Boat goes by all tow/haul drives so far, only 46 miles.`)
+  assert.equal(view(range({ now: { ...boat, own: true }, other: left() })).sure, `${gauge} Boat is rough: only 46 miles so far.`)
+  assert.equal(view(range({ now: { ...boat, own: true, milesSeen: 240 }, other: left() })).sure, gauge)
+  assert.equal(view(range({ now: left({ quarter: null }), other: null })).sure, `${gauge} Below 2.5 gal nothing was ever recorded.`)
+  const unknown = view(range({ now: null, unknown: { with: "trailer", name: "Boat" }, other: left() }))
+  assert.deepEqual([unknown.left.map(item => [unknown.called(item), item.miles]), unknown.sure], [[["with Boat", undefined], ["truck alone", 350]], gauge])
+  assert.equal(view(range({ other: null })).left.length, 1)
+  for (const wrong of [range({ day: null }), range({ now: left({ miles: null }) }), range({ now: left({ low: "300" }) }), range({ gallons: null })]) assert.ok(!validFuel(answer("fuel", fuel({ range: wrong }))))
+}
+
+// What the pump showed: opened by a tap, saved once, and the page itself says whether the comma has it.
+{
+  assert.deepEqual(["24.6", " 24,637 ", "24", "24.", "1", "60"].map(parseGallons), [24.6, 24.637, 24, 24, 1, 60])
+  assert.deepEqual(["", " ", "0.9", "0", "60.1", "61", "246", "-5", "24.6.1", "24.6378", "1e1", "abc", "24 6", "٢٤"].map(parseGallons), Array(14).fill(undefined))
+  const now = Date.now
+  let time = 1e6
+  Date.now = () => time
+  const page = tanks => ({ data: answer("fuel", fuel({ tanks })), parked: true, direct: true, note: "" })
+  const open = (tanks = fuel().tanks) => { const view = mount(FuelView, page(tanks)); view.answers = []; view.$emit = (name, value, done) => { view.events.push([name, value]); if (done) view.answers.push(done) }; view.events = []; return view }
+  const comes = (view, tanks) => { view.data = page(tanks).data; FuelView.watch.data.call(view) }
+  const pumps = view => view.events.filter(event => event[0] === "pump").map(event => event[1])
+  const [first, second] = fuel().tanks
+
+  const view = open()
+  view.pump(20)  // nothing is open
+  view.fill(second)
+  assert.deepEqual([view.filling, view.typedPump, view.events], ["b", "", [["editing", true]]])
+  view.typedPump = "13.9"
+  view.pump(view.amount); view.pump(view.amount); view.fill(second)  // quick taps while it is on its way
+  assert.deepEqual([pumps(view), view.busy, view.filling], [[{ drive: "b", gallons: 13.9, before: null }], true, "b"])
+  comes(view, [first, { ...second, pump: 13.9, compared: "counts" }])
+  assert.equal(view.filling, "b")
+  view.answers[0]()
+  assert.deepEqual([view.busy, view.filling, view.events.at(-1)], [false, null, ["editing", false]])
+  view.fill(second)  // the end of a double tap on Save lands on what moved there
+  assert.equal(view.filling, null)
+  time += 600
+  view.fill(view.page.tanks[1])
+  assert.deepEqual([view.filling, view.typedPump, view.started], ["b", "13.9", 13.9])
+  view.pump(null)  // Remove
+  assert.deepEqual(pumps(view)[1], { drive: "b", gallons: null, before: 13.9 })
+
+  // Refused, or no answer: what was typed stays, and it can be sent once more. If it did get there, the next look at the page closes it.
+  const lost = open()
+  lost.fill(second); lost.typedPump = "13.9"; lost.pump(13.9); lost.answers[0]()
+  assert.deepEqual([lost.filling, lost.typedPump, lost.busy], ["b", "13.9", false])
+  lost.pump(13.9)
+  assert.deepEqual(pumps(lost).length, 2)
+  lost.answers[1]()
+  comes(lost, [first, { ...second, pump: 13.9 }])
+  assert.equal(lost.filling, null)
+
+  // Another phone: an untouched field takes what is there now, a typed one stays and the page says what is there.
+  for (const [typed, shown, newer] of [["", "13.5", false], ["14.2", "14.2", true]]) {
+    const other = open()
+    time += 600
+    other.fill(second); other.typedPump = typed
+    comes(other, [first, { ...second, pump: 13.5 }])
+    assert.deepEqual([other.filling, other.typedPump, other.newer, other.started], ["b", shown, newer, 13.5])
+    other.pump(14.2)
+    assert.equal(pumps(other)[0].before, 13.5)
+  }
+  const gone = open()
+  gone.fill(second); comes(gone, [first])
+  assert.equal(gone.filling, null)
+  const far = open()
+  far.direct = false; far.fill(second)
+  assert.equal(far.filling, null)
+  // One thing at a time: the price and a fill-up share the look at the gear.
+  const one = open()
+  one.edit(true); one.fill(second)
+  assert.deepEqual([one.editing, one.filling], [false, "b"])
+  one.edit(true)
+  assert.deepEqual([one.editing, one.filling], [true, null])
+  Date.now = now
+
+  const says = pump => mount(FuelView, { data: answer("fuel", fuel({ pump })) }).pumped
+  assert.deepEqual([null, { count: 3, ratio: 1.056, mpg: 14.2 }, { count: 4, ratio: .95, mpg: 15.8 }, { count: 3, ratio: 1.021, mpg: 14.7 }, { count: 3, ratio: 1.06, mpg: null }].map(says), ["",
+    "By the pump at 3 fill-ups the engine counts about 6% too little: the real average is about 14.2 mpg.", "By the pump at 4 fill-ups the engine counts about 5% too much: the real average is about 15.8 mpg.",
+    "By the pump at 3 fill-ups the engine counts about right.", "By the pump at 3 fill-ups the engine counts about 6% too little."])
+  assert.equal(view.filled(second), "The gauge rose by about 14 gal. The engine had counted 14.1 gal since the fill-up before.")
+  assert.match(view.filled({ ...second, pump: 24.6, compared: "off" }), /The pump's 24\.6 is too far from that and isn't used\.$/)
+  assert.doesNotMatch(view.filled({ ...second, counted: null, compared: null }), /engine/)
+  assert.match(view.filled({ ...second, counted: null, pump: 24.6, compared: "first" }), /the tank before it isn't completely recorded\.$/)
+  assert.match(view.filled({ ...second, pump: 9, compared: "small" }), /^The gauge rose.*Under 10 gallons/)
+}
+
+// The page sends it once and looks again whatever came of it. After a lost answer the page knows.
+{
+  const run = async (answered, there) => {
+    const sent = [], page = { saved: "", feed: { data: null }, ...FuelPage.methods, source: { load: async () => { page.feed = { data: answer("fuel", fuel({ tanks: [tank({ pump: there })] })) } } } }
+    let done = 0
+    await page.pump({ drive: "a", gallons: 24.6, before: null }, () => done++, async (path, options) => { sent.push([path, JSON.parse(options.body)]); if (!answered) throw new TypeError("gone"); return { ok: answered.ok, json: async () => answered.body } })
+    assert.deepEqual(sent, [["./api/truck/fuel/pump", { drive: "a", gallons: 24.6, before: null }]])
+    return [page.saved, done]
+  }
+  assert.deepEqual(await run({ ok: true, body: { saved: true } }, 24.6), ["", 1])
+  assert.deepEqual(await run(null, 24.6), ["", 1])
+  assert.deepEqual(await run(null, null), ["Not saved. No connection", 1])
+  assert.deepEqual(await run({ ok: false, body: { error: "This has changed since you opened it" } }, 20), ["Not saved. This has changed since you opened it", 1])
+}

@@ -72,6 +72,12 @@
 .gx-facts__table .is-drive { cursor: pointer; }
 .gx-facts__table .is-drive button { min-height: var(--touch-target); padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .gx-facts__table .is-drive td { padding: 0; }
+.gx-facts__table .is-fill, .gx-facts__table .is-fill button { cursor: pointer; }
+.gx-facts__table .is-fill button { min-height: var(--touch-target); padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.gx-facts__table .is-fill i { margin-left: 6px; font-size: 11px; opacity: .6; }
+.gx-facts__table .is-fill td { padding: 0 0 0 10px; }
+.gx-facts__table tbody th .is-pump { display: block; margin: 0; }
+.gx-facts__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .gx-facts__table .is-open { border-top: 0 !important; }
 .gx-facts__table .is-open td { white-space: normal; text-align: left; font-size: 14px; padding: 4px 0 16px; }
 .gx-facts__table .is-open td > * + * { margin-top: 12px; }

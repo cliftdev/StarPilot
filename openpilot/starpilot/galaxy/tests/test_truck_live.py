@@ -265,6 +265,17 @@ class WorkerTest(unittest.TestCase):
         finally:
           source.close()
 
+  def test_the_tank_goes_by_its_last_minute_and_forgets_it_with_the_truck_off(self):
+    reader = FakeReader(frames())
+    source = TruckLive(lambda: FINGERPRINT, lambda: reader)
+    self.addCleanup(source.close)
+    self.assertIsNone(source.tank())
+    level = wait_for(source, 'current')['values']['fuelGallons']
+    self.assertEqual(source.tank(), level)
+    reader.data = {}
+    wait_for(source, 'off')
+    self.assertEqual((source.tank(), len(source.gauge.readings)), (None, 0))
+
   def test_other_or_unknown_vehicles_never_open_the_bus(self):
     def broken():
       raise RuntimeError('no parameters')
@@ -293,6 +304,7 @@ class WorkerTest(unittest.TestCase):
       time.sleep(.1)
       self.assertEqual(made[0].samples, samples)
       self.assertIsNone(source.values)
+      self.assertEqual((source.tank(), len(source.gauge.readings)), (None, 0))  # he may fill up before the next look
     self.assertEqual((len(made), len(workers)), (1, 1))
     self.assertFalse(made[0].closed.is_set())
     source.close()

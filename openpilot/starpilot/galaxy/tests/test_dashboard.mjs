@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 globalThis.location = { hash: "#/" }
-const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, PHONE, calm, closing, driving, lane, shortDriving, steadyDriving, validateDashboard } = await import("../web/js/dashboard.js")
+const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, PHONE, calm, closing, driving, lane, shortDriving, milesLeft, steadyDriving, validRange, validateDashboard } = await import("../web/js/dashboard.js")
 const { KeepAwake } = await import("../web/js/keep-awake.js")
 const { TIRES_PROVEN, tireName } = await import("../web/js/truck.js")
 
@@ -66,6 +66,26 @@ const full = Array.from({ length: 10 }, (_, index) => ({ ...row, ...values, t: i
   // Night and day by the phone's own setting.
   assert.deepEqual([view({}).day, view({}, { bright: true }).day, view({ look: "night" }, { bright: true }).day], [false, true, false])
 }
+// Miles left: one number as the truck is now, and the other case in two words, on the page Truck. The same when it is low: no class, no color, no word more.
+{
+  const one = (kind, miles) => ({ with: kind, miles, low: 1, high: 2, mpg: 12 }), range = (now, other, unknown = null) => ({ gallons: 20, now, other, unknown })
+  assert.deepEqual([range(one("alone", 350), one("tow", 280)), range(one("tow", 280), one("alone", 350)), range(one("trailer", 280), one("alone", 350)), range(one("alone", 15), null)].map(item => milesLeft(item, 390).join(" ").trim()),
+    ["About 350 mi left tow/haul 280", "About 280 mi left tow/haul off 350", "About 280 mi left without 350", "About 15 mi left"])
+  // The truck's own number never stands in for a trailer that is new, only for a comma without any drives.
+  assert.deepEqual([milesLeft(range(null, one("alone", 350), { with: "trailer", name: "Boat" }), 390), milesLeft(null, 390), milesLeft(null, null)],
+    [["Too few miles yet", "", "", "without 350"], ["Truck's range", "390", "mi", ""], ["Truck's range", "—", "mi", ""]])
+  assert.deepEqual([null, range(one("alone", 1), null), range(null, one("alone", 1))].map(validRange), [true, true, true])
+  assert.deepEqual([undefined, 5, {}, range(null, null), range(one("boat", 1), null), range(one("alone", "1"), null), { ...range(one("alone", 1), null), gallons: "20" }].map(value => Boolean(validRange(value))), Array(7).fill(false))
+  for (const none of [null, undefined]) assert.deepEqual(view({ history: full.map(item => ({ ...item, rangeMiles: 387.4, milesLeft: none })) }).left, ["Truck's range", "387", "mi", ""])
+  const towed = range(one("tow", 280), one("alone", 350))
+  assert.deepEqual(view({ history: full.map(item => ({ ...item, milesLeft: towed })) }).left, ["About", "280", "mi left", "tow/haul off 350"])
+  assert.equal(view({ history: full.map(item => ({ ...item, milesLeft: towed })), age: GONE_MS }).left[1], "—")
+  const drive = DashboardView.template.slice(DashboardView.template.indexOf('class="dp-drive"'), DashboardView.template.indexOf('class="dp-charts"'))
+  assert.doesNotMatch(drive, /left\[|mi left/)
+  const lines = DashboardView.template.match(/<p class="dash-truck__more">.*<\/p>/g)
+  assert.equal(lines.length, 4)
+  for (const line of lines) assert.doesNotMatch(line, /:class|:style|role=/)
+}
 // A swipe changes the page, a slow finger on a chart or a scroll doesn't.
 {
   const self = { page: "drive", start: null, ...DashboardView.methods }
@@ -85,6 +105,7 @@ for (const wrong of [{ ...reply([]), rows: undefined }, reply([wire(2), wire(1)]
   reply([wire(1, { steers: 1 })]), reply([wire(1, { gear: "<b>" })]), reply([wire(1, { autoPedals: "you" })]), reply([wire(1, { cruise: "on" })]), reply(Array.from({ length: 101 }, (_, index) => wire(index + 1))),
   ...rowKeys.map(key => { const broken = wire(1); delete broken[key]; return reply([broken]) })]) assert.throws(() => validateDashboard(wrong), /Invalid/, JSON.stringify(wrong).slice(0, 200))
 
+for (const wrong of [5, {}, { gallons: 1, now: null, other: null }]) assert.deepEqual([validateDashboard({ ...reply([wire(1)]), range: wrong })].map(data => [data.range, data.rows.length]), [[null, 1]])
 const flush = async () => { for (let index = 0; index < 12; index++) await Promise.resolve() }
 function fixture() {
   const requests = [], states = [], timers = new Map()

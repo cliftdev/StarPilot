@@ -306,8 +306,8 @@ class IpcTest(unittest.TestCase):
       owner = GalaxyAccessOwner(Path(directory) / 'access')
       owner.configure('password123', lambda: True)
       source = TruckLive(lambda: FINGERPRINT)
-      trips = types.SimpleNamespace(newest=lambda: None)
-      server = make_server(port=0, owner=owner, truck=source, trips=trips)
+      trips, pages = types.SimpleNamespace(newest=lambda: None), types.SimpleNamespace(miles_left=mock.Mock(side_effect=OSError))
+      server = make_server(port=0, owner=owner, truck=source, trips=trips, truck_pages=pages)
       thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
       thread.start()
 
@@ -342,6 +342,20 @@ class IpcTest(unittest.TestCase):
           trips.newest = mock.Mock(side_effect=trouble)
           status, result, _ = request('/api/truck/dashboard?after=0', cookie)
           self.assertEqual((status, result['report'], bool(result['rows'])), (200, None, True), trouble)
+        # The miles left: by the tank's own gauge and tow/haul as it is now. Like the report, they never cost the numbers.
+        self.assertIsNone(result['range'])
+        self.assertNotIn('range', request('/api/truck/live', cookie)[1])
+        pages.miles_left = mock.Mock(return_value={'now': 1})
+        self.send()
+        wait = time.monotonic() + 3
+        while (result := request('/api/truck/dashboard?after=0', cookie)[1])['range'] is None and time.monotonic() < wait:
+          self.send()
+          time.sleep(.02)
+        self.assertEqual((result['range'], pages.miles_left.call_args.args), ({'now': 1}, (result['values']['fuelGallons'], result['values']['towHaul'])))
+        for trouble in (OSError, KeyError, TypeError):
+          pages.miles_left = mock.Mock(side_effect=trouble)
+          self.send()
+          self.assertEqual(request('/api/truck/dashboard?after=0', cookie)[1]['range'], None, trouble)
       finally:
         server.shutdown()
         thread.join(2)

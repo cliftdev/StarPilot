@@ -62,6 +62,17 @@ export function closing(row) {
   return speed < 1 ? "Same speed" : `${row.closingMph > 0 ? "Closing" : "Pulling away"} ${speed} mph`
 }
 
+// The miles left by this truck's own mpg, and in a few words the other case. Always the same quiet number, also when it is low.
+// Without any drives to go by it is the truck's own range, and says so.
+export const OTHERWISE = { alone: "tow/haul", trailer: "without", tow: "tow/haul off" }
+export function milesLeft(range, own) {
+  if (!known(range)) return ["Truck's range", shown(own), "mi", ""]
+  const other = known(range.other) ? `${OTHERWISE[range.now?.with ?? range.unknown?.with]} ${whole(range.other.miles)}` : ""
+  return range.now ? ["About", whole(range.now.miles), "mi left", other] : ["Too few miles yet", "", "", other]
+}
+const validCase = value => ["alone", "trailer", "tow"].includes(value?.with) && ["miles", "low", "high", "mpg"].every(key => Number.isFinite(value[key]))
+export const validRange = range => range === null || Boolean(range) && Number.isFinite(range.gallons) && [range.now, range.other].every(value => value === null || validCase(value)) && known(range.now ?? range.other)
+
 export function lane(row) {
   if (!known(row?.laneLeftIn) || !known(row.laneRightIn)) return null
   const width = row.laneLeftIn + row.laneRightIn, offset = Math.round((row.laneLeftIn - row.laneRightIn) / 2)
@@ -191,6 +202,9 @@ function drawCharts(canvas, history, now, cursor, current) {
   if (cursor !== null && at) { c.strokeStyle = ink; c.lineWidth = 1; c.beginPath(); c.moveTo(x(at.t), 0); c.lineTo(x(at.t), bottom); c.stroke() }
 }
 
+const MORE = `<p class="dash-truck__more"><span>Fuel <strong>{{ truck.fuel }}</strong> gal</span><span>Outside <strong>{{ truck.outside }}</strong> °F</span></p>
+          <p class="dash-truck__more"><span>{{ left[0] }} <strong>{{ left[1] }}</strong> {{ left[2] }}</span><span>{{ left[3] }}</span></p>`
+
 export const DashboardView = {
   name: "DashboardView",
   // history: rows of the last minute, oldest first, each with t in seconds. age: milliseconds since the last row arrived.
@@ -254,8 +268,9 @@ export const DashboardView = {
     truck() {
       const v = this.now, open = v.doorsOpen ?? []
       return { open: Object.fromEntries(Object.keys(DOORS).map(door => [door, open.includes(door)])), doors: !known(v.doorsOpen) ? "—" : open.length ? `${open.map(door => DOORS[door]).join(", ")} open` : "Doors closed",
-        lock: known(v.locked) ? v.locked ? "Locked" : "Unlocked" : "—", wheels: TIRE_PLACES.map((name, tire) => ({ name, psi: shown(v.tiresPsi?.[tire]), x: name.endsWith("right") ? 110 : 10, y: name.startsWith("Front") ? 58 : 170 })), left: v.left === true, right: v.right === true, outside: shown(v.outsideF), fuel: shown(v.fuelGallons), range: shown(v.rangeMiles) }
+        lock: known(v.locked) ? v.locked ? "Locked" : "Unlocked" : "—", wheels: TIRE_PLACES.map((name, tire) => ({ name, psi: shown(v.tiresPsi?.[tire]), x: name.endsWith("right") ? 110 : 10, y: name.startsWith("Front") ? 58 : 170 })), left: v.left === true, right: v.right === true, outside: shown(v.outsideF), fuel: shown(v.fuelGallons) }
     },
+    left() { return milesLeft(this.now.milesLeft, this.now.rangeMiles) },
   },
   watch: { tick() { this.draw() }, age() { this.draw() }, cursor() { this.draw() }, page() { this.cursor = null; this.$nextTick(this.draw) }, phone() { this.$nextTick(this.draw) }, day() { this.$nextTick(this.draw) } },
   mounted() {
@@ -323,7 +338,7 @@ export const DashboardView = {
         <div class="dash-truck__text"><p><strong>{{ truck.lock }}</strong><span>{{ truck.doors }}</span></p>
           <p v-if="tiresProven" :aria-label="truck.wheels.map(wheel => wheel.name + ' ' + wheel.psi + ' psi').join(', ')"><span>Tires, at the wheels</span><span>psi</span></p>
           <p v-else><span>Tires, psi</span><span class="dash-tires"><b v-for="(wheel, index) in truck.wheels" :key="index">{{ wheel.psi }}</b></span><small>Which wheel is which isn't known yet</small></p>
-          <p class="dash-truck__more"><span>Fuel <strong>{{ truck.fuel }}</strong> gal</span><span>Range <strong>{{ truck.range }}</strong> mi</span><span>Outside <strong>{{ truck.outside }}</strong> °F</span></p></div>
+          ${MORE}</div>
       </section>
       </main>
     </div>
@@ -374,7 +389,7 @@ export const DashboardView = {
         <div class="dash-truck__text"><p><strong>{{ truck.lock }}</strong><span>{{ truck.doors }}</span></p>
           <p v-if="tiresProven" :aria-label="truck.wheels.map(wheel => wheel.name + ' ' + wheel.psi + ' psi').join(', ')"><span>Tires, at the wheels</span><span>psi</span></p>
           <p v-else><span>Tires, psi</span><span class="dash-tires"><b v-for="(wheel, index) in truck.wheels" :key="index">{{ wheel.psi }}</b></span><small>Which wheel is which isn't known yet</small></p>
-          <p class="dash-truck__more"><span>Fuel <strong>{{ truck.fuel }}</strong> gal</span><span>Range <strong>{{ truck.range }}</strong> mi</span><span>Outside <strong>{{ truck.outside }}</strong> °F</span></p></div>
+          ${MORE}</div>
       </section>
     </div>`,
 }
@@ -396,9 +411,9 @@ export function validateDashboard(data) {
     last = row?.ms
     return next
   })) throw new Error("Invalid dashboard rows")
-  const { report = null } = data
+  const { report = null, range = null } = data
   if (report && !(typeof report.drive === "string" && Number.isSafeInteger(report.made) && Number.isFinite(report.miles))) throw new Error("Invalid report")
-  return data
+  return validRange(range) ? data : { ...data, range: null }  // the other values don't go with it
 }
 
 export class DashboardFeed {
@@ -449,14 +464,14 @@ export class DashboardFeed {
     this.shown = shown
     this.publish({ tick: this.tick, age, state: this.state })
   }
-  received({ state, values, rows }) {
+  received({ state, values, rows, range = null }) {
     this.state = state
     if (state !== "current") this.waiting = []
     if (state === "off" || state === "other-vehicle") this.receivedAt = -Infinity
     if (!rows.length) return
     const newest = this.waiting.at(-1) ?? this.history.at(-1)
     if (newest && rows[0].ms <= newest.ms) this.history.length = this.waiting.length = 0 // the comma was started again since
-    this.waiting.push(...rows.map(row => ({ ...values, ...row, t: row.ms / 1000 })))
+    this.waiting.push(...rows.map(row => ({ ...values, milesLeft: range, ...row, t: row.ms / 1000 })))
     this.receivedAt = this.now()
   }
   get newest() { return (this.waiting.at(-1) ?? this.history.at(-1))?.ms ?? 0 }
