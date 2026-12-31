@@ -287,9 +287,9 @@ createApp({
         <DashboardPage v-else-if="route.path === '/truck/dashboard'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <TripsPage v-else-if="route.path === '/truck/trips'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <HealthPage v-else-if="route.path === '/truck/health'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
-        <TowingPage v-else-if="route.path === '/truck/towing'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
+        <TowingPage v-else-if="route.path === '/truck/towing'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <SideBySidePage v-else-if="route.path === '/truck/trailers'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
-        <TrailerPage v-else-if="route.path.startsWith('/truck/trailer/')" :key="'trailer ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :trailer="route.path.slice('/truck/trailer/'.length)" />
+        <TrailerPage v-else-if="route.path.startsWith('/truck/trailer/')" :key="'trailer ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" :trailer="route.path.slice('/truck/trailer/'.length)" />
         <ParkedPage v-else-if="route.path === '/truck/parked'" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <ServicePage v-else-if="route.path === '/truck/service'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <FuelPage v-else-if="route.path === '/truck/fuel'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />

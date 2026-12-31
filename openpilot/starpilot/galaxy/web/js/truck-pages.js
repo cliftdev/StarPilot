@@ -7,7 +7,7 @@ import { TruckFeed, tireName } from "./truck.js"
 
 // Truck health, Towing log and Fuel: what the drives say about the truck, for looking at in Park. Quiet: no alerts, no reminders, no badges.
 // Something unusual is only a line of text on its page. What isn't known shows a dash, never a zero.
-// Only three things can be changed, and only while parked: the price of a gallon, what the pump showed at a fill-up, and which trailer was on.
+// Only three things can be changed, and only while parked and directly connected: the price of a gallon, what the pump showed at a fill-up, and which trailer was on.
 const finite = value => typeof value === "number" && Number.isFinite(value)
 export const known = value => value !== null && value !== undefined
 
@@ -258,7 +258,8 @@ export function towFacts(drive) {
 export const TowingView = {
   name: "TowingView",
   components: { GxState, Gears, TrailerPick },
-  props: { data: { type: Object, required: true }, note: { type: String, default: "" } },
+  // direct: only then something can be changed. Through Galaxy's remote access the names are only text.
+  props: { data: { type: Object, required: true }, direct: { type: Boolean, default: false }, note: { type: String, default: "" } },
   emits: ["drive", "trailer", "go"],
   data: () => ({ open: null, picking: null, at: null }),
   computed: {
@@ -282,8 +283,9 @@ export const TowingView = {
     ids: day => day.drives.map(drive => drive.id) },
   template: `
     <div class="gx-facts gx-trips gx-trailers">
-      <section class="gx-card"><h3>Behind the truck now</h3><TrailerPick :trailers="page.trailers" :value="page.now" label="Trailer behind the truck now" @pick="id => pick(id)" @add="name => add(name)" />
-        <small role="status">{{ at === null && note || 'Stays until you change it. It counts for drives with tow/haul on.' }}</small></section>
+      <section class="gx-card"><h3>Behind the truck now</h3><template v-if="!direct"><p class="gx-facts__line"><strong>{{ page.now === null ? 'None' : called(page.now) }}</strong></p><small>Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small></template>
+        <template v-else><TrailerPick :trailers="page.trailers" :value="page.now" label="Trailer behind the truck now" @pick="id => pick(id)" @add="name => add(name)" />
+        <small role="status">{{ at === null && note || 'Stays until you change it. It counts for drives with tow/haul on.' }}</small></template></section>
       <section v-if="page.trailers.length" class="gx-card gx-trailers__cards"><header class="gx-facts__head"><h3>Your trailers</h3><button v-if="used.length > 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/trailers')">Side by side</button></header>
         <button v-for="item in page.trailers" :key="item.id" type="button" @click="$emit('go', '/truck/trailer/' + item.id)"><span><strong>{{ item.name }}</strong><small>{{ item.count ? item.count + (item.count === 1 ? ' drive' : ' drives') + ', last ' + onDay(item.last) : 'no drives yet' }}</small></span><template v-if="item.count"><span><b>{{ number(item.miles) }}</b> mi</span><span><b>{{ number(item.mpg, 1) }}</b> mpg</span></template><em aria-hidden="true">›</em></button></section>
       <GxState v-if="!page.count" title="No towing yet">Every drive with tow/haul on for a mile or more shows up here.</GxState>
@@ -291,14 +293,14 @@ export const TowingView = {
         <div class="gx-facts__stats"><p><strong>{{ number(page.mpg, 1) }}</strong><small>mpg<br>{{ number(page.without, 1) }} without</small></p><p><strong>{{ degrees(page.coolantMaxF) }}</strong><small>°F highest<br>coolant</small></p><p><strong>{{ number(page.boostMaxPsi) }}</strong><small>psi most<br>boost</small></p><p><strong>{{ short(page.brakingSeconds) }}</strong><small>exhaust<br>brake</small></p></div>
         <div class="gx-facts__stats"><p><strong>{{ number(page.gallons, 1) }}</strong><small>gallons<br>{{ known(page.cost) ? money(page.cost) : 'no price yet' }}</small></p><p><strong>{{ degrees(page.oilMaxF) }}</strong><small>°F highest<br>engine oil</small></p><p><strong>{{ degrees(page.transmissionMaxF) }}</strong><small>°F highest<br>transm.</small></p><p><strong>{{ number(page.horsepowerMax) }}</strong><small>hp most<br>{{ number(page.torqueMaxLbFt) }} lb-ft</small></p></div></section>
       <section v-if="page.count" class="gx-card gx-facts__table"><table><thead><tr><th></th><th>mi</th><th>mpg</th><th>coolant<br>°F</th><th>boost<br>psi</th><th>exhaust<br>brake</th></tr></thead>
-        <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6"><div class="gx-trailers__day"><span>{{ day.name }}</span><button type="button" :class="{ 'is-empty': day.trailer === null }" :aria-expanded="picking === day.day" :aria-label="'Trailer of ' + day.name + ': ' + (day.trailer === null ? 'none' : called(day.trailer))" @click="picking = picking === day.day ? null : day.day">{{ called(day.trailer) }}</button></div>
-            <div v-if="picking === day.day" class="gx-trailers__pick"><small v-if="day.drives.length > 1">For all {{ day.drives.length }} drives of this day. Tap a single drive to change only that one.</small><TrailerPick :trailers="page.trailers" :value="day.trailer" :label="'Trailer of ' + day.name" @pick="id => pick(id, ids(day), day.day)" @add="name => add(name, ids(day), day.day)" /></div>
+        <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6"><div class="gx-trailers__day"><span>{{ day.name }}</span><b v-if="!direct && day.trailer !== null">{{ called(day.trailer) }}</b><button v-if="direct" type="button" :class="{ 'is-empty': day.trailer === null }" :aria-expanded="picking === day.day" :aria-label="'Trailer of ' + day.name + ': ' + (day.trailer === null ? 'none' : called(day.trailer))" @click="picking = picking === day.day ? null : day.day">{{ called(day.trailer) }}</button></div>
+            <div v-if="direct && picking === day.day" class="gx-trailers__pick"><small v-if="day.drives.length > 1">For all {{ day.drives.length }} drives of this day. Tap a single drive to change only that one.</small><TrailerPick :trailers="page.trailers" :value="day.trailer" :label="'Trailer of ' + day.name" @pick="id => pick(id, ids(day), day.day)" @add="name => add(name, ids(day), day.day)" /></div>
             <small v-if="at === day.day && note.startsWith('Not saved')" class="gx-trailers__note" role="status">{{ note }}</small></th></tr>
           <template v-for="drive in day.drives" :key="drive.id"><tr class="is-drive" @click="toggle(drive)"><th><button type="button" :aria-expanded="open === drive.id" @click.stop="toggle(drive)">{{ tripName(drive).time || 'no time' }}</button></th><td><strong>{{ number(drive.miles, 1) }}</strong></td><td>{{ number(drive.mpg, 1) }}</td><td>{{ degrees(drive.coolantMaxF) }}</td><td>{{ number(drive.boostMaxPsi) }}</td><td>{{ short(drive.brakingSeconds) }}</td></tr>
             <tr v-if="open === drive.id" class="is-open"><td colspan="6"><dl class="gx-trips__facts"><div v-for="fact in towFacts(drive)" :key="fact.label"><dt>{{ fact.label }}</dt><dd><strong>{{ fact.value }}</strong> {{ fact.unit }}<small v-if="fact.note">{{ fact.note }}</small></dd></div></dl>
               <template v-if="drive.gears"><h4>Time in each gear, while moving</h4><Gears :gears="drive.gears" /></template>
               <small v-if="drive.driveMiles - drive.miles >= .5">All of this is for the {{ number(drive.miles, 1) }} miles with tow/haul on. The whole drive was {{ number(drive.driveMiles, 1) }}.</small>
-              <template v-if="day.drives.length > 1"><h4>Trailer on this drive</h4><TrailerPick :trailers="page.trailers" :value="drive.trailer" label="Trailer on this drive" @pick="id => pick(id, [drive.id], day.day)" @add="name => add(name, [drive.id], day.day)" /></template>
+              <template v-if="direct && day.drives.length > 1"><h4>Trailer on this drive</h4><TrailerPick :trailers="page.trailers" :value="drive.trailer" label="Trailer on this drive" @pick="id => pick(id, [drive.id], day.day)" @add="name => add(name, [drive.id], day.day)" /></template>
               <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', drive.id)">Report of this drive</button></td></tr></template></tbody></table>
         <small>Tap a drive for more. Exhaust brake: how long it really slowed the truck. The truck doesn't say whether a trailer is on, only tow/haul.</small>
         <small v-if="page.count > page.drives.length">The newest {{ page.drives.length }} of {{ page.count }} drives are listed. The sums above have all of them.</small></section>
@@ -395,8 +397,9 @@ export const FuelView = {
     <div class="gx-facts gx-trips">
       <section class="gx-card">
         <div class="gx-facts__price"><p>Diesel<small v-if="page.price">since {{ onDay(page.price.since) }}</small></p><strong v-if="page.price && !editing">{{ '$' + number(page.price.now, page.price.now * 100 % 1 > .001 ? 3 : 2) }}</strong>
-          <button type="button" class="gx-btn gx-btn--tonal" @click="edit(!editing)">{{ editing ? 'Cancel' : page.price ? 'Change' : 'Type in a price' }}</button></div>
-        <form v-if="editing" class="gx-facts__form" @submit.prevent="save"><template v-if="parked"><label>$ a gallon <input v-model="price" class="gx-field" type="text" inputmode="decimal" maxlength="7" aria-label="Price of a gallon of diesel in dollars" placeholder="3.50"></label><button type="submit" class="gx-btn" :disabled="typed === null">Save</button></template>
+          <button v-if="direct" type="button" class="gx-btn gx-btn--tonal" @click="edit(!editing)">{{ editing ? 'Cancel' : page.price ? 'Change' : 'Type in a price' }}</button></div>
+        <small v-if="!direct">The price and the pump's gallons can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small>
+        <form v-else-if="editing" class="gx-facts__form" @submit.prevent="save"><template v-if="parked"><label>$ a gallon <input v-model="price" class="gx-field" type="text" inputmode="decimal" maxlength="7" aria-label="Price of a gallon of diesel in dollars" placeholder="3.50"></label><button type="submit" class="gx-btn" :disabled="typed === null">Save</button></template>
           <small v-else>You can type in a price when the truck is in park.</small><small v-if="parked">It counts from today on. Older drives keep the price they had.</small></form>
         <small v-if="note && told === 'price'" role="status">{{ note }}</small>
         <div class="gx-facts__pair"><p><strong>{{ number(page.mpg, 1) }}</strong> mpg<small>{{ number(page.gallons, 1) }} gallons</small></p><p><strong>{{ cents(page.cost, page.miles) }}</strong> ¢ a mile<small>{{ known(page.cost) ? money(page.cost) + ' in all' : 'needs a price' }}</small></p></div>
@@ -526,5 +529,5 @@ export const page = ({ name, title, view, check, props = {}, more = () => ({}), 
     </div>`,
 })
 export const HealthPage = page({ name: "health", title: "Truck health", view: HealthView, check: validHealth })
-export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing, bind: page => ({ note: page.saved }) })
+export const TowingPage = page({ name: "towing", title: "Towing log", view: TowingView, check: validTowing, props: { direct: { type: Boolean, default: false } }, bind: page => ({ note: page.saved, direct: page.direct }) })
 export const FuelPage = page({ name: "fuel", title: "Fuel", view: FuelView, check: validFuel, props: { direct: { type: Boolean, default: false } }, bind: page => ({ parked: page.parked, note: page.saved, direct: page.direct }) })

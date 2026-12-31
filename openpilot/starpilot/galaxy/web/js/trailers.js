@@ -36,7 +36,7 @@ export function verdict(a, b, needed) {
 export const TrailerView = {
   name: "TrailerView",
   components: { GxState, NameField },
-  props: { data: { type: Object, required: true }, trailer: { type: String, required: true }, note: { type: String, default: "" } },
+  props: { data: { type: Object, required: true }, trailer: { type: String, required: true }, direct: { type: Boolean, default: false }, note: { type: String, default: "" } },
   emits: ["drive", "trailer", "go"],
   data: () => ({ renaming: false, removed: false }),
   computed: {
@@ -71,7 +71,8 @@ export const TrailerView = {
       <section v-if="one.count" class="gx-card gx-facts__table"><h3>Highest temperatures, °F</h3><table><thead><tr><th></th><th>usual<br>drive</th><th>highest<br>so far</th><th>truck alone,<br>usual drive</th></tr></thead><tbody>
         <tr v-for="item in warm" :key="item[1]"><th>{{ item[0] }}</th><td><strong>{{ degrees(one.usual[item[1]]) }}</strong></td><td>{{ degrees(one[item[1]]) }}</td><td class="is-quiet">{{ degrees(page.alone.usual[item[1]]) }}</td></tr></tbody></table></section>
       <section v-if="drives.length" class="gx-card gx-facts__drives"><h3>{{ one.count > drives.length ? 'The newest ' + drives.length + ' of ' + one.count + ' drives' : 'Drives' }}</h3><button v-for="drive in drives" :key="drive.id" type="button" @click="$emit('drive', drive.id)"><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span><span>{{ number(drive.miles, 1) }} mi<small>{{ known(drive.cost) ? money(drive.cost) : '' }}</small></span><strong>{{ number(drive.mpg, 1) }}<em>mpg</em></strong></button></section>
-      <section class="gx-card"><NameField v-if="renaming" :start="one.name" label="Name of the trailer" @save="rename" @cancel="renaming = false" />
+      <section v-if="!direct" class="gx-card"><small>Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small></section>
+      <section v-else class="gx-card"><NameField v-if="renaming" :start="one.name" label="Name of the trailer" @save="rename" @cancel="renaming = false" />
         <div v-else class="gx-trailers__buttons"><button type="button" class="gx-btn gx-btn--tonal" @click="renaming = true">Rename</button><button type="button" class="gx-btn gx-btn--tonal" @click="remove">Remove</button></div>
         <small role="status">{{ note || 'Removing changes no numbers: its drives stay in the towing log.' }}</small></section>
     </template></div>`,
@@ -115,7 +116,7 @@ export const SideBySideView = {
 }
 
 const counted = one => !one.count ? "" : `${one.count} ${one.count === 1 ? "drive" : "drives"}, ${days(one.first, one.last)}`
-export const TrailerPage = page({ name: "trailers", title: "Trailer", view: TrailerView, check: validTrailers, props: { trailer: { type: String, required: true } },
-  bind: page => ({ trailer: page.trailer, note: page.saved }),
+export const TrailerPage = page({ name: "trailers", title: "Trailer", view: TrailerView, check: validTrailers, props: { trailer: { type: String, required: true }, direct: { type: Boolean, default: false } },
+  bind: page => ({ trailer: page.trailer, direct: page.direct, note: page.saved }),
   heading: (body, { trailer }) => { const one = body.trailers.find(item => String(item.id) === trailer); return one ? [one.name, counted(one)] : ["Trailer", ""] } })
 export const SideBySidePage = page({ name: "trailers", title: "Side by side", view: SideBySideView, check: validTrailers, heading: () => ["Side by side", "and the truck alone"] })

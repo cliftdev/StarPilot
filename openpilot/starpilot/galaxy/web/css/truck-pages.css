@@ -127,6 +127,7 @@
 .gx-trailers__day button { min-height: 44px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 14px; border: 1px solid var(--glass-border); border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container);
   font: inherit; font-size: 14px; cursor: pointer; }
 .gx-trailers__day button.is-empty { background: none; color: var(--on-surface-variant); border-style: dashed; }
+.gx-trailers__day b { min-width: 0; padding: 12px 0; color: var(--on-surface); text-align: right; overflow-wrap: anywhere; }
 .gx-trailers__pick { display: grid; gap: 8px; padding: 8px 0 12px; white-space: normal; font-weight: 400; }
 .gx-trailers__pick small { margin: 0; }
 .gx-facts__table .gx-trailers__note { display: block; margin: 0; padding-bottom: 8px; white-space: normal; font-weight: 400; }

@@ -64,6 +64,9 @@ from openpilot.starpilot.audio.downloads import SoundDownloads, SoundDownloadErr
 
 
 TRUCK_ANSWERS_S = 2.5
+# What the truck's pages can change: only in Park, and only over a direct connection. A login through the gateway is for looking.
+TRUCK_CHANGES = {'/api/truck/trailers': 'Trailers', '/api/truck/service': 'The service log', '/api/truck/fuel/pump': "The pump's gallons",
+                 '/api/truck/fuel/price': 'The price'}
 WEB = Path(__file__).resolve().parent / 'web'
 INSTANCE = secrets.token_hex(8)
 
@@ -1893,9 +1896,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
-      if path in ('/api/truck/service', '/api/truck/fuel/pump') and not self.direct_local():
-        what = 'The service log can' if path == '/api/truck/service' else "The pump's gallons can"
-        self.json(403, {'error': f'{what} only be changed with a direct connection to the comma', 'code': 'local_only'})
+      if path in TRUCK_CHANGES and not self.direct_local():
+        self.json(403, {'error': f'{TRUCK_CHANGES[path]} can only be changed with a direct connection to the comma', 'code': 'local_only'})
         return
       if path == '/api/starport/upload':
         if not self.require_session():
@@ -2106,7 +2108,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         try:
           if not (trips_owner().permitted() or (truck_status()['values'] or {}).get('gear') == 'P'):
-            raise PermissionError('The price can be changed while the truck is parked')
+            raise PermissionError(TRUCK_CHANGES[path] + ' can be changed while the truck is parked')
           result = truck_pages_owner().price(payload)
         except PermissionError as error:
           self.json(409, {'error': str(error)})
@@ -2124,8 +2126,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           values = truck_now()['values'] or {}
           # Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows.
           if values.get('gear') != 'P' and (values.get('gear') is not None or not trips_owner().permitted()):
-            what = {'/api/truck/trailers': 'Trailers', '/api/truck/service': 'The service log'}.get(path, "The pump's gallons")
-            raise PermissionError(what + ' can be changed while the truck is parked')
+            raise PermissionError(TRUCK_CHANGES[path] + ' can be changed while the truck is parked')
           pages, odometer = truck_pages_owner(), values.get('odometerMiles')
           result = (pages.pumped(payload) if path == '/api/truck/fuel/pump' else
                     pages.service(payload, odometer) if path == '/api/truck/service' else pages.trailer(payload, odometer))
