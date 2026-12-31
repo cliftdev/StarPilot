@@ -1,6 +1,8 @@
 """Long trips: made-up journeys with known answers. There is no real one among the recorded drives, only ordinary days."""
 
 import ast
+import hashlib
+from itertools import pairwise
 import json
 import math
 from pathlib import Path
@@ -10,16 +12,17 @@ import types
 import unittest
 from zoneinfo import ZoneInfo
 
-from openpilot.starpilot.galaxy.long_trips import MAX_TRIPS, _level, detail, find, longest_days, overview, parse_course
+from openpilot.starpilot.galaxy.long_trips import LONGEST_S, MAX_TRIPS, _level, detail, find, longest_days, overview, parse_course
 from openpilot.starpilot.galaxy.tests.test_trip_log import drive, event, name, report, trip
 from openpilot.starpilot.galaxy.tests.test_truck_pages import day, part, truck
 from openpilot.starpilot.galaxy.trip_log import TripLog, parse_record
-from openpilot.starpilot.galaxy.trip_summary import TripSummary
+from openpilot.starpilot.galaxy.trip_summary import TRIP_VERSION, TripSummary
 from openpilot.starpilot.galaxy.truck_course import CELL_MILES, FEET, GENTLE, MAX_STOPS, POINTS, TOO_STEEP, Course, gentle
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.galaxy.truck_pages import TruckPages, _mpg, _split, drives
 
 ZONE = ZoneInfo('America/Boise')
+COURSES = {6: 'b6293c9c2d716246'}  # what truck_course makes of a made-up hill, by TRIP_VERSION
 TOOLS = {'mpg': _mpg, 'money': lambda own: None, 'split': _split}
 
 
@@ -71,9 +74,49 @@ class RuleTest(unittest.TestCase):
     self.assertEqual(spans(road((0, 8, 200), (2, 9, 5), (9, 9, 200))), [(1, 1), (3, 3)])
 
   def test_what_it_gets_wrong(self):
-    # Two trips from home within four days look like one. Two 45 mile days don't count at all.
+    # Two trips from home within four days look like one. Days with 90 and 45 miles in short drives don't count at all.
     self.assertEqual(spans(road((0, 8, 120), (1, 7, 12.6), (2, 8, 120))), [(1, 3)])
     self.assertEqual(spans(road((0, 8, 45), (0, 13, 45), (1, 8, 45))), [])
+
+  def test_a_day_of_100_miles_is_a_trip_however_long_its_stops_were(self):
+    self.assertEqual(spans(road((0, 8, 45), (0, 12, 40), (0, 16, 45))), [(1, 3)])
+    self.assertEqual(spans(road((0, 8, 30), (0, 12, 30), (0, 16, 39.9))), [])
+    # Its long stretches alone would make 60, so it is the whole day. With 100 of their own they are the trip, and the errands aren't.
+    self.assertEqual(spans(road((0, 6, 5), (0, 9, 60), (0, 13, 20), (0, 17, 20), (1, 9, 4))), [(1, 4)])
+    self.assertEqual(spans(road((0, 5, 15), (0, 9, 60), (0, 13, 60), (0, 19, 15))), [(2, 3)])
+    # Together with the other days: the long day there, a night, the way back in one go.
+    self.assertEqual(spans(road((0, 8, 45), (0, 12, 45), (0, 16, 45), (1, 9, 5), (2, 9, 70), (3, 9, 12))), [(1, 5)])
+    self.assertEqual(spans(road((0, 8, 45), (0, 12, 45), (0, 16, 45), (6, 9, 70))), [(1, 3)])
+    # A stretch over midnight is there once.
+    self.assertEqual(spans(road((0, 10, 40), (0, 15, 30), (0, 23.5, 70), (1, 6, 60), (1, 12, 30))), [(1, 4)])
+
+  def test_a_wrong_clock_makes_no_long_day(self):
+    trips = road((0, 8, 12), (0, 12, 12), (0, 16, 12))
+    self.assertEqual(spans(trips), [])
+    for own in trips[2:]:  # really weeks later, with a clock that was behind
+      own['counterStart'], own['counterEnd'] = own['counterStart'] + 9000, own['counterEnd'] + 9000
+    self.assertEqual(spans(trips), [])
+    # A drive without any time only got its day from the next one.
+    self.assertEqual(spans(road((0, 8, 40), (0, 12, 40), (0, 16, 40), untimed=(0,))), [])
+    # Miles without a recording count, if there was time for them.
+    trips = road((0, 8, 45), (0, 16, 30))
+    trips[1]['counterStart'], trips[1]['counterEnd'] = trips[1]['counterStart'] + 300, trips[1]['counterEnd'] + 300
+    self.assertEqual(spans(trips), [(1, 2)])
+
+  def test_a_trip_ends_after_16_days(self):
+    # Two weeks off, with the weekends before and after.
+    self.assertEqual(spans(road((0, 17, 200), (3, 9, 90), (6, 9, 60), (9, 9, 60), (12, 9, 90), (15.5, 9, 200))), [(1, 6)])
+    # 60 miles every three days, for ten months.
+    every = road(*((number * 3, 9 + number % 5 / 2, 60) for number in range(100)))
+    found = find(every)
+    self.assertTrue(found)
+    for first, last in found:
+      self.assertLessEqual(every[last]['when'] + every[last]['seconds'] - every[first]['when'], LONGEST_S)
+    self.assertTrue(all(before[1] < after[0] for before, after in pairwise(found)))
+    # It's cut where the truck stood longest, and what is found doesn't change with the next drive.
+    row = road(*((day_, 9, 60) for day_ in (0, 2, 4, 6, 9.5, 11, 13, 15, 17)))
+    self.assertEqual(spans(row), [(1, 4), (5, 9)])
+    self.assertEqual(spans(row[:-1]), [(1, 8)])
 
   def test_without_a_clock_the_trucks_own_minutes_count(self):
     self.assertEqual(spans(road((0, 8, 60), (0, 9.5, 60), (1, 8, 5), untimed=(1,))), [(1, 2)])
@@ -83,6 +126,10 @@ class RuleTest(unittest.TestCase):
     trips = road((0, 8, 30), (0, 15, 10), (1, 8, 15), (2, 8, 200), (3, 8, 25))
     self.assertEqual(find(trips), [(3, 3)])
     self.assertEqual(longest_days(trips, {3}), [(0, 1), (4, 4)])
+    # Errands before and after a trip: that day is there already.
+    trips = road((0, 5, 30), (0, 9, 60), (0, 13, 60), (0, 19, 30), (1, 9, 25))
+    page = overview(trips, None, ZONE, **TOOLS)
+    self.assertEqual(([own['miles'] for own in page['trips']], [own['miles'] for own in page['days']]), ([120.0], [25.0]))
 
 
 class DetailTest(unittest.TestCase):
@@ -166,6 +213,9 @@ class DetailTest(unittest.TestCase):
     heights = [point[1] for point in own['line']]
     self.assertLess(max(abs(after - before) for before, after in zip(heights, heights[1:], strict=False)), 40)
     self.assertAlmostEqual(own['road']['highFeet'], 5300 + 1190, delta=110)
+    # The steepest place down of a road that only climbs isn't one.
+    climbs = detail(road((0, 8, 60), courses={0: first | {'down': [.4, 3.0], 'descent': None}}), ZONE, **TOOLS)['road']
+    self.assertEqual((climbs['up'], climbs['down']), ([4.2, 3.0], None))
     # With 30 miles nobody recorded in between, each drive keeps its own height.
     level = second | {'startFeet': 7000, 'points': [[point[0], 7000, *point[2:]] for point in second['points']]}
     apart = road((0, 8, 60), (0, 10, 60), courses={0: first, 1: level})
@@ -204,12 +254,13 @@ class DetailTest(unittest.TestCase):
 
 
 class CourseTest(unittest.TestCase):
-  def drive(self, course, miles, *, percent=0.0, mph=60, tow=False, feet=None):
+  def drive(self, course, miles, *, percent=0.0, mph=60, tow=False, lean=TOO_STEEP, gps=True):
     step = .1
     for index in range(round(miles / mph * 3600 / step)):
-      course.pose(math.asin(percent / 100 + TOO_STEEP))
-      if feet is not None:
-        course.height(feet(course.miles))
+      course.pose(math.asin(percent / 100 + lean))
+      self.feet = getattr(self, 'feet', 4000) + percent / 100 * mph * step / 3600 * FEET
+      if gps:
+        course.height(self.feet)
       course.fast(step, mph * step / 3600, 'D', tow)
       if index % 10 == 0:
         course.slow({'coolantF': 190, 'oilF': None, 'transmissionF': 160})
@@ -226,13 +277,67 @@ class CourseTest(unittest.TestCase):
     self.assertAlmostEqual(result['climb'][1], (15 + .6 + 12) / 5.6, delta=.4)
     self.assertAlmostEqual(result['climb'][2], 2, delta=.3)
     self.assertAlmostEqual(result['descent'][0], 2, delta=.3)
-    self.assertIsNone(result['startFeet'])  # the pitch alone is no height
+
+  def test_the_pitch_alone_is_no_height_and_no_grade(self):
+    course = Course()
+    self.drive(course, 12, percent=5, gps=False)
+    result = course.result()
+    self.assertEqual([result[key] for key in ('up', 'down', 'climb', 'descent', 'startFeet')], [None] * 5)
     self.assertTrue(all(point[1] is None for point in result['points']))
+    # With less than three miles of it the height is there, but how much the pitch leans is only a guess.
+    for miles, known in ((2.5, False), (3.5, True)):
+      course = Course()
+      self.drive(course, miles, percent=5)
+      self.drive(course, 6, percent=5, gps=False)
+      self.assertEqual((course.result()['up'] is not None, course.result()['startFeet'] is not None), (known, True), miles)
+
+  def test_every_drive_leans_by_its_own_amount(self):
+    for lean in (.0001, .0063, .0127, .0174, .025):
+      for miles in (4, 24, 72):
+        with self.subTest(lean=lean, miles=miles):
+          course = Course()
+          for _ in range(miles // 4):
+            for percent in (0, 3, -3, 1):
+              self.drive(course, 1, percent=percent, lean=lean)
+          result, heights = course.result(), course.heights()
+          self.assertAlmostEqual(result['up'][0], 3, delta=.1)
+          self.assertAlmostEqual(result['down'][0], -3, delta=.1)
+          self.assertAlmostEqual(heights[-1] - heights[0], miles / 4 * .01 * FEET, delta=15)
+    # And it changes on the way, by half a percent in ten miles at most in the recorded drives.
+    course = Course()
+    for mile in range(60):
+      self.drive(course, 1, percent=(2, -2)[mile % 2], lean=.005 + mile * .0005)
+    way, _, good = course._way()
+    grades = [(after - before) / (5 * CELL_MILES * FEET) * 100 for before, after in zip(way[:596], way[5:601], strict=True)]
+    self.assertTrue(all(good))
+    self.assertLess(max(map(abs, grades)), 2.5)
+    self.assertLess(abs(sum(grades[-100:]) / 100), .4)
+
+  def test_no_grade_where_gps_says_something_else(self):
+    """A hard start once looked like 4% uphill for half a mile, on a flat road."""
+    for wrong in (.04, .06, -.04):
+      course = Course()
+      for miles, percent, extra in ((3, 0, 0), (.5, 0, wrong), (3, 0, 0), (1, 2, 0), (3, 0, 0)):
+        self.drive(course, miles, percent=percent, lean=TOO_STEEP + extra)
+      self.assertAlmostEqual(course.result()['up'][0], 2, delta=.5, msg=wrong)
+      self.assertGreater(course.result()['down'][0], -.6, wrong)
+      self.assertIsNone(course.result()['climb'])
+
+  def test_where_gps_was_gone_for_long_there_is_no_grade(self):
+    course = Course()
+    self.drive(course, 12)
+    self.drive(course, 30, percent=6, gps=False)
+    self.drive(course, 12, percent=2)
+    result = course.result()
+    self.assertAlmostEqual(result['down'][0], 0, delta=.2)
+    _, heights, good = course._way()
+    self.assertEqual((good[60], good[270], good[500]), (True, False, True))
+    self.assertEqual((heights[60] is None, heights[270] is None, heights[500] is None), (False, True, False))
 
   def test_flat_and_without_a_pitch(self):
     course = Course()
     self.drive(course, 3, percent=1)
-    self.assertEqual((course.result()['climb'], course.result()['descent']), (None, None))
+    self.assertEqual((course.result()['up'][0], course.result()['climb'], course.result()['descent']), (1.0, None, None))
     blind = Course()
     blind.fast(.1, 0.0, 'P', False)
     for _ in range(4000):
@@ -249,11 +354,11 @@ class CourseTest(unittest.TestCase):
       if (feet := wrong(course.miles, real(course.miles))) is not None:
         course.height(feet)
       for _step in range(10):
-        course.pose(math.asin(up / 100 + TOO_STEEP + .002))  # and a little too much, as on every drive
+        course.pose(math.asin(up / 100 + TOO_STEEP + .008))  # and more than usual, as on the newest recorded drives
         course.fast(.1, 1 / 600, 'D', False)
     heights = course.heights()
     errors = [abs(feet - real(min(miles, index * CELL_MILES))) for index, feet in enumerate(heights) if feet is not None]
-    way = [0.0, *(cell[1] for cell in course.cells)]
+    way = course._way()[0][:len(course.cells) + 1]
     steps = [abs((heights[index + 1] - heights[index]) - (way[index + 1] - way[index])) / (CELL_MILES * FEET)
              for index in range(len(way) - 1) if None not in heights[index:index + 2]]
     return course.result(), errors, max(steps, default=0.0), heights
@@ -264,9 +369,8 @@ class CourseTest(unittest.TestCase):
     self.assertAlmostEqual(result['startFeet'], 4000, delta=60)
     self.assertAlmostEqual(max(point[1] for point in result['points']), 4000 + 6 * .04 * FEET, delta=90)
 
-  def test_a_bad_gps_draws_no_cliff_and_changes_no_grade(self):
-    expected, _, _, _ = self.hill(lambda at, real: None)
-    self.assertIsNone(expected['startFeet'])
+  def test_a_bad_gps_draws_no_cliff_and_changes_no_grade_much(self):
+    self.assertEqual([self.hill(lambda at, real: None)[0][key] for key in ('startFeet', 'up', 'down')], [None] * 3)
     for text, wrong, most in (
         ('a start that is wrong', lambda at, real: real + 1000 * (at < 1.5), 90),
         ('no fix at the start', lambda at, real: real if at > 4 else None, 90),
@@ -279,14 +383,22 @@ class CourseTest(unittest.TestCase):
         result, errors, steepest, heights = self.hill(wrong)
         self.assertLess(max(errors), most)
         self.assertLessEqual(steepest, GENTLE + 1e-6)
-        self.assertNotIn(None, heights)
-        self.assertEqual([result[key] for key in ('up', 'down', 'climb', 'descent')], [expected[key] for key in ('up', 'down', 'climb', 'descent')])
+        self.assertNotIn(None, heights[11:])  # at the start it's more than three miles to the first fix in one of them
+        for key, percent in (('up', 4), ('down', -4)):
+          self.assertAlmostEqual(result[key][0], percent, delta=.5)
+          if text not in ('jumps all the time', 'slowly coming right'):  # miles of the climb have no grade then
+            self.assertAlmostEqual(result['climb' if percent > 0 else 'descent'][0], 6, delta=.5)
 
   def test_far_from_any_fix_the_height_is_unknown(self):
     result, _, _, heights = self.hill(lambda at, real: real if at < 3 else None)
-    self.assertEqual([feet is not None for feet in (heights[0], heights[79], heights[82], heights[-1])], [True, True, False, False])
+    self.assertEqual([feet is not None for feet in (heights[0], heights[59], heights[62], heights[-1])], [True, True, False, False])
     self.assertIsNone(result['points'][-1][1])
     self.assertEqual(self.hill(lambda at, real: real if at < .3 else None)[0]['startFeet'], None)  # three cells prove nothing
+
+  def test_other_grades_or_heights_need_another_version(self):
+    """The comma only reads its old drives once more when TRIP_VERSION in trip_summary.py goes up. So: raise it, then put the new number here."""
+    result, _, _, _ = self.hill(lambda at, real: real + 60 * math.sin(at * 5) + 9 * at if not 4 < at < 5 else None)
+    self.assertEqual(hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:16], COURSES.get(TRIP_VERSION), self._testMethodDoc)
 
   def test_gentle(self):
     self.assertEqual(gentle([0, 1, 2, 3], [5, 5, 5, 5], .1), [5, 5, 5, 5])

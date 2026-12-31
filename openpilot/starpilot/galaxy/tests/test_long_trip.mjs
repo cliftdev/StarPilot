@@ -51,6 +51,33 @@ assert.deepEqual(view.lists.map(item => item[0]), ["Long trips", "Other long day
 assert.deepEqual(bound(LongTripView, { data: answer(page({ trips: [] })), chosen: "height" }).lists.map(item => item[0]), ["Longest days"])
 assert.deepEqual(bound(LongTripView, { data: answer(), chosen: "coolant" }).points, [{ name: "209°", mile: 120, value: 209 }])
 
+// Names in the chart never cover each other, the other dot or the numbers of the stops, and stay inside. As on the real mountain: both near the right edge.
+{
+  const heights = Array.from({ length: 60 }, (_, index) => [(index + 1) * 2, 4200 + 45 * Math.min(index, 100 - index), 60, 190, 170, 0])
+  const chart = points => bound(RoadLine, { ...own, line: LINES[0], trip: shown({ line: heights }), points: points.map(([name, mile, value]) => ({ name, mile, value, left: name.endsWith("up") })) })
+  const box = name => { const width = name.name.length * 7, from = name.text - { end: width, middle: width / 2, start: 0 }[name.side]; return [from, from + width, name.line - 11, name.line + 3] }
+  const apart = (one, other) => one[0] >= other[1] || one[1] <= other[0] || one[2] >= other[3] || one[3] <= other[2]
+  let left = 0
+  for (let up = 0; up <= 120; up += 3) for (let down = 0; down <= 120; down += 3) for (const [high, low] of [[6800, 6700], [4300, 6800], [4250, 4250]]) {
+    const names = chart([["6% up", up, high], ["7% down", down, low]]).names, drawn = names.filter(name => name.text !== null), boxes = drawn.map(box)
+    left += names.length - drawn.length
+    for (const own of boxes) assert.ok(own[0] >= 40 && own[1] <= 356 && own[2] >= 17 && own[3] <= 170, `${up} ${down} ${own}`)
+    if (boxes.length === 2) assert.ok(apart(...boxes), `${up} ${down}`)
+    drawn.forEach((name, index) => names.forEach(other => other === name || assert.ok(apart(boxes[index], [other.x - 4, other.x + 4, other.y - 4, other.y + 4]), `${up} ${down}`)))
+  }
+  assert.equal(left, 0, "there is room for both everywhere")
+  const [climb, descent] = chart([["6% up", 30, 5000], ["7% down", 80, 5000]]).names
+  assert.deepEqual([climb.side, descent.side, climb.line - climb.y, descent.line - descent.y], ["end", "start", -4, -4])
+  // The real mountain: the top near the right edge. Both names are off the line, and each is nearer to its own dot.
+  const top = Array.from({ length: 52 }, (_, index) => { const mile = (index + 1) / 2; return [mile, mile < 10 ? 4200 : mile < 22 ? 4200 + (mile - 10) * 230 : 6960 - (mile - 22) * 230, 60, 190, 170, 0] })
+  const real = bound(RoadLine, { ...own, line: LINES[0], trip: shown({ miles: 26, line: top }), points: [{ name: "6% up", mile: 21, value: 6730, left: true }, { name: "7% down", mile: 23, value: 6730, left: false }] })
+  for (const [index, name] of real.names.entries()) {
+    const [from, to, high, low] = box(name), far = dot => Math.hypot((from + to) / 2 - dot.x, (high + low) / 2 - dot.y)
+    assert.ok(far(name) < far(real.names[1 - index]), name.name)
+    for (const point of top) assert.ok(!(real.x(point[0]) > from && real.x(point[0]) < to && real.y(point[1]) > high && real.y(point[1]) < low), name.name)
+  }
+}
+
 // Drawn: the grades are there without a height, and only what is known.
 {
   const { compile } = await import("../web/vendor/vue/vue.esm-browser.js")
@@ -61,6 +88,7 @@ assert.deepEqual(bound(LongTripView, { data: answer(), chosen: "coolant" }).poin
   assert.doesNotMatch(drawn, /Height|Longest climb/)
   assert.match(draw(shown({ road: { ...shown().road, lowFeet: 5180, highFeet: 8040 } })), /8,000 ft.*lowest 5,200 ft/s)
   assert.doesNotMatch(draw(shown({ road: { ...shown().road, up: null, down: null } })), /Steepest|Grades/)
+  assert.match(draw(shown({ road: { ...shown().road, up: null, down: null, descent: null, lowFeet: 4180, highFeet: 4310 } })), /4,300 ft/)
 }
 
 // Quiet, reachable, and nothing about places.

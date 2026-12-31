@@ -4,8 +4,12 @@ What a long trip is, tried on 93 recorded drives of seven weeks. None of them is
 without a stop of more than two hours was 46. So the limits stay clear of ordinary days, and only made-up trips have shown that they find one:
 - a stretch is drives with stops of at most two hours in between: fuel, a meal
 - a stretch of 50 miles or more is a long one. A commute isn't, so it isn't part of a trip that begins after work
-- long stretches with less than four days from one to the next are one trip, with everything in between: the night in a hotel, the days there, the way back
-- it is a long trip when its long stretches make 100 miles together
+- a day of 100 miles or more counts too, however long its stops were. It is the whole day then, unless its long stretches make 100 miles by themselves
+- long stretches and such days with less than four days from one to the next are one trip, with everything in between: the night in a hotel, the days
+  there, the way back
+- it is a long trip when these make 100 miles together
+- it lasts 16 days at most: two weeks off with the weekends before and after. Somebody who drives 50 miles every few days for longer isn't on a trip. Such
+  a row is cut where the truck stood longest, and again until every part is short enough
 The comma knows no places, so it can't tell a hotel from home: two long trips within four days look like one. A stay of four days or more makes two.
 """
 
@@ -20,7 +24,8 @@ from openpilot.starpilot.galaxy.truck_course import FEET, gentle
 
 STRETCH_STOP_S = 2 * 3600
 STRETCH_MILES, TRIP_MILES = 50, 100
-APART_S = 4 * 86400
+APART_S, LONGEST_S = 4 * 86400, 16 * 86400
+MAX_MISSING_MPH = 80  # miles without a recording count for a day if they can be driven in the time between, or one of the clocks was wrong
 DAYS, MIN_DAY_MILES, MAX_TRIPS = 5, 20, 50
 SAME_STAND_S = 180.0  # the comma can begin a new recording while the truck runs. The minutes it stood before are the same then
 EDGE_MILES = .15  # a wait in Park before the first or after the last mile belongs to the stop next to it
@@ -28,6 +33,7 @@ FILL_NEAR_MILES = .4
 FILL_GALLONS = 5.0
 LINE_POINTS = 240
 MIN_CLIMB_MILES = 1.0  # less is a bridge
+MIN_GRADE = .5  # percent: less is flat
 LEVEL, MISSING_MILES = .005, .3
 HEAT = (('coolant', 'coolantF', 'coolantMaxF'), ('oil', 'oilF', 'oilMaxF'), ('transmission', 'transmissionF', 'transmissionMaxF'))
 
@@ -53,28 +59,64 @@ def miles_between(first: dict, last: dict, drives: list[dict]) -> float:
   return sum(trip['miles'] for trip in drives)
 
 
-def find(trips: list[dict], stop_s=STRETCH_STOP_S, stretch=STRETCH_MILES, together=TRIP_MILES, apart_s=APART_S) -> list[tuple[int, int]]:
+def _day_miles(drives: list[dict]) -> float:
+  """Of the drives of one day. A drive with a wrong clock can be among them, and the odometer would count weeks."""
+  for before, after in pairwise(drives):
+    if None not in (before['counterEnd'], after['counterStart']):
+      missing = (after['counterStart'] - before['counterEnd']) / 10
+      if not 0 <= missing <= max(.3, (after['when'] - ended(before)) / 3600 * MAX_MISSING_MPH):
+        return sum(trip['miles'] for trip in drives)
+  return miles_between(drives[0], drives[-1], drives)
+
+
+def _parts(trips: list[dict], stop_s: float, stretch: float, together: float) -> list[tuple[int, int]]:
+  """What makes a trip: the long stretches, and the long days that have too few of them. First and last drive, never one within another."""
+  borders = [0, *(index + 1 for index, (before, after) in enumerate(pairwise(trips)) if stand(before, after) > stop_s), len(trips)]
+  long = [(first, end - 1, miles) for first, end in pairwise(borders) if (miles := miles_between(trips[first], trips[end - 1], trips[first:end])) >= stretch]
+  days: dict = {}
+  for index, trip in enumerate(trips):
+    if trip['time'] is not None:  # another drive's day is only a guess
+      days.setdefault(trip['day'], []).append(index)
+  found = [(first, last) for first, last, _ in long]
+  for own in days.values():
+    first, last = own[0], own[-1]
+    if (_day_miles(trips[first:last + 1]) >= together and
+        sum(miles for begin, end, miles in long if begin <= last and end >= first) < together):
+      found.append((first, last))
+  result: list[tuple[int, int]] = []
+  for first, last in sorted(found):
+    if result and first <= result[-1][1]:
+      result[-1] = result[-1][0], max(last, result[-1][1])
+    else:
+      result.append((first, last))
+  return result
+
+
+def find(trips: list[dict], stop_s=STRETCH_STOP_S, stretch=STRETCH_MILES, together=TRIP_MILES, apart_s=APART_S, longest_s=LONGEST_S) -> list[tuple[int, int]]:
   """The first and the last drive of each long trip, oldest first."""
   if not trips:
     return []
-  borders = [0, *(index + 1 for index, (before, after) in enumerate(pairwise(trips)) if stand(before, after) > stop_s), len(trips)]
-  long = [(first, end - 1, miles) for first, end in pairwise(borders) if (miles := miles_between(trips[first], trips[end - 1], trips[first:end])) >= stretch]
-  found: list[list] = []
-  for first, last, miles in long:
-    if found and trips[first]['when'] - ended(trips[found[-1][1]]) < apart_s:
-      found[-1][1:] = last, found[-1][2] + miles
-    else:
-      found.append([first, last, miles])
-  return [(first, last) for first, last, miles in found if miles >= together]
+  parts = _parts(trips, stop_s, stretch, together)
+  apart = [trips[after[0]]['when'] - ended(trips[before[1]]) for before, after in pairwise(parts)]
+  borders = [0, *(index + 1 for index, seconds in enumerate(apart) if seconds >= apart_s), len(parts)]
+  rows, result = [row for row in pairwise(borders) if row[0] < row[1]][::-1], []
+  while rows:
+    first, end = rows.pop()
+    if end - first > 1 and ended(trips[parts[end - 1][1]]) - trips[parts[first][0]]['when'] > longest_s:
+      cut = max(range(first, end - 1), key=lambda index: apart[index]) + 1
+      rows += [(cut, end), (first, cut)]
+    elif sum(miles_between(trips[begin], trips[last], trips[begin:last + 1]) for begin, last in parts[first:end]) >= together:
+      result.append((parts[first][0], parts[end - 1][1]))
+  return result
 
 
 def longest_days(trips: list[dict], used: set[int]) -> list[tuple[int, int]]:
-  """The days with the most miles outside of long trips, so the page has something to show before the first one."""
+  """The days with the most miles, so the page has something to show before the first long trip. A day with one is left out: it would be there twice."""
   days: dict = {}
   for index, trip in enumerate(trips):
-    if index not in used:
-      days.setdefault(trip['day'], []).append(index)
-  ranked = sorted(((miles_between(trips[own[0]], trips[own[-1]], [trips[index] for index in own]), own[0], own[-1]) for own in days.values()), reverse=True)
+    days.setdefault(trip['day'], []).append(index)
+  ranked = sorted(((miles_between(trips[own[0]], trips[own[-1]], [trips[index] for index in own]), own[0], own[-1])
+                   for own in days.values() if used.isdisjoint(own)), reverse=True)
   return [(first, last) for miles, first, last in ranked[:DAYS] if miles >= MIN_DAY_MILES]
 
 
@@ -140,7 +182,8 @@ def _road(drives, places) -> dict:
   known = [(places[trip['id']]['mile'], places[trip['id']]['course']) for trip in drives if places[trip['id']]['course'] is not None]
   best = lambda key, rank: max(((rank(course[key]), [*course[key][:-1], round(mile + course[key][-1], 1)]) for mile, course in known if course[key]),  # noqa: E731
                                key=lambda item: item[0], default=(None, None))[1]
-  return {'up': best('up', lambda value: value[0]), 'down': best('down', lambda value: -value[0]),
+  steep = lambda value, sign: value if value is not None and value[0] * sign >= MIN_GRADE else None  # noqa: E731 the steepest place down of a climb goes up
+  return {'up': steep(best('up', lambda value: value[0]), 1), 'down': steep(best('down', lambda value: -value[0]), -1),
           **{key: value if (value := best(key, lambda value: value[0])) is not None and value[0] >= MIN_CLIMB_MILES else None for key in ('climb', 'descent')}}
 
 

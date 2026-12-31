@@ -74,16 +74,34 @@ export const RoadLine = {
     },
     // Two stops next to each other: the second number would cover the first.
     pins() { let last = -99; return this.stops.map(stop => { const x = this.x(Math.min(stop.mile, this.end)), clear = x - last >= 17; if (clear) last = x; return { ...stop, x, clear } }) },
+    // Each name by its dot, a climb's first on its left: clear of the other dots and names and the numbers of the stops, and off the line where that's possible.
+    names() {
+      const dots = this.points.map(point => ({ ...point, x: this.x(point.mile), y: this.y(point.value) })), taken = dots.map(dot => [dot.x - 6, dot.x + 6, dot.y - 6, dot.y + 6])
+      const road = this.trip.line.filter(point => known(point[this.line.column])).map(point => [this.x(point[0]), this.y(point[this.line.column])])
+      const meets = (box, other) => box[0] < other[1] && box[1] > other[0] && box[2] < other[3] && box[3] > other[2]
+      const crossed = box => road.some(([x, y], index) => { const [before, height] = road[Math.max(0, index - 1)]; return meets(box, [Math.min(before, x), Math.max(before, x) + .1, Math.min(height, y), Math.max(height, y) + .1]) })
+      return dots.map((dot, index) => {
+        const width = dot.name.length * 7, sides = dot.left ? ["end", "start", "middle"] : ["start", "end", "middle"]
+        const places = [-4, 14, 26, 38, 50, -20, -34, -48, 70, 90].flatMap(down => sides.map(side => [side, down])).filter(([side, down]) => side !== "middle" || down > 20 || down < -10)
+        const free = places.map(([side, down]) => {
+          const text = side === "end" ? dot.x - 9 : side === "start" ? dot.x + 9 : dot.x, from = side === "end" ? text - width : side === "start" ? text : text - width / 2
+          return { ...dot, text, line: dot.y + down, side, box: [from, from + width, dot.y + down - 11, dot.y + down + 3] }
+        }).filter(({ box }) => box[0] >= 40 && box[1] <= 354 && box[2] >= 18 && box[3] <= BOTTOM - 4 && !taken.some((other, at) => at !== index && meets(box, other)))
+        const best = free.find(({ box }) => !crossed(box)) ?? free[0] ?? { ...dot, text: null }
+        if (best.box) taken.push(best.box)
+        return best
+      })
+    },
   },
-  // Beside the climb, not on it.
-  methods: { number, left(point) { const x = this.x(point.mile); return x > 290 || Boolean(point.left) && x > 110 }, x(mile) { return 40 + mile / this.end * 308 }, y(value) { return 24 + (this.range.high - value) / (this.range.high - this.range.low) * (BOTTOM - 30) } },
+  methods: { number, x(mile) { return 40 + mile / this.end * 308 }, y(value) { return 24 + (this.range.high - value) / (this.range.high - this.range.low) * (BOTTOM - 30) } },
   template: `<svg v-if="range" class="gx-facts__chart gx-long__chart" viewBox="0 0 356 190" role="img" :aria-label="line.name + ' along the trip, ' + number(range.low) + ' to ' + number(range.high) + ' ' + line.unit">
     <g v-for="tick in range.ticks" :key="tick"><line x1="40" x2="348" :y1="y(tick)" :y2="y(tick)" class="is-grid" /><text x="34" :y="y(tick) + 4" text-anchor="end">{{ number(tick) }}</text></g>
     <line v-for="pin in pins" :key="'line ' + pin.number" :x1="pin.x" :x2="pin.x" y1="16" y2="170" class="is-stop" />
     <path v-if="area" :d="area" class="is-area" /><path :d="path" class="is-line" />
     <rect v-for="part in towed" :key="part.from" :x="x(part.from)" :width="Math.max(1, x(part.to) - x(part.from))" y="167" height="4" rx="2" class="is-tow" />
     <g v-for="pin in pins" :key="pin.number"><template v-if="pin.clear"><circle :cx="pin.x" cy="9" r="8.5" class="is-pin" /><text :x="pin.x" y="13" text-anchor="middle" class="is-pin">{{ pin.number }}</text></template></g>
-    <g v-for="point in points" :key="point.name"><circle :cx="x(point.mile)" :cy="y(point.value)" r="4.5" class="is-top" /><text :x="x(point.mile) + (left(point) ? -9 : 9)" :y="y(point.value) - 4" :text-anchor="left(point) ? 'end' : 'start'" class="is-top">{{ point.name }}</text></g>
+    <circle v-for="point in names" :key="'dot ' + point.name" :cx="point.x" :cy="point.y" r="4.5" class="is-top" />
+    <template v-for="point in names" :key="point.name"><text v-if="point.text !== null" :x="point.text" :y="point.line" :text-anchor="point.side" class="is-top">{{ point.name }}</text></template>
     <text v-for="mile in miles" :key="'mile ' + mile" :x="x(mile)" y="186" text-anchor="middle">{{ mile }}</text></svg>`,
 }
 
@@ -115,7 +133,7 @@ export const LongTripView = {
     mark(mark) { return [known(mark.mile) ? `mile ${number(mark.mile)}` : "", clock(this.trip.first, mark.time)].filter(Boolean).join(", ") } },
   template: `
     <div class="gx-facts gx-trips gx-long">
-      <section v-if="!page.trips.length" class="gx-card"><h3>No long trip yet</h3><small>{{ page.needed.miles }} miles or more show up here by themselves, with their stops, nights and the way back. Until then, your longest days.</small></section>
+      <section v-if="!page.trips.length" class="gx-card"><h3>No long trip yet</h3><small>A trip or a day of {{ page.needed.miles }} miles or more shows up here by itself, with its stops, nights and the way back. Until then, your longest days.</small></section>
       <template v-if="trip">
       <section class="gx-card"><header class="gx-facts__head"><h3>{{ when(trip) }}</h3><span>{{ clock(trip.first, trip.start) }}{{ trip.end ? ' to ' + clock(trip.last, trip.end) : '' }}</span></header>
         <p class="gx-facts__hero"><strong>{{ number(trip.miles) }}</strong> mi</p>
@@ -134,12 +152,12 @@ export const LongTripView = {
           <li v-if="row.stop" class="is-stop"><b>{{ row.stop.number }}</b><p><strong>{{ spell(row.stop.seconds) }}</strong><span>{{ row.stop.time ? 'from ' + clock(row.day, row.stop.time) : '' }}</span></p><small v-if="row.stop.filled">Filled up {{ number(row.stop.filled) }} gal</small></li>
         </template></ol></section>
       <section class="gx-card"><h3>Hottest</h3><div class="gx-long__list"><p v-for="item in heats" :key="item[0]"><span>{{ item[0] }}</span><strong>{{ item[1] ? item[1].value + ' °F' : '—' }}</strong><small>{{ heat(item[1]) }}</small></p></div></section>
-      <section v-if="trip.road.up || trip.road.down" class="gx-card"><h3>The road</h3><div class="gx-long__list">
+      <section v-if="trip.road.up || trip.road.down || known(trip.road.highFeet)" class="gx-card"><h3>The road</h3><div class="gx-long__list">
         <p v-if="trip.road.up"><span>Steepest up</span><strong>{{ slope(trip.road.up) }}</strong><small>at mile {{ number(trip.road.up[1]) }}</small></p>
         <p v-if="trip.road.climb"><span>Longest climb</span><strong>{{ number(trip.road.climb[0], 1) }} mi</strong><small>{{ slope(trip.road.climb) }} from mile {{ number(trip.road.climb[2]) }}</small></p>
         <p v-if="trip.road.down"><span>Steepest down</span><strong>{{ slope(trip.road.down) }}</strong><small>at mile {{ number(trip.road.down[1]) }}</small></p>
         <p v-if="trip.road.descent"><span>Longest downhill</span><strong>{{ number(trip.road.descent[0], 1) }} mi</strong><small>{{ slope(trip.road.descent) }} from mile {{ number(trip.road.descent[2]) }}</small></p>
-        <p v-if="known(trip.road.highFeet)"><span>Height</span><strong>{{ hundreds(trip.road.highFeet) }} ft</strong><small>lowest {{ hundreds(trip.road.lowFeet) }} ft</small></p></div><small>Grades over half a mile, within about 1%.</small></section>
+        <p v-if="known(trip.road.highFeet)"><span>Height</span><strong>{{ hundreds(trip.road.highFeet) }} ft</strong><small>lowest {{ hundreds(trip.road.lowFeet) }} ft</small></p></div><small v-if="trip.road.up || trip.road.down">Grades over half a mile, within about 1%.</small></section>
       <section v-if="trip.driver" class="gx-card"><h3>Who drove</h3><div class="gx-long__list"><p><span>openpilot steered</span><strong>{{ trip.driver.steering }}%</strong><small>of the miles</small></p>
         <p v-if="trip.driver.openpilot"><span>openpilot's pedals</span><strong>{{ trip.driver.openpilot }}%</strong><small></small></p><p v-if="trip.driver.cruise"><span>Truck's cruise</span><strong>{{ trip.driver.cruise }}%</strong><small></small></p></div></section>
       <section v-if="trip.marks.length" class="gx-card"><h3>{{ trip.marks.length === 1 ? 'Your mark' : 'Your marks' }}</h3><div class="gx-long__more"><button v-for="(item, index) in trip.marks" :key="index" type="button" class="gx-btn gx-btn--tonal" @click="$emit('drive', item.drive)">{{ mark(item) || 'Mark' }}</button></div></section>
