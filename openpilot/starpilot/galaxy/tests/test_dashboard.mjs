@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 globalThis.location = { hash: "#/" }
-const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, calm, closing, driving, lane, shortDriving, steadyDriving, validateDashboard } = await import("../web/js/dashboard.js")
+const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, PHONE, calm, closing, driving, lane, shortDriving, steadyDriving, validateDashboard } = await import("../web/js/dashboard.js")
 const { KeepAwake } = await import("../web/js/keep-awake.js")
 const { TIRES_PROVEN, tireName } = await import("../web/js/truck.js")
 
@@ -261,4 +261,14 @@ assert.match(read("../web/css/dashboard.css"), /\.dash \.gx-mark small \{ color:
 // Quiet: no sounds, no pop-ups, nothing that blinks or moves by itself, and nothing is sent but questions.
 for (const name of ["../web/js/dashboard.js", "../web/js/keep-awake.js"]) assert.doesNotMatch(read(name), /new Audio|AudioContext|vibrate|alert\(|Notification|method:/, name)
 assert.doesNotMatch(read("../web/css/dashboard.css"), /animation|@keyframes|transition/)
+
+// A phone gets the phone's layout, also an open foldable one; a tablet keeps its own.
+{
+  const phone = (width, height) => PHONE.split(", ").some(part => part.split(" and ").every(rule => {
+    const [, name, value] = rule.match(/^\(([a-z-]+): ([a-z0-9]+)\)$/), at = parseInt(value)
+    return name === "orientation" ? value === (height >= width ? "portrait" : "landscape") : name === "max-width" ? width <= at : name === "max-height" ? height <= at : assert.fail(name)
+  }))
+  for (const [width, height] of [[344, 882], [390, 844], [600, 960], [690, 829], [740, 800], [844, 390], [882, 344], [829, 690], [932, 430]]) assert.equal(phone(width, height), true, `${width} x ${height}`)
+  for (const [width, height] of [[744, 1090], [820, 1100], [1024, 700], [1180, 740], [1280, 800]]) assert.equal(phone(width, height), false, `${width} x ${height}`)
+}
 console.log("Dashboard checks passed")

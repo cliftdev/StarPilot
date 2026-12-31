@@ -84,7 +84,8 @@ export function calm(rows) {
 }
 
 export const PAGES = [["drive", "Drive"], ["charts", "Charts"], ["truck", "Truck"]]
-const PHONE = "(orientation: portrait) and (max-width: 600px), (orientation: landscape) and (max-height: 520px)"
+// Also an open foldable phone, about 690 by 830: the tablet's layout needs 1,090 px in height and cuts off its first panel there.
+export const PHONE = "(orientation: portrait) and (max-width: 740px), (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 940px)"
 const SWIPE_PX = 50, SWIPE_MS = 600
 
 const CHARTS = [
