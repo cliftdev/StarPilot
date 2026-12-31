@@ -1,6 +1,6 @@
 """The service log: which work was done on the truck, on what day and at how many miles. Only for looking: nothing here ever asks or reminds.
 
-One tap on the phone says "done today". The day is the phone's, because the comma's clock can be weeks behind until GPS sets it. The miles are
+One tap on the phone says "done today". Day and time are the phone's, because the comma's clock can be wrong until GPS sets it. The miles are
 what the truck shows at that moment. If it is off, or for work done earlier, they come from the drives of that day, and the page says "about".
 
 The truck's own oil count is there without a tap. It has miles, engine hours and percent, and all three start over together when somebody resets it.
@@ -12,7 +12,7 @@ Each job can have an interval of the owner's own. It only puts a second number b
 What is written here is the driver's own business, like the names of trailers: it is only in this file and on the page, never in a log or an error.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from statistics import median
 import unicodedata
@@ -37,6 +37,7 @@ JOBS = (
   ('transmission', 'Transmission fluid and filters', 'every 120,000 miles or 96 months, with frequent towing 60,000 or 48 (68RFE)'),
   ('axles', 'Axle fluids', 'every 20,000 miles with frequent towing or off-road, else only if one leaks'),
   ('transfer-case', 'Transfer case fluid', 'every 60,000 miles or 48 months, with frequent towing 30,000 or 24'),
+  ('power-steering', 'Power steering fluid', 'every 97,500 miles or 78 months'),
   ('coolant', 'Coolant', 'every 150,000 miles or 120 months'),
   ('air-filter', 'Air filter', 'a look every 15,000 miles or 12 months, a new one after 30,000 or 24 at the latest'),
   ('cabin-filter', 'Cabin air filter', 'every 22,500 miles or 18 months'),
@@ -89,6 +90,14 @@ def valid_day(value, latest: date = LAST_DAY) -> str:
   if day > latest:
     raise ValueError("This day hasn't come yet")
   return day.isoformat()
+
+
+def valid_time(value, day: str) -> float:
+  """The moment of a tap, by the phone. Anywhere on earth that is less than 14 hours before the day begins in UTC, and less than 12 after it has ended."""
+  seconds, start = _number(value, 0), datetime.combine(date.fromisoformat(day), datetime.min.time(), UTC).timestamp()
+  if seconds is None or not -14 * 3600 <= seconds - start <= 36 * 3600:
+    raise ValueError("This date can't be right")
+  return seconds
 
 
 def _amount(value, highest, digits, wrong) -> float | None:
@@ -222,24 +231,28 @@ class ServiceLog:
       raise ValueError('This work is already there for that day')
     return self._add(content)
 
-  def edit(self, entry, name, day, odometer, note, cost) -> int:
+  def edit(self, entry, name, day, odometer, note, cost, before) -> int:
+    """before: what the form on the phone started from. Another phone can have changed the entry since."""
     known = self._known(entry)
     if known['gone']:
       raise ValueError('This entry was removed')
     work = {'job': known['job'], 'name': known['name']} if known['job'] else self.work(None, name)
     if known['job'] and name is not None:
       raise ValueError('Unknown work')
-    if self._that_day(work, day, but=entry) is not None:
-      raise ValueError('This work is already there for that day')
     # The time of the tap only says something about the day it was made.
     time = known['time'] if odometer is None and day == known['day'] else None
     changed = known | work | {'day': day, 'odometer': odometer, 'time': time, 'note': note, 'cost': cost}
-    if changed != known:
-      self._append(changed)
-      # Work with a new name takes its interval along, unless there is still some with the old name, or the new one has its own.
-      if not self._of(known) and any((interval := self.interval(known)).values()) and not any(self.interval(work).values()):
-        self._set(work, interval)
-        self._set(known, valid_interval(None, None))
+    if changed == known:  # sent once more
+      return entry
+    if before != {'name': None if known['job'] else known['name']} | {key: known[key] for key in ('day', 'odometer', 'note', 'cost')}:
+      raise ValueError('This entry has changed since you opened it')
+    if self._that_day(work, day, but=entry) is not None:
+      raise ValueError('This work is already there for that day')
+    self._append(changed)
+    # Work with a new name takes its interval along, unless there is still some with the old name, or the new one has its own.
+    if not self._of(known) and any((interval := self.interval(known)).values()) and not any(self.interval(work).values()):
+      self._set(work, interval)
+      self._set(known, valid_interval(None, None))
     return entry
 
   def remove(self, entry) -> int:
@@ -329,14 +342,14 @@ def service(trips: list[dict], log: ServiceLog) -> dict:
     job = record['job'] or own[_same(record['name'])]
     if record['job'] is None:
       names[job] = record['name']
-    shown.append({'id': record['entry'], 'job': job, 'day': record['day'], 'from': record['day'], 'odometer': miles, 'about': about,
-                  'note': record['note'], 'cost': record['cost'], 'reset': False})
+    shown.append({'id': record['entry'], 'job': job, 'name': None if record['job'] else record['name'], 'day': record['day'], 'from': record['day'],
+                  'odometer': miles, 'about': about, 'note': record['note'], 'cost': record['cost'], 'reset': False})
   for reset in oil_resets(trips):
     mine = [item for item in shown if item['id'] is not None and item['job'] == 'oil' and _belongs(reset, item)]
     for item in mine:
       item['reset'] = True
     if not mine:
-      shown.append({'id': None, 'job': 'oil', 'day': reset['until'].isoformat(), 'from': reset['from'] and reset['from'].isoformat(),
+      shown.append({'id': None, 'job': 'oil', 'name': None, 'day': reset['until'].isoformat(), 'from': reset['from'] and reset['from'].isoformat(),
                     'odometer': round(reset['at'], 1), 'about': False, 'note': '', 'cost': None, 'reset': True})
   newest = next((trip for trip in reversed(trips) if trip['counterEnd'] is not None), None)
   counted = next((trip['facts'] for trip in reversed(trips) if trip['facts']['oilMiles'] is not None and trip['facts']['oilLife'] is not None), None)

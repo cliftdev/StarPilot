@@ -1,6 +1,8 @@
 """The service log: what was done when and at how many miles, the truck's own oil resets, and that nothing is there twice or lost."""
 
-from datetime import date, timedelta
+import base64
+from datetime import UTC, date, datetime, timedelta
+import hashlib
 import http.client
 import io
 import json
@@ -19,9 +21,10 @@ from unittest import mock
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.galaxy import service_log as module
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
-from openpilot.starpilot.galaxy.server import make_server
+from openpilot.starpilot.galaxy.remote import RemotePairing
+from openpilot.starpilot.galaxy.server import make_remote_server, make_server
 from openpilot.starpilot.galaxy.service_log import (JOBS, MAX_ENTRIES, ServiceLog, oil_resets, valid_cost, valid_day, valid_interval, valid_miles, valid_name,
-                                                      valid_note)
+                                                      valid_note, valid_time)
 from openpilot.starpilot.galaxy.tests.test_trip_log import name
 from openpilot.starpilot.galaxy.tests.test_truck_pages import FIRST, day, line, ready
 from openpilot.starpilot.galaxy.trip_log import TripLog
@@ -49,6 +52,12 @@ def counted(number, reset=-300, life=None, hours=None, **own):
                                'oilHours': round(miles / 30) if hours is None else hours}, **own)
 
 
+def shown(log, entry):
+  """What a form on the phone starts from: the entry as it is now."""
+  record = log.store.records.get(f'entry {entry}')
+  return record and {'name': None if record['job'] else record['name']} | {key: record[key] for key in ('day', 'odometer', 'note', 'cost')}
+
+
 class WordsTest(unittest.TestCase):
   def test_names_and_notes(self):
     for given, kept in (('Brake pads', 'Brake pads'), ('  Brake \n pads\t', 'Brake pads'), ('Bäckerei', 'Bäckerei'),
@@ -71,6 +80,15 @@ class WordsTest(unittest.TestCase):
         valid_day(wrong)
     with self.assertRaisesRegex(ValueError, "hasn't come"):
       valid_day('2027-01-01', date(2026, 12, 31))
+
+  def test_the_moment_of_a_tap(self):
+    """Any time zone, and no time of another day: the phone would be as wrong as the comma can be."""
+    noon = datetime(2026, 12, 31, 12, tzinfo=UTC).timestamp()
+    for hours in (-26, -12, 0, 12, 24):
+      self.assertEqual(valid_time(noon + hours * 3600, '2026-12-31'), noon + hours * 3600)
+    for wrong in (noon - 26.1 * 3600, noon + 24.1 * 3600, 0, -1, None, True, '5', float('nan'), 1e300, [noon]):
+      with self.assertRaisesRegex(ValueError, "can't be right", msg=repr(wrong)):
+        valid_time(wrong, '2026-12-31')
 
   def test_miles_and_costs(self):
     self.assertEqual((valid_miles(None, 5), valid_miles(0), valid_miles(149338.44, 149338.4), valid_miles(149339, 149338.4)), (None, 0, 149338.4, 149339))
@@ -104,6 +122,9 @@ class StoreTest(unittest.TestCase):
   def lines(self):
     return self.path.read_bytes().splitlines() if self.path.exists() else []
 
+  def edit(self, entry, *values, before=None):
+    return self.own.edit(entry, *values, shown(self.own, entry) if before is None else before)
+
   def test_done_today_is_there_once(self):
     first = self.own.done(OIL, on(0), 149338.4, day(0))
     kept = self.path.read_bytes()
@@ -133,19 +154,19 @@ class StoreTest(unittest.TestCase):
 
   def test_changing_removing_and_bringing_back(self):
     entry = self.own.done(OIL, on(0), None, day(0))
-    self.own.edit(entry, None, on(0), None, 'Filter, too', 40.0)
+    self.edit(entry, None, on(0), None, 'Filter, too', 40.0)
     kept = self.own.entries()[0]
     self.assertEqual((kept['note'], kept['cost'], kept['time'], kept['name']), ('Filter, too', 40.0, day(0), 'Engine oil and filter'))
-    self.own.edit(entry, None, on(0), None, 'Filter, too', 40.0)
+    self.edit(entry, None, on(0), None, 'Filter, too', 40.0)
     self.assertEqual(len(self.lines()), 2)  # nothing new, nothing written
-    self.own.edit(entry, None, on(-3), None, '', None)
+    self.edit(entry, None, on(-3), None, '', None)
     self.assertEqual(self.own.entries()[0]['time'], None)  # the tap says nothing about another day
-    self.own.edit(entry, None, on(0), 149000, '', None)
+    self.edit(entry, None, on(0), 149000, '', None)
     self.own.remove(entry)
     count = len(self.lines())
     self.assertEqual((self.own.remove(entry), self.own.entries(), len(self.lines())), (entry, [], count))
     with self.assertRaisesRegex(ValueError, 'was removed'):
-      self.own.edit(entry, None, on(0), None, '', None)
+      self.edit(entry, None, on(0), None, '', None)
     self.assertEqual((self.own.restore(entry), self.own.restore(entry), len(self.lines()), self.own.entries()[0]['odometer']),
                      (entry, entry, count + 1, 149000))
     self.own.remove(entry)
@@ -155,20 +176,43 @@ class StoreTest(unittest.TestCase):
       self.own.restore(entry)
     other = self.own.done(OIL, on(5), None, day(5))
     with self.assertRaisesRegex(ValueError, 'already there'):
-      self.own.edit(other, None, on(0), None, '', None)
+      self.edit(other, None, on(0), None, '', None)
     for wrong in (0, -1, 99, True, '1', None, 1.0, [1]):
-      for change in (self.own.remove, self.own.restore, lambda entry: self.own.edit(entry, None, on(0), None, '', None)):
+      for change in (self.own.remove, self.own.restore, lambda entry: self.edit(entry, None, on(0), None, '', None)):
         with self.assertRaisesRegex(ValueError, "isn't in the service log", msg=wrong):
           change(wrong)
 
+  def test_two_phones_with_the_same_entry_open(self):
+    entry = self.own.done(self.own.work(None, 'Brake pads'), on(0), 5.0, 0)
+    first = shown(self.own, entry)
+    self.edit(entry, 'Brake pads', on(0), 5.0, 'EBC part 1234', None, before=first)
+    kept = self.path.read_bytes()
+    for content in (('Brake pads', on(0), 5.0, '', 190), ('Rear pads', on(0), 5.0, '', None), ('Brake pads', on(1), 5.0, '', None),
+                    ('Brake pads', on(0), None, 'x', None)):
+      with self.assertRaisesRegex(ValueError, '^This entry has changed since you opened it$', msg=content):
+        self.edit(entry, *content, before=first)
+    self.assertEqual(self.path.read_bytes(), kept)
+    # The same once more, because the answer to the first one was lost: it is there, so it is all right.
+    self.assertEqual(self.edit(entry, 'Brake pads', on(0), 5.0, 'EBC part 1234', None, before=first), entry)
+    self.assertEqual(self.path.read_bytes(), kept)
+    # With the newer entry on the page it goes through.
+    self.edit(entry, 'Brake pads', on(0), 5.0, 'EBC part 1234', 190)
+    self.assertEqual([(record['note'], record['cost']) for record in self.own.entries()], [('EBC part 1234', 190)])
+    # Each of the five counts, and nothing strange gets by.
+    now = shown(self.own, entry)
+    for before in (None, 7, [], {}, 'x', *(now | {key: 'x'} for key in now), *({one: now[one] for one in now if one != key} for key in now),
+                   now | {'extra': 1}, now | {'odometer': float('nan')}):
+      with self.assertRaisesRegex(ValueError, 'has changed', msg=before):
+        self.own.edit(entry, 'Brake pads', on(0), 5.0, 'new', 190, before)
+
   def test_a_name_of_ones_own_can_be_corrected(self):
     entry = self.own.done(self.own.work(None, 'Brak pads'), on(0), 5.0, 0)
-    self.own.edit(entry, 'Brake pads', on(0), 5.0, '', None)
+    self.edit(entry, 'Brake pads', on(0), 5.0, '', None)
     self.assertEqual([(record['job'], record['name']) for record in self.own.entries()], [(None, 'Brake pads')])
-    self.own.edit(entry, 'coolant', on(0), 5.0, '', None)
+    self.edit(entry, 'coolant', on(0), 5.0, '', None)
     self.assertEqual([(record['job'], record['name']) for record in self.own.entries()], [('coolant', 'Coolant')])
     with self.assertRaises(ValueError):
-      self.own.edit(entry, 'Something', on(0), 5.0, '', None)
+      self.edit(entry, 'Something', on(0), 5.0, '', None)
 
   def test_an_interval_of_ones_own(self):
     own = lambda job=OIL: tuple(self.own.interval(job).values())  # noqa: E731
@@ -193,21 +237,21 @@ class StoreTest(unittest.TestCase):
     self.own.set_interval(self.own.work(None, 'BRAK pads'), valid_interval(30_000, None))
     self.assertEqual((own('Brak pads'), own('Batteries')), ((30_000, None), (None, None)))
     # With a new name it goes along with the last of them.
-    self.own.edit(first, 'Brake pads', on(0), 5.0, '', None)
+    self.edit(first, 'Brake pads', on(0), 5.0, '', None)
     self.assertEqual((own('Brak pads'), own('Brake pads')), ((30_000, None), (None, None)))
-    self.own.edit(second, 'Brake pads', on(1), 5.0, '', None)
+    self.edit(second, 'Brake pads', on(1), 5.0, '', None)
     self.assertEqual((own('Brak pads'), own('Brake pads')), ((None, None), (30_000, None)))
-    self.own.edit(second, 'Brake pads', on(1), 5.0, 'Rear', None)
-    self.own.edit(second, 'brake PADS', on(1), 5.0, 'Rear', None)
+    self.edit(second, 'Brake pads', on(1), 5.0, 'Rear', None)
+    self.edit(second, 'brake PADS', on(1), 5.0, 'Rear', None)
     self.assertEqual(own('Brake pads'), (30_000, None))
     # But not over the one the other work has.
     third = self.own.done(self.own.work(None, 'Pads'), on(2), 5.0, 0)
     self.own.set_interval(self.own.work(None, 'Pads'), valid_interval(None, 24))
-    self.own.edit(third, 'Brake pads', on(2), 5.0, '', None)
+    self.edit(third, 'Brake pads', on(2), 5.0, '', None)
     self.assertEqual((own('Brake pads'), ServiceLog(self.path).entries()), ((30_000, None), self.own.entries()))
     fourth = self.own.done(self.own.work(None, 'Oil'), on(3), 5.0, 0)
     self.own.set_interval(self.own.work(None, 'Oil'), valid_interval(9000, None))
-    self.own.edit(fourth, 'Engine oil and filter', on(3), 5.0, '', None)
+    self.edit(fourth, 'Engine oil and filter', on(3), 5.0, '', None)
     self.assertEqual(self.own.interval(OIL), {'miles': 5000, 'months': None})
     # Removed and brought back, it still has it.
     fifth = self.own.done(self.own.work(None, 'Batteries'), on(4), 5.0, 0)
@@ -356,11 +400,17 @@ class PagesTest(unittest.TestCase):
   def seen(self, pages):
     return pages.page('service', 'America/Boise')['service']
 
+  def tap(self, job='tires', number=40, hour=12):
+    """The phone's own day and time."""
+    return {'action': 'done', 'job': job, 'name': None, 'day': on(number), 'time': day(number, hour)}
+
   def done(self, pages, job='tires', number=40, miles=None):
-    return pages.service({'action': 'done', 'job': job, 'name': None, 'day': on(number)}, miles)['entry']
+    return pages.service(self.tap(job, number), miles)['entry']
 
   def send(self, pages, miles=None, /, **changes):
     payload = {'action': 'add', 'job': 'tires', 'name': None, 'day': on(0), 'odometer': None, 'note': '', 'cost': None, 'today': on(40)} | changes
+    if payload['action'] == 'edit':
+      payload = {'before': shown(pages.services, payload.get('entry'))} | payload
     return pages.service({key: value for key, value in payload.items() if value is not Ellipsis}, miles)
 
   def test_without_any_drive(self):
@@ -378,7 +428,7 @@ class PagesTest(unittest.TestCase):
     pages = self.pages()
     items = lambda: [(item['id'], item['job'], item['day'], item['note'], item['cost']) for item in self.seen(pages)['entries'] if item['id']]  # noqa: E731
     self.assertEqual(items(), [])
-    self.assertEqual(pages.service({'action': 'done', 'job': 'tires', 'name': None, 'day': on(40)}, 149338.4), {'saved': True, 'entry': 1})
+    self.assertEqual(pages.service(self.tap(), 149338.4), {'saved': True, 'entry': 1})
     self.assertEqual(items(), [(1, 'tires', on(40), '', None)])
     self.send(pages, action='edit', job=..., entry=1, day=on(40), note='Crossed', cost=20)
     self.assertEqual(items(), [(1, 'tires', on(40), 'Crossed', 20)])
@@ -397,7 +447,7 @@ class PagesTest(unittest.TestCase):
     own = lambda: {job['id']: job['interval'] for job in self.seen(pages)['jobs'] if job['interval']}  # noqa: E731
     every = lambda job, miles, months, words=None: pages.service({'action': 'interval', 'job': job, 'name': words, 'miles': miles, 'months': months})  # noqa: E731
     order = [job['id'] for job in self.seen(pages)['jobs']]
-    self.assertEqual((own(), len(order)), ({'oil': {'miles': 5000, 'months': None}, 'fuel-filters': {'miles': 10_000, 'months': None}}, 10))
+    self.assertEqual((own(), len(order)), ({'oil': {'miles': 5000, 'months': None}, 'fuel-filters': {'miles': 10_000, 'months': None}}, 11))
     self.assertEqual(every('oil', 7500, 6), {'saved': True, 'entry': None})
     every('oil', 7500, 6)
     every('fuel-filters', None, None)
@@ -466,7 +516,44 @@ class PagesTest(unittest.TestCase):
     item = next(item for item in self.seen(pages)['entries'] if item['id'])
     self.assertEqual((item['day'], item['odometer']), (on(40), odometer(40)))  # the phone's day, and not before the last drive
     with self.assertRaisesRegex(ValueError, "can't be right"):
-      pages.service({'action': 'done', 'job': 'oil', 'name': None, 'day': '1970-01-01'})
+      pages.service(self.tap('oil') | {'day': '1970-01-01', 'time': 5})
+
+  def test_a_clock_that_is_ahead(self):
+    """The truck is off, and the comma believes it is 400 days later. The miles of the tap don't grow with the drives after it, also not on the same day."""
+    self.add(*[counted(number) for number in range(40)])
+    pages = self.pages()
+    self.now = day(41 + 400)
+    self.done(pages)
+    miles = lambda: next(item for item in self.seen(pages)['entries'] if item['id'])['odometer']  # noqa: E731
+    self.assertEqual(miles(), odometer(40))
+    self.add(counted(40, startTime=day(40, 18)))
+    self.assertEqual(miles(), odometer(40))
+    self.add(*[counted(number) for number in range(41, 90)])
+    self.assertEqual(miles(), odometer(40))
+
+  def test_two_phones_change_an_entry(self):
+    pages = self.pages()
+    self.done(pages)
+    first = shown(pages.services, 1)
+    self.send(pages, action='edit', job=..., entry=1, day=on(40), note='Crossed')
+    for before in (first, None, ...):
+      with self.assertRaises(ValueError):
+        self.send(pages, action='edit', job=..., entry=1, day=on(40), cost=20, before=before)
+    item = next(item for item in self.seen(pages)['entries'] if item['id'] == 1)
+    self.assertEqual((item['note'], item['cost'], item['name']), ('Crossed', None, None))
+
+  def test_the_page_says_what_a_form_starts_from(self):
+    """Own work with its own spelling, the miles as they were saved: what the page shows goes back as it came."""
+    self.add(*[counted(number) for number in range(5)])
+    pages = self.pages()
+    for words, number, miles in (('Brake pads', 0, 130000.4), ('brake PADS', 1, None), (None, 2, 5)):
+      self.send(pages, job=None if words else 'coolant', name=words, day=on(number), odometer=miles, cost=5.25, note='n')
+    for item in self.seen(pages)['entries']:
+      if item['id']:
+        before = {key: item[key] for key in ('name', 'day', 'odometer', 'note', 'cost')} | ({'odometer': None} if item['about'] else {})
+        self.send(pages, action='edit', job=..., entry=item['id'], **before | {'note': 'new', 'before': before})
+    self.assertEqual([(record['name'], record['note']) for record in pages.services.entries()],
+                     [('Brake pads', 'new'), ('brake PADS', 'new'), ('Coolant', 'new')])
 
   def test_the_trucks_oil_reset_shows_up_by_itself(self):
     self.add(*[counted(number) for number in range(30)], *[counted(number, reset=30) for number in range(30, 40)])
@@ -495,14 +582,15 @@ class PagesTest(unittest.TestCase):
     self.done(pages)
     before = (self.folder / 'service-log.jsonl').read_bytes()
     for wrong in (None, [], 'done', {}, {'action': 'done'}, {'action': 'done', 'job': 'oil', 'name': None},
-                  {'action': ['done'], 'job': 'oil', 'name': None, 'day': on(0)},
-                  {'action': 'done', 'job': 'oil', 'name': None, 'day': on(0), 'odometer': 5}, {'action': 'done', 'job': 'x', 'name': None, 'day': on(0)},
+                  self.tap('oil') | {'action': ['done']}, self.tap('oil') | {'odometer': 5}, self.tap('x'), self.tap('oil') | {'time': None},
+                  self.tap('oil') | {'time': day(43)}, {'action': 'done', 'job': 'oil', 'name': None, 'day': on(0)},
                   {'action': 'load', 'entry': 1}, {'action': 'remove'}, {'action': 'remove', 'entry': 7}, {'action': 'restore', 'entry': '1'}):
       with self.assertRaises(ValueError, msg=wrong):
         pages.service(wrong)
     for change in ({'today': ...}, {'day': on(41)}, {'day': 'x'}, {'today': 'x'}, {'odometer': -1}, {'odometer': '5'}, {'cost': -1}, {'cost': '5'},
                    {'note': None}, {'note': 'x' * 161}, {'job': 'x'}, {'job': None}, {'job': None, 'name': ''}, {'extra': 1}, {'action': 'edit'},
-                   {'action': 'edit', 'entry': 7, 'job': ...}, {'action': 'edit', 'entry': 1, 'job': ..., 'day': on(41)}):
+                   {'action': 'edit', 'entry': 7, 'job': ...}, {'action': 'edit', 'entry': 1, 'job': ..., 'day': on(41)},
+                   {'action': 'edit', 'entry': 1, 'job': ..., 'before': ...}):
       with self.assertRaises(ValueError, msg=change):
         self.send(pages, **change)
     with self.assertRaisesRegex(ValueError, 'only has'):
@@ -550,12 +638,13 @@ class PagesTest(unittest.TestCase):
       for wrong in ({'job': None, 'name': SECRET}, {'job': None, 'name': SECRET * 9}, {'note': SECRET * 20}, {'job': SECRET}, {'day': SECRET},
                     {'extra': SECRET}, {'action': SECRET}, {'odometer': SECRET}, {'cost': SECRET}, {'action': 'edit', 'job': ..., 'entry': SECRET}):
         attempt(**wrong)
+      attempt(action='edit', job=..., entry=1, name=SECRET, day=on(0), before={'note': SECRET})
       every = dict.fromkeys(('day', 'odometer', 'note', 'cost', 'today'), ...) | {'action': 'interval', 'job': 'oil', 'miles': 5000, 'months': None}
       for wrong in ({'job': None, 'name': SECRET + 'x'}, {'job': SECRET}, {'miles': SECRET}, {'months': SECRET}):
         attempt(**every | wrong)
       with mock.patch.object(module.ServiceStore, 'append', side_effect=OSError(28, 'No space left on device')):
         attempt(note=SECRET)
-    self.assertEqual(len(errors), 15)
+    self.assertEqual(len(errors), 16)
     for text in (*errors, *logged, printed.getvalue()):
       self.assertNotIn('Zanzibar', text)
     self.assertIn('Zanzibar', json.dumps(self.seen(pages)))
@@ -595,7 +684,8 @@ class ManualTest(unittest.TestCase):
     """Pages 283 to 287 of Ram's 2020 manual, looked at once more by hand before a number here is changed."""
     numbers = {job: [int(word.strip(',').replace(',', '')) for word in manual.split() if word.strip(',').replace(',', '').isdigit()] for job, _, manual in JOBS}
     self.assertEqual(numbers, {'oil': [15000, 12, 500], 'fuel-filters': [15000, 12], 'crankcase-filter': [75000, 60], 'transmission': [120000, 96, 60000, 48],
-                               'axles': [20000], 'transfer-case': [60000, 48, 30000, 24], 'coolant': [150000, 120], 'air-filter': [15000, 12, 30000, 24],
+                               'axles': [20000], 'transfer-case': [60000, 48, 30000, 24], 'power-steering': [97500, 78], 'coolant': [150000, 120],
+                               'air-filter': [15000, 12, 30000, 24],
                                'cabin-filter': [22500, 18], 'tires': [7500, 6]})
 
 
@@ -628,7 +718,7 @@ class HTTPTest(unittest.TestCase):
           return response.status, json.loads(response.read() or b'null')
         finally:
           connection.close()
-      address, done = '/api/truck/service', lambda number=0: {'action': 'done', 'job': 'oil', 'name': None, 'day': on(number)}
+      address, done = '/api/truck/service', lambda number=0: {'action': 'done', 'job': 'oil', 'name': None, 'day': on(number), 'time': day(number)}
       try:
         self.assertEqual(request(address, Forwarded='for=203.0.113.8')[0], 503)
         self.assertIn(request(address, 'POST', done(), Forwarded='for=203.0.113.8')[0], (401, 403, 503))
@@ -667,6 +757,59 @@ class HTTPTest(unittest.TestCase):
       finally:
         server.shutdown()
         server.server_close()
+
+  def test_signed_in_through_the_gateway(self):
+    """A real login at the gateway, not only a header: it can read, and changes nothing."""
+    with tempfile.TemporaryDirectory() as folder:
+      root = Path(folder)
+      access, pairing = GalaxyAccessOwner(root / 'access'), RemotePairing(root / 'pairing')
+      history = types.SimpleNamespace(root=root, snapshot=lambda: {'routes': []})
+      pages = TruckPages(TripLog(lambda: FINGERPRINT, lambda: True, store=root / 'trip-log.jsonl', history=history, clock=lambda: day(3)),
+                         root / 'fuel-prices.jsonl', clock=lambda: day(3))
+      truck = types.SimpleNamespace(snapshot=lambda: {'state': 'current', 'values': {'gear': 'P', 'odometerMiles': 149338.4}}, close=lambda: None)
+      local = make_server(port=0, owner=access, remote_pairing=pairing, trips=pages.trips, truck_pages=pages, truck=truck,
+                          drive_stats=types.SimpleNamespace(close=lambda: None))
+      servers = [local, make_remote_server(local, port=0)]
+      for server in servers:
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True).start()
+      try:
+        self.assertTrue(access.configure('password123', lambda: True))
+        slug = pairing.pair(hashlib.sha256(b'password123').hexdigest())
+        login = base64.urlsafe_b64encode(json.dumps({slug: pairing.read()['session']}).encode()).decode().rstrip('=')
+
+        def ask(server, path, payload=None, cookie=None):
+          remote = server is not local
+          here = f'127.0.0.1:{server.server_port}'
+          headers = {'Host': f'{slug}.devices.local' if remote else here, 'Cookie': 'galaxy_session=' + (login if remote else cookie)}
+          if payload is not None:
+            headers |= {'Content-Type': 'application/json', 'Origin': 'https://galaxy.firestar.link' if remote else f'http://{here}'}
+          connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=8)
+          try:
+            connection.request('GET' if payload is None else 'POST', path, body=None if payload is None else json.dumps(payload), headers=headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read()), response.getheader('Set-Cookie', '')
+          finally:
+            connection.close()
+        cookie = ask(local, '/api/auth/session', cookie='')[2].split(';', 1)[0].removeprefix('galaxy_session=')
+        done = {'action': 'done', 'job': 'oil', 'name': None, 'day': on(0), 'time': day(0)}
+        self.assertEqual(ask(local, '/api/truck/service', done, cookie)[0], 200)
+        kept = (root / 'service-log.jsonl').read_bytes()
+        content = {'day': on(1), 'odometer': 5, 'note': '', 'cost': None, 'today': on(3)}
+        for prefix in ('', f'/{slug}'):
+          status, body, _ = ask(servers[1], prefix + '/api/truck/service')
+          self.assertEqual((status, len(body['service']['entries'])), (200, 1))
+          for change in (done | {'job': 'tires'}, {'action': 'add', 'job': 'tires', 'name': None} | content,
+                         {'action': 'remove', 'entry': 1}, {'action': 'restore', 'entry': 1},
+                         {'action': 'edit', 'entry': 1, 'name': None, 'before': shown(pages.services, 1)} | content,
+                         {'action': 'interval', 'job': 'oil', 'name': None, 'miles': 7500, 'months': None}, {}):
+            self.assertEqual(ask(servers[1], prefix + '/api/truck/service', change)[:2],
+                             (403, {'error': 'The service log can only be changed with a direct connection to the comma', 'code': 'local_only'}), change)
+        self.assertEqual((root / 'service-log.jsonl').read_bytes(), kept)
+        self.assertEqual(ask(local, '/api/truck/service', {'action': 'remove', 'entry': 1}, cookie)[0], 200)
+      finally:
+        for server in reversed(servers):
+          server.shutdown()
+          server.server_close()
 
 
 if __name__ == '__main__':

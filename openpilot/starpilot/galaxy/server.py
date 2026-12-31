@@ -1874,6 +1874,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
+      if path == '/api/truck/service' and not self.direct_local():
+        self.json(403, {'error': 'The service log can only be changed with a direct connection to the comma', 'code': 'local_only'})
+        return
       if path == '/api/starport/upload':
         if not self.require_session():
           return

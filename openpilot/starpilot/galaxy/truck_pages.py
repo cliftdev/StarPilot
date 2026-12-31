@@ -13,7 +13,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note
+from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
@@ -717,8 +717,8 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
 class TruckPages:
   NAMES = ('health', 'towing', 'fuel', 'trailers', 'service')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
-  SERVICE_CHANGES = {'done': {'job', 'name', 'day'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
-                     'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today'}, 'remove': {'entry'}, 'restore': {'entry'},
+  SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
+                     'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
                      'interval': {'job', 'name', 'miles', 'months'}}
 
   def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
@@ -802,16 +802,15 @@ class TruckPages:
       elif action == 'interval':
         entry = self.services.set_interval(self.services.work(payload['job'], payload['name']), valid_interval(payload['miles'], payload['months']))
       elif action == 'done':
-        _, records, _ = self.trips.drives()
-        newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)  # as for a trailer: the clock can be behind
-        entry = self.services.done(self.services.work(payload['job'], payload['name']), valid_day(payload['day']), odometer, max(self.clock(), newest))
+        entry = self.services.done(self.services.work(payload['job'], payload['name']), valid_day(payload['day']), odometer,
+                                   valid_time(payload['time'], payload['day']))
       else:
         content = (valid_day(payload['day'], date.fromisoformat(valid_day(payload['today']))), valid_miles(payload['odometer'], odometer),
                    valid_note(payload['note']), valid_cost(payload['cost']))
         if action == 'add':
           entry = self.services.add(self.services.work(payload['job'], payload['name']), *content)
         else:
-          entry = self.services.edit(payload['entry'], payload['name'], *content)
+          entry = self.services.edit(payload['entry'], payload['name'], *content, payload['before'])
       self.made = {key: value for key, value in self.made.items() if key[0] != 'service'}
     return {'saved': True, 'entry': entry}
 

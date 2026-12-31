@@ -2,12 +2,12 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { EntryForm, IntervalForm, MAX_NOTE, ServicePage, ServiceView, along, arrived, asText, at, every, isoDay, milesSince, money, monthsBetween, monthsLater, parseCost, parseMiles, parseWhole, since, sinceItem, validService, when } from "../web/js/service-log.js"
 
-const entry = (id, job, day, changes = {}) => ({ id, job, day, from: day, odometer: 149000, about: false, note: "", cost: null, reset: false, ...changes })
+const entry = (id, job, day, changes = {}) => ({ id, job, name: null, day, from: day, odometer: 149000, about: false, note: "", cost: null, reset: false, ...changes })
 const jobs = [{ id: "oil", name: "Engine oil and filter", manual: "every 15,000 miles", interval: null }, { id: "tires", name: "Tires rotated", manual: null, interval: null }, { id: "own 3", name: "Brake pads", manual: null, interval: null }]
 const owning = (id, miles, months) => jobs.map(job => job.id === id ? { ...job, interval: { miles, months } } : job)
 const reset = entry(null, "oil", "2026-10-31", { from: null, odometer: 145491.3, reset: true })
 const body = (changes = {}) => ({ odometer: 149338.4, asOf: "2026-12-18", jobs, oil: { miles: 3847, hours: 112, life: 75 },
-  entries: [entry(4, "tires", "2026-12-31", { odometer: 149338.4 }), entry(3, "own 3", "2026-11-14", { about: true, note: "Front", cost: 184.6 }), reset], ...changes })
+  entries: [entry(4, "tires", "2026-12-31", { odometer: 149338.4 }), entry(3, "own 3", "2026-11-14", { name: "Brake pads", about: true, note: "Front", cost: 184.6 }), reset], ...changes })
 const answer = (value, changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, since: "2026-10-31", until: "2026-12-18", service: value, ...changes })
 const mount = (component, props) => {
   const view = { ...props, $emit: (...event) => view.events.push(event), events: [], ...component.methods }
@@ -23,7 +23,7 @@ Date.now = () => clock += slowly  // so much time between two taps
 assert.equal(validService(answer(body())), true)
 assert.equal(validService(answer(body({ odometer: null, asOf: null, oil: null, entries: [] }), { since: null, until: null })), true)
 assert.equal(validService(answer(body({ entries: [entry(1, "oil", today, { note: "🔧".repeat(MAX_NOTE) })] }))), true)
-for (const wrong of [{ entries: null }, { jobs: [{ id: "oil" }] }, { jobs: jobs.map(({ interval, ...job }) => job) }, { jobs: owning("oil", "5000", null) }, { jobs: owning("oil", 5000, undefined) }, { entries: [entry("1", "oil", today)] }, { entries: [entry(1, "nothing", today)] }, { entries: [entry(1, "oil", "today")] }, { entries: [entry(1, "oil", today, { note: 7 })] },
+for (const wrong of [{ entries: null }, { jobs: [{ id: "oil" }] }, { jobs: jobs.map(({ interval, ...job }) => job) }, { jobs: owning("oil", "5000", null) }, { jobs: owning("oil", 5000, undefined) }, { entries: [entry("1", "oil", today)] }, { entries: [entry(1, "nothing", today)] }, { entries: [entry(1, "oil", "today")] }, { entries: [entry(1, "oil", today, { name: undefined })] }, { entries: [entry(1, "oil", today, { note: 7 })] },
   { entries: [entry(1, "oil", today, { note: "x".repeat(2 * MAX_NOTE + 1) })] }, { entries: [entry(1, "oil", today, { cost: "5" })] }, { oil: { miles: 5 } }, { odometer: "5" }]) assert.equal(validService(answer(body(wrong))), false, JSON.stringify(wrong).slice(0, 90))
 for (const wrong of [null, {}, answer(null), answer(body(), { schemaVersion: 2 }), answer(body(), { state: "x" })]) assert.equal(validService(wrong), false)
 
@@ -76,25 +76,55 @@ assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "1
 
 // The form: nothing is lost by opening it, and nothing impossible can be sent.
 {
-  const own = mount(EntryForm, { item: null, own: true, title: "", today, busy: false })
+  const own = mount(EntryForm, { item: null, own: true, today, busy: false })
   assert.deepEqual([own.day, own.ready], [today, false])
   Object.assign(own, { name: "  Brake \n pads ", cost: "$20", note: " a \n b " })
   own.save()
   assert.deepEqual(own.events, [["save", { name: "Brake pads", day: today, odometer: null, cost: 20, note: "a b" }]])
+  Object.assign(own, { name: "Ba\u0308nder" })
+  own.save()
+  assert.equal(own.events[1][1].name, "B\u00e4nder")  // as the comma keeps it, so that it is found again after a lost answer
   for (const wrong of [{ day: "2027-01-01" }, { day: "" }, { day: "2017-12-31" }, { miles: "x" }, { cost: "x" }, { name: " " }, { name: "x".repeat(41) }, { note: "x".repeat(161) }, { busy: true }]) {
-    const form = Object.assign(mount(EntryForm, { item: null, own: true, title: "Pads", today, busy: false }), wrong)
+    const form = Object.assign(mount(EntryForm, { item: null, own: true, today, busy: false }), { name: "Pads" }, wrong)
     form.save()
     assert.deepEqual([form.ready, form.events], [false, []], JSON.stringify(wrong).slice(0, 60))
   }
-  const known = mount(EntryForm, { item: entry(4, "oil", "2026-12-30", { odometer: 149338.4, cost: 20, note: "n" }), own: false, title: "Engine oil and filter", today, busy: false })
+  const known = mount(EntryForm, { item: entry(4, "oil", "2026-12-30", { odometer: 149338.4, cost: 20, note: "n" }), own: false, today, busy: false })
   assert.deepEqual([known.miles, known.cost], ["149,338", "20.00"])
   known.save()
-  assert.deepEqual(known.events[0][1], { name: null, day: "2026-12-30", odometer: 149338.4, cost: 20, note: "n" })  // the tenths stay
+  const was = { name: null, day: "2026-12-30", odometer: 149338.4, cost: 20, note: "n" }
+  assert.deepEqual(known.events[0][1], { ...was, before: was })  // the tenths stay, and the comma hears what the form started from
   known.miles = "149,000"
   assert.equal(known.typed.odometer, 149000)
-  const about = mount(EntryForm, { item: entry(4, "oil", "2026-12-30", { about: true }), own: false, title: "", today, busy: false })
+  const about = mount(EntryForm, { item: entry(4, "oil", "2026-12-30", { about: true }), own: false, today, busy: false })
   about.save()
-  assert.equal(about.events[0][1].odometer, null)  // miles from the drives stay from the drives
+  assert.deepEqual([about.events[0][1].odometer, about.events[0][1].before.odometer], [null, null])  // miles from the drives stay from the drives
+}
+
+// Another phone changed the entry while the form is open: what was typed stays, what wasn't touched is the newer one, and the newer entry is shown.
+{
+  const old = entry(3, "own 3", "2026-11-14", { name: "Brake pads", note: "Front", cost: 184.6 }), open = (typed = {}) => Object.assign(mount(EntryForm, { item: old, own: true, today, busy: false }), typed), was = { name: "Brake pads", day: "2026-11-14", odometer: 149000, note: "Front", cost: 184.6 }
+  const newer = { ...old, note: "EBC", odometer: 149010.5 }, form = open({ cost: "190" })
+  form.meanwhile({ ...old }); form.meanwhile(undefined)
+  assert.deepEqual([form.newer, form.before, form.cost], [null, was, "190"])  // only asked again, or gone
+  form.save()
+  assert.deepEqual(form.events[0][1].before, was)
+  EntryForm.watch.item.call(form, newer)
+  assert.deepEqual([form.newer, form.note, form.miles, form.cost], [newer, "EBC", "149,011", "190"])
+  form.save()
+  assert.deepEqual(form.events[1][1], { ...was, note: "EBC", odometer: 149010.5, cost: 190, before: { ...was, note: "EBC", odometer: 149010.5 } })
+  const both = open({ note: "Rear" })
+  both.meanwhile(newer)
+  assert.deepEqual([both.note, both.newer.note, both.before.note], ["Rear", "EBC", "EBC"])  // typed on both phones: this one's stays, the other's can be read
+  const mine = open({ note: "EBC", miles: "149,011" })
+  mine.meanwhile(newer)
+  assert.deepEqual([mine.newer, mine.before.note], [null, "EBC"])  // it got there after all
+  const drives = mount(EntryForm, { item: { ...old, about: true }, own: true, today, busy: false })
+  drives.meanwhile({ ...old, about: true, odometer: 148990 })
+  assert.equal(drives.newer, null)  // miles from the drives can change by themselves
+  const fresh = mount(EntryForm, { item: null, own: true, today, busy: false })
+  fresh.meanwhile(old)
+  assert.deepEqual([fresh.name, fresh.newer], ["", null])
 }
 
 // The page: one tap, and a second quick one does nothing.
@@ -107,11 +137,12 @@ assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "1
   assert.deepEqual([mount(ServiceView, { data: answer(body()), now: null, today, note: "" }).miles, view.spent], [149338.4, 184.6])
   assert.deepEqual(mount(ServiceView, { data: answer(body({ odometer: null })), now: null, today, note: "" }).ago(reset), ["over 2 months ago", ""])
   view.done(job("oil")); view.done(job("oil")); view.done(job("tires"))
-  assert.deepEqual([view.events.length, view.events[0].slice(0, 2), view.open, view.busy, view.place], [1, ["service", { action: "done", job: "oil", name: null, day: today }], "oil", true, "oil"])
+  assert.deepEqual([view.events.length, view.events[0].slice(0, 2), view.open, view.busy, view.place], [1, ["service", { action: "done", job: "oil", name: null, day: today, time: view.events[0][1].time }], "oil", true, "oil"])
+  assert.ok(Number.isInteger(view.events[0][1].time) && Math.abs(view.events[0][1].time - clock / 1000) < 60)  // the phone's
   view.events[0][2](null)
   assert.equal(view.busy, false)
   view.done(job("own 3"))
-  assert.deepEqual(view.events[1][1], { action: "done", job: null, name: "Brake pads", day: today })
+  assert.deepEqual([view.events[1][1].job, view.events[1][1].name, view.events[1][1].day], [null, "Brake pads", today])
   view.events[1][2]({ entry: 9 })
 
   // A form closes when it was saved, and keeps what was typed when it wasn't.
@@ -174,6 +205,34 @@ assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "1
   assert.equal(view.form, "earlier")
 }
 
+// The odometer is only the one of now when the truck has just said so. Without a direct connection the page is only for looking.
+{
+  const says = (changes, data = {}) => { const view = mount(ServiceView, { data: answer(body(data)), now: 149401, fresh: false, today, note: "", ...changes }); return [view.miles, view.stands] }
+  assert.deepEqual([says({ fresh: true }), says({}), says({ now: null }), says({}, { odometer: 149420 }), says({ fresh: true }, { odometer: 149420 }), says({ now: null }, { odometer: null, asOf: null })],
+    [[149401, "The odometer now"], [149401, "The odometer when the truck last answered"], [149338.4, "After the last drive, Dec 18, 2026"], [149420, "After the last drive, Dec 18, 2026"], [149401, "The odometer now"], [null, "Not known yet. It shows here with the key on."]])
+  const later = setTimeout, stop = clearTimeout, waiting = new Map()
+  let number = 0
+  globalThis.setTimeout = (run, ms) => { waiting.set(++number, [run, ms]); return number }
+  globalThis.clearTimeout = id => waiting.delete(id)
+  try {
+    const page = { ...ServicePage.data(), ...ServicePage.methods, live: { active: true, starts: 0, stop() { this.active = false }, start() { this.active = true; this.starts++ } } }, tell = (state, odometerMiles) => { page.told({ state, values: odometerMiles === undefined ? null : { odometerMiles } }); return [page.miles, page.fresh, page.live.active, waiting.size] }
+    page.today = "2026-01-01"
+    assert.deepEqual([tell("waiting"), tell("unavailable"), tell("current", null)], Array(3).fill([null, false, true, 0]))
+    assert.equal(page.today, isoDay())  // also when the page is open past midnight
+    assert.deepEqual(tell("current", 149338.4), [149338.4, true, false, 1])
+    assert.deepEqual(tell("unavailable"), [149338.4, true, false, 1])  // the feed's own aging after it was stopped
+    const [run, ms] = [...waiting.values()][0]
+    assert.equal(ms, 5000)
+    waiting.clear(); run()
+    assert.deepEqual([page.live.starts, tell("waiting"), tell("current", 149401)], [1, [149338.4, true, true, 0], [149401, true, false, 1]])
+    waiting.clear(); page.live.start()
+    assert.deepEqual([tell("unavailable"), tell("off")], [[149401, false, true, 0], [149401, false, false, 1]])
+    assert.equal([...waiting.values()][0][1], 30000)
+    waiting.clear(); page.live.start()
+    assert.deepEqual(tell("other-vehicle"), [149401, false, false, 0])
+  } finally { globalThis.setTimeout = later; globalThis.clearTimeout = stop }
+}
+
 // Everything as text.
 {
   const more = body({ entries: [entry(5, "oil", today, { note: "15W-40", cost: 1280, reset: true }), entry(6, "oil", "2026-12-30", { reset: true }), { ...reset, from: "2026-10-29" }, ...body().entries.slice(1)] })
@@ -196,6 +255,9 @@ by 2026-10-31 | 145,491 mi | Oil life reset in the truck
   assert.deepEqual([{ action: "done", job: "tires", name: null, day: today }, { action: "done", job: "oil", name: null, day: "2026-10-31" }, { action: "done", job: "tires", name: null, day: "2026-12-30" }, add, { ...add, note: "Rear" }, { ...add, odometer: 149000 }, { ...add, name: "Other" },
     { action: "edit", entry: 4, name: null, day: today, odometer: 149338.4, note: "", cost: null }, { action: "edit", entry: 4, name: null, day: today, odometer: 149338.4, note: "x", cost: null }, { action: "edit", entry: 4, name: null, day: "2026-12-30", odometer: 149338.4, note: "", cost: null },
     { action: "remove", entry: 4 }, { action: "remove", entry: 9 }, { action: "restore", entry: 4 }, { action: "restore", entry: 9 }].map(change => arrived(service, change)), [true, false, false, true, false, false, false, true, false, false, false, true, true, false])
+  // A new name that never got there isn't saved, also one that only differs in its capitals. Or it is the name of a job above.
+  const renamed = { action: "edit", entry: 3, name: "Rear pads", day: "2026-11-14", odometer: null, note: "Front", cost: 184.6 }, oil = { ...entry(3, "oil", "2026-11-14", { about: true, note: "Front", cost: 184.6 }) }
+  assert.deepEqual([arrived(service, renamed), arrived(service, { ...renamed, name: "BRAKE pads" }), arrived(service, { ...renamed, name: "Brake pads" }), arrived(body({ entries: [oil] }), { ...renamed, name: "engine OIL and filter" }), arrived(body({ entries: [oil] }), renamed)], [false, false, true, true, false])
   const own = { action: "interval", job: "oil", name: null, miles: 7500, months: null }, none = { ...own, miles: null }
   assert.deepEqual([[own, 7500, null], [own, 5000, null], [own, 7500, 6], [none, 7500, null], [{ ...own, job: null, name: "Coolant" }, 7500, null]].map(([change, miles, months]) => arrived(body({ jobs: owning("oil", miles, months) }), change)), [true, false, false, false, false])
   assert.deepEqual([arrived(service, none), arrived(service, own), arrived(body({ jobs: owning("own 3", 7500, null) }), { ...own, job: null, name: "BRAKE pads" })], [true, false, true])
@@ -225,5 +287,6 @@ const read = path => readFileSync(new URL(path, import.meta.url), "utf8"), sourc
 for (const loud of [/new Audio|\.play\(/, /Notification/, /vibrate/, /\balert\(/, /confirm\(/, /role="alert"/, /gx-badge/, /toast/i, /setInterval/, /\b(due|overdue|late|remind\w*|warning|danger|soon)\b/i]) assert.doesNotMatch(source.replace(/^\/\/.*$/gm, ""), loud)
 assert.doesNotMatch(styles.replace(/\/\*.*?\*\//gs, ""), /--error|--warning|--danger|red|orange|#[0-9a-f]{3}/i)
 for (const unsafe of [/v-html/, /innerHTML/, /console\./, /localStorage/, /encodeURIComponent/]) assert.doesNotMatch(source, unsafe)
+assert.match(app, /<ServicePage [^>]*:direct="authState\.localAccess"/)
 assert.ok(app.includes("route.path === '/truck/service'") && read("../web/js/truck.js").includes('"/truck/service"') && read("../web/index.html").includes("./css/service-log.css"))
 assert.deepEqual([...new Set([...source.matchAll(/gx-service__[a-z]+/g)].map(match => match[0]))].filter(name => !styles.includes("." + name)), [])
