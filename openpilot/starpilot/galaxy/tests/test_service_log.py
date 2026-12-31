@@ -20,7 +20,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.galaxy import service_log as module
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.server import make_server
-from openpilot.starpilot.galaxy.service_log import JOBS, MAX_ENTRIES, ServiceLog, oil_resets, valid_cost, valid_day, valid_miles, valid_name, valid_note
+from openpilot.starpilot.galaxy.service_log import (JOBS, MAX_ENTRIES, ServiceLog, oil_resets, valid_cost, valid_day, valid_interval, valid_miles, valid_name,
+                                                      valid_note)
 from openpilot.starpilot.galaxy.tests.test_trip_log import name
 from openpilot.starpilot.galaxy.tests.test_truck_pages import FIRST, day, line, ready
 from openpilot.starpilot.galaxy.trip_log import TripLog
@@ -81,6 +82,16 @@ class WordsTest(unittest.TestCase):
         valid_cost(wrong)
     with self.assertRaisesRegex(ValueError, 'only has 149,338 miles'):
       valid_miles(149_340, 149338.4)
+
+  def test_intervals(self):
+    for miles, months in ((5000, None), (None, 12), (100, 1), (300_000, 240), (None, None)):
+      self.assertEqual(valid_interval(miles, months), {'miles': miles, 'months': months})
+    for wrong in (0, 99, 300_001, -5000, 5000.0, 5000.5, True, '5000', [5000], float('nan'), float('inf')):
+      with self.assertRaisesRegex(ValueError, '^Use 100 to 300,000 miles$', msg=repr(wrong)):
+        valid_interval(wrong, 12)
+    for wrong in (0, 241, -1, 6.0, True, '6', [6]):
+      with self.assertRaisesRegex(ValueError, '^Use 1 to 240 months$', msg=repr(wrong)):
+        valid_interval(5000, wrong)
 
 
 class StoreTest(unittest.TestCase):
@@ -158,6 +169,77 @@ class StoreTest(unittest.TestCase):
     self.assertEqual([(record['job'], record['name']) for record in self.own.entries()], [('coolant', 'Coolant')])
     with self.assertRaises(ValueError):
       self.own.edit(entry, 'Something', on(0), 5.0, '', None)
+
+  def test_an_interval_of_ones_own(self):
+    own = lambda job=OIL: tuple(self.own.interval(job).values())  # noqa: E731
+    every = lambda miles, months, job=OIL: self.own.set_interval(job, valid_interval(miles, months))  # noqa: E731
+    cabin = self.own.work('cabin-filter', None)
+    self.assertEqual((own(), own(self.own.work('fuel-filters', None)), own(TIRES), own(cabin)), ((5000, None), (10_000, None), (None, None), (None, None)))
+    every(5000, None)
+    every(None, None, TIRES)
+    self.assertEqual(self.lines(), [])  # it is so already
+    for miles, months, count in ((7500, 6, 1), (7500, 6, 1), (None, 6, 2), (None, None, 3), (None, None, 3), (5000, None, 4)):
+      every(miles, months)
+      self.assertEqual((own(), len(self.lines()), ServiceLog(self.path).interval(OIL)), ((miles, months), count, {'miles': miles, 'months': months}))
+    every(None, None)
+    self.assertEqual(ServiceLog(self.path).interval(OIL), {'miles': None, 'months': None})  # removed stays removed
+    self.assertEqual((self.own.entries(), self.own.done(OIL, on(0), None, 0), own(TIRES)), ([], 1, (None, None)))  # an interval isn't an entry
+
+  def test_an_interval_for_work_of_ones_own(self):
+    pads, own = self.own.work(None, 'Brak pads'), lambda name: tuple(self.own.interval(self.own.work(None, name)).values())
+    with self.assertRaisesRegex(ValueError, "isn't in the service log"):
+      self.own.set_interval(pads, valid_interval(30_000, None))
+    first, second = self.own.done(pads, on(0), 5.0, 0), self.own.done(pads, on(1), 5.0, 0)
+    self.own.set_interval(self.own.work(None, 'BRAK pads'), valid_interval(30_000, None))
+    self.assertEqual((own('Brak pads'), own('Batteries')), ((30_000, None), (None, None)))
+    # With a new name it goes along with the last of them.
+    self.own.edit(first, 'Brake pads', on(0), 5.0, '', None)
+    self.assertEqual((own('Brak pads'), own('Brake pads')), ((30_000, None), (None, None)))
+    self.own.edit(second, 'Brake pads', on(1), 5.0, '', None)
+    self.assertEqual((own('Brak pads'), own('Brake pads')), ((None, None), (30_000, None)))
+    self.own.edit(second, 'Brake pads', on(1), 5.0, 'Rear', None)
+    self.own.edit(second, 'brake PADS', on(1), 5.0, 'Rear', None)
+    self.assertEqual(own('Brake pads'), (30_000, None))
+    # But not over the one the other work has.
+    third = self.own.done(self.own.work(None, 'Pads'), on(2), 5.0, 0)
+    self.own.set_interval(self.own.work(None, 'Pads'), valid_interval(None, 24))
+    self.own.edit(third, 'Brake pads', on(2), 5.0, '', None)
+    self.assertEqual((own('Brake pads'), ServiceLog(self.path).entries()), ((30_000, None), self.own.entries()))
+    fourth = self.own.done(self.own.work(None, 'Oil'), on(3), 5.0, 0)
+    self.own.set_interval(self.own.work(None, 'Oil'), valid_interval(9000, None))
+    self.own.edit(fourth, 'Engine oil and filter', on(3), 5.0, '', None)
+    self.assertEqual(self.own.interval(OIL), {'miles': 5000, 'months': None})
+    # Removed and brought back, it still has it.
+    fifth = self.own.done(self.own.work(None, 'Batteries'), on(4), 5.0, 0)
+    self.own.set_interval(self.own.work(None, 'Batteries'), valid_interval(None, 48))
+    self.own.remove(fifth)
+    with self.assertRaisesRegex(ValueError, "isn't in the service log"):
+      self.own.set_interval(self.own.work(None, 'Batteries'), valid_interval(None, 60))
+    self.own.restore(fifth)
+    self.assertEqual(own('Batteries'), (None, 48))
+
+  def test_a_version_without_intervals_or_the_cabin_filter(self):
+    """It leaves lines out whose kind isn't an entry, and writes a job it doesn't know as work with that name. Here that is the job again."""
+    self.own.set_interval(OIL, valid_interval(7500, None))
+    entry = self.own.done(self.own.work('cabin-filter', None), on(0), 5.0, 0)
+    lines = [json.loads(line) for line in self.lines()]
+    self.assertEqual([(line['kind'], line['key'], line['name'], line['version']) for line in lines],
+                     [('interval', 'interval oil', 'Engine oil and filter', 1), ('entry', 'entry 1', 'Cabin air filter', 1)])
+    with self.path.open('ab') as stream:
+      stream.write(json.dumps(lines[1] | {'job': None, 'note': 'Charcoal'}).encode() + b'\n')
+    again = ServiceLog(self.path)
+    self.assertEqual([(record['entry'], record['job'], record['note']) for record in again.entries()], [(entry, 'cabin-filter', 'Charcoal')])
+    self.assertEqual(again.interval(OIL), {'miles': 7500, 'months': None})
+
+  def test_damaged_intervals(self):
+    good = {'key': 'x', 'kind': 'interval', 'job': 'oil', 'name': 'x', 'miles': 7500, 'months': None}
+    wrong = [good | change for change in ({'miles': 0}, {'miles': '5'}, {'miles': 1e4}, {'months': 999}, {'months': [1]}, {'job': None, 'name': ''},
+                                          {'job': ['oil'], 'name': 7}, {'kind': 'interval 2'}, {'kind': None}, {'job': 'warp-coils', 'name': 'Warp coils'})]
+    self.path.write_bytes(b'\n'.join(json.dumps(item).encode() for item in (good, *wrong)))
+    found = ServiceLog(self.path)
+    self.assertEqual((found.interval(OIL), found.entries()), ({'miles': 7500, 'months': None}, []))
+    self.assertEqual(sorted(found.store.records), ['interval oil', 'interval own warp coils'])
+    self.assertEqual(found.done(OIL, on(0), None, 0), 1)
 
   def test_there_is_an_end_to_them(self):
     for number in range(MAX_ENTRIES):
@@ -277,7 +359,7 @@ class PagesTest(unittest.TestCase):
   def done(self, pages, job='tires', number=40, miles=None):
     return pages.service({'action': 'done', 'job': job, 'name': None, 'day': on(number)}, miles)['entry']
 
-  def send(self, pages, miles=None, **changes):
+  def send(self, pages, miles=None, /, **changes):
     payload = {'action': 'add', 'job': 'tires', 'name': None, 'day': on(0), 'odometer': None, 'note': '', 'cost': None, 'today': on(40)} | changes
     return pages.service({key: value for key, value in payload.items() if value is not Ellipsis}, miles)
 
@@ -302,12 +384,38 @@ class PagesTest(unittest.TestCase):
     self.assertEqual(items(), [(1, 'tires', on(40), 'Crossed', 20)])
     self.send(pages, job=None, name='Brake pads', day=on(-90), odometer=130000)
     self.assertEqual(items(), [(1, 'tires', on(40), 'Crossed', 20), (2, 'own 2', on(-90), '', None)])
-    self.assertEqual(self.seen(pages)['jobs'][-1], {'id': 'own 2', 'name': 'Brake pads', 'manual': None})
+    self.assertEqual(self.seen(pages)['jobs'][-1], {'id': 'own 2', 'name': 'Brake pads', 'manual': None, 'interval': None})
     pages.service({'action': 'remove', 'entry': 1})
     self.assertEqual(items(), [(2, 'own 2', on(-90), '', None)])
     pages.service({'action': 'restore', 'entry': 1})
     self.assertEqual(len(items()), 2)
     self.assertEqual(self.seen(self.pages()), self.seen(pages))  # after a restart
+
+  def test_intervals_on_the_page(self):
+    self.add(*[counted(number) for number in range(5)])
+    pages = self.pages()
+    own = lambda: {job['id']: job['interval'] for job in self.seen(pages)['jobs'] if job['interval']}  # noqa: E731
+    every = lambda job, miles, months, words=None: pages.service({'action': 'interval', 'job': job, 'name': words, 'miles': miles, 'months': months})  # noqa: E731
+    order = [job['id'] for job in self.seen(pages)['jobs']]
+    self.assertEqual((own(), len(order)), ({'oil': {'miles': 5000, 'months': None}, 'fuel-filters': {'miles': 10_000, 'months': None}}, 10))
+    self.assertEqual(every('oil', 7500, 6), {'saved': True, 'entry': None})
+    every('oil', 7500, 6)
+    every('fuel-filters', None, None)
+    every('tires', 100, None)  # long past
+    self.assertEqual(own(), {'oil': {'miles': 7500, 'months': 6}, 'tires': {'miles': 100, 'months': None}})
+    self.assertEqual([job['id'] for job in self.seen(pages)['jobs']], order)
+    self.send(pages, job=None, name='Brake pads', day=on(-90), odometer=130000)
+    every(None, 30_000, None, 'brake PADS')
+    self.assertEqual(own()['own 1'], {'miles': 30_000, 'months': None})
+    self.assertEqual(len((self.folder / 'service-log.jsonl').read_bytes().splitlines()), 5)
+    self.assertEqual(self.seen(self.pages()), self.seen(pages))  # after a restart
+    kept = (self.folder / 'service-log.jsonl').read_bytes()
+    good = {'action': 'interval', 'job': 'oil', 'name': None, 'miles': 5000, 'months': None}
+    for change in ({'miles': 5}, {'miles': '5000'}, {'months': 0}, {'job': 'x'}, {'job': None}, {'name': 'x'}, {'job': None, 'name': 'Nothing yet'},
+                   {'entry': 1}, {'months': ...}):
+      with self.assertRaises(ValueError, msg=change):
+        pages.service({key: value for key, value in (good | change).items() if value is not ...})
+    self.assertEqual((self.folder / 'service-log.jsonl').read_bytes(), kept)
 
   def test_the_other_pages_stay_as_they_are(self):
     self.add(*[counted(number) for number in range(20)])
@@ -418,6 +526,16 @@ class PagesTest(unittest.TestCase):
     lines = [json.loads(item) for item in (self.folder / 'service-log.jsonl').read_bytes().splitlines()]
     self.assertEqual((wrong, [item['entry'] for item in lines], len({item['day'] for item in lines})), ([], list(range(1, 26)), 25))
 
+  def test_an_interval_from_two_phones_at_once(self):
+    pages = self.pages()
+    every = lambda: pages.service({'action': 'interval', 'job': 'oil', 'name': None, 'miles': 7500, 'months': None})  # noqa: E731
+    threads = [threading.Thread(target=every) for _ in range(8)]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+    self.assertEqual(len((self.folder / 'service-log.jsonl').read_bytes().splitlines()), 1)
+
   def test_words_are_nowhere_but_on_the_page(self):
     """Not in what is logged or printed, not in an error."""
     pages, logged, printed, errors = self.pages(), [], io.StringIO(), []
@@ -432,9 +550,12 @@ class PagesTest(unittest.TestCase):
       for wrong in ({'job': None, 'name': SECRET}, {'job': None, 'name': SECRET * 9}, {'note': SECRET * 20}, {'job': SECRET}, {'day': SECRET},
                     {'extra': SECRET}, {'action': SECRET}, {'odometer': SECRET}, {'cost': SECRET}, {'action': 'edit', 'job': ..., 'entry': SECRET}):
         attempt(**wrong)
+      every = dict.fromkeys(('day', 'odometer', 'note', 'cost', 'today'), ...) | {'action': 'interval', 'job': 'oil', 'miles': 5000, 'months': None}
+      for wrong in ({'job': None, 'name': SECRET + 'x'}, {'job': SECRET}, {'miles': SECRET}, {'months': SECRET}):
+        attempt(**every | wrong)
       with mock.patch.object(module.ServiceStore, 'append', side_effect=OSError(28, 'No space left on device')):
         attempt(note=SECRET)
-    self.assertEqual(len(errors), 11)
+    self.assertEqual(len(errors), 15)
     for text in (*errors, *logged, printed.getvalue()):
       self.assertNotIn('Zanzibar', text)
     self.assertIn('Zanzibar', json.dumps(self.seen(pages)))
@@ -454,13 +575,14 @@ class PagesTest(unittest.TestCase):
     ask()
     for number in range(480):
       self.send(pages, job='oil', day=on(-500 + number))
+    pages.service({'action': 'interval', 'job': None, 'name': '🔧' * 40, 'miles': None, 'months': 240})
     ask()
     script = """
 import { readFileSync } from 'node:fs'
 import { asText, validService } from './web/js/service-log.js'
 for (const answer of JSON.parse(readFileSync(0, 'utf8'))) {
   if (!validService(answer)) { console.log(JSON.stringify(answer)); process.exit(1) }
-  if (asText(answer.service, null, '2026-12-31').split('\\n').length !== answer.service.entries.length + 3) process.exit(2)
+  if (asText(answer.service, null, '2026-12-31').split('\\n').length !== answer.service.entries.length + 4) process.exit(2)
 }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(module.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True, text=True, timeout=30, check=False)
@@ -474,7 +596,7 @@ class ManualTest(unittest.TestCase):
     numbers = {job: [int(word.strip(',').replace(',', '')) for word in manual.split() if word.strip(',').replace(',', '').isdigit()] for job, _, manual in JOBS}
     self.assertEqual(numbers, {'oil': [15000, 12, 500], 'fuel-filters': [15000, 12], 'crankcase-filter': [75000, 60], 'transmission': [120000, 96, 60000, 48],
                                'axles': [20000], 'transfer-case': [60000, 48, 30000, 24], 'coolant': [150000, 120], 'air-filter': [15000, 12, 30000, 24],
-                               'tires': [7500, 6]})
+                               'cabin-filter': [22500, 18], 'tires': [7500, 6]})
 
 
 class HTTPTest(unittest.TestCase):
@@ -528,8 +650,16 @@ class HTTPTest(unittest.TestCase):
         for wrong in ({}, {'action': SECRET}, {'action': 'remove', 'entry': 9}, done() | {'job': None, 'name': SECRET * 9}):
           status, body = request(address, 'POST', wrong)
           self.assertEqual((status, 'Zanzibar' in json.dumps(body)), (400, False))
+        every = {'action': 'interval', 'job': 'oil', 'name': None, 'miles': 7500, 'months': None}
         with mock.patch.object(module.ServiceStore, 'append', side_effect=OSError(28, 'No space left on device')):
           self.assertEqual(request(address, 'POST', done(20)), (503, {'error': 'It could not be saved'}))
+          self.assertEqual(request(address, 'POST', every), (503, {'error': 'It could not be saved'}))
+        off[0], truck['values'] = False, {'gear': 'D'}
+        self.assertEqual((request(address, 'POST', every)[0], pages.services.interval(OIL)['miles']), (409, 5000))
+        truck['values'] = {'gear': 'P'}
+        self.assertIn(request(address, 'POST', every, Forwarded='for=203.0.113.8')[0], (401, 403, 503))
+        self.assertEqual(pages.services.interval(OIL)['miles'], 5000)
+        self.assertEqual((request(address, 'POST', every), pages.services.interval(OIL)['miles']), ((200, {'saved': True, 'entry': None}), 7500))
         status, body = request(address + '?timezone=UTC')
         self.assertEqual((status, len(body['service']['entries'])), (200, 2))
         for query in ('timezone=Nowhere', 'entry=1'):

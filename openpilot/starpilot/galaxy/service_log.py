@@ -1,4 +1,4 @@
-"""The service log: which work was done on the truck, on what day and at how many miles. Only for looking: nothing here ever asks, reminds or counts down.
+"""The service log: which work was done on the truck, on what day and at how many miles. Only for looking: nothing here ever asks or reminds.
 
 One tap on the phone says "done today". The day is the phone's, because the comma's clock can be weeks behind until GPS sets it. The miles are
 what the truck shows at that moment. If it is off, or for work done earlier, they come from the drives of that day, and the page says "about".
@@ -6,6 +6,8 @@ what the truck shows at that moment. If it is off, or for work done earlier, the
 The truck's own oil count is there without a tap. It has miles, engine hours and percent, and all three start over together when somebody resets it.
 In 97 recorded drives (95,430 messages) they went backwards once, at a real reset, and the odometer minus the oil's miles stayed within 0.6 miles.
 A reset doesn't prove that the oil was changed. So the page calls it a reset.
+
+Each job can have an interval of the owner's own. It only puts a second number beside the miles: "3,847 of 5,000". Past it, the first number is larger.
 
 What is written here is the driver's own business, like the names of trailers: it is only in this file and on the page, never in a log or an error.
 """
@@ -37,9 +39,13 @@ JOBS = (
   ('transfer-case', 'Transfer case fluid', 'every 60,000 miles or 48 months, with frequent towing 30,000 or 24'),
   ('coolant', 'Coolant', 'every 150,000 miles or 120 months'),
   ('air-filter', 'Air filter', 'a look every 15,000 miles or 12 months, a new one after 30,000 or 24 at the latest'),
+  ('cabin-filter', 'Cabin air filter', 'every 22,500 miles or 18 months'),
   ('tires', 'Tires rotated', 'every 7,500 miles or 6 months'),
 )
 NAMES = {job: name for job, name, _ in JOBS}
+# The owner's own intervals, in miles and months, as long as nobody has changed them on the page.
+FIRST_INTERVALS = {'oil': (5000, None), 'fuel-filters': (10_000, None)}
+INTERVAL_MILES, INTERVAL_MONTHS = (100, 300_000), (1, 240)
 
 # The oil's miles are whole kilometers. Two zero points this close are the same one.
 SAME_RESET_MILES = 5
@@ -104,20 +110,43 @@ def valid_miles(value, now: float | None = None) -> float | None:
   return miles
 
 
+def valid_interval(miles, months) -> dict:
+  """Whole miles, whole months, both or neither."""
+  for value, (lowest, highest), what in ((miles, INTERVAL_MILES, 'miles'), (months, INTERVAL_MONTHS, 'months')):
+    if value is not None and (type(value) is not int or not lowest <= value <= highest):
+      raise ValueError(f'Use {lowest:,} to {highest:,} {what}')
+  return {'miles': miles, 'months': months}
+
+
 # ---- The file
+
+def _job(name: str) -> str | None:
+  """The job above that has this name."""
+  return next((job for job, text in NAMES.items() if _same(text) == _same(name)), None)
+
 
 def _entry(value) -> int | None:
   return value if type(value) is int and 0 < value < 1_000_000 else None
 
 
+def _which(work) -> str:
+  return work['job'] or 'own ' + _same(work['name'])
+
+
 def parse_line(line: bytes) -> dict | None:
-  """One entry with everything in it. What this version doesn't know is left out, and an entry of a job it doesn't know keeps its name."""
+  """One entry with everything in it, or the interval of one job. What this version doesn't know is left out, and a job it doesn't know keeps its name.
+  A version without intervals leaves their lines out, too. Its entries for a job that came later find that job again by the name."""
   value = parse_json(line)
-  if value is None or value.get('kind') != 'entry' or (entry := _entry(value.get('entry'))) is None:
+  if value is None or value.get('kind') not in ('entry', 'interval'):
     return None
-  job = value.get('job') if value.get('job') in list(NAMES) else None
   try:
-    return {'key': f'entry {entry}', 'kind': 'entry', 'entry': entry, 'job': job, 'name': NAMES[job] if job else valid_name(value.get('name')),
+    job = value.get('job') if value.get('job') in list(NAMES) else _job(valid_name(value.get('name')))
+    work = {'job': job, 'name': NAMES[job] if job else valid_name(value.get('name'))}
+    if value['kind'] == 'interval':
+      return {'key': f'interval {_which(work)}', 'kind': 'interval'} | work | valid_interval(value.get('miles'), value.get('months'))
+    if (entry := _entry(value.get('entry'))) is None:
+      return None
+    return {'key': f'entry {entry}', 'kind': 'entry', 'entry': entry} | work | {
             'day': valid_day(value.get('day')), 'odometer': _amount(value.get('odometer'), MAX_ODOMETER_MILES, 1, ''),
             'time': _number(value.get('time'), 0), 'note': valid_note(value.get('note', '')), 'cost': valid_cost(value.get('cost')),
             'gone': value.get('gone') is True}
@@ -126,7 +155,7 @@ def parse_line(line: bytes) -> dict | None:
 
 
 class ServiceStore(TripStore):
-  """The trip log's kind of file: lines are only added, the newest one of an entry counts, a power cut costs at most the last."""
+  """The trip log's kind of file: lines are only added, the newest one of an entry or an interval counts, a power cut costs at most the last."""
   KEY = 'key'
   parse = staticmethod(parse_line)
   follow = staticmethod(lambda before, record: record)
@@ -139,9 +168,13 @@ class ServiceLog:
   def __init__(self, path: Path):
     self.store = ServiceStore(path)
 
+  def every_entry(self) -> list[dict]:
+    """In the order they were added, with those that were removed."""
+    return sorted((record for record in self.store.records.values() if record['kind'] == 'entry'), key=lambda record: record['entry'])
+
   def entries(self) -> list[dict]:
-    """What counts, in the order it was added."""
-    return sorted((record for record in self.store.records.values() if not record['gone']), key=lambda record: record['entry'])
+    """What counts."""
+    return [record for record in self.every_entry() if not record['gone']]
 
   def _append(self, record):
     self.store.append(record | {'version': SERVICE_VERSION})
@@ -160,16 +193,18 @@ class ServiceLog:
         raise ValueError('Unknown work')
       return {'job': job, 'name': NAMES[job]}
     name = valid_name(name)
-    return next(({'job': known, 'name': text} for known, text in NAMES.items() if _same(text) == _same(name)), {'job': None, 'name': name})
+    return {'job': job, 'name': NAMES[job]} if (job := _job(name)) else {'job': None, 'name': name}
 
   def _that_day(self, work, day, but=None) -> dict | None:
-    same = lambda record: record['job'] == work['job'] if work['job'] else record['job'] is None and _same(record['name']) == _same(work['name'])  # noqa: E731
-    return next((record for record in self.entries() if record['day'] == day and record['entry'] != but and same(record)), None)
+    return next((record for record in self._of(work) if record['day'] == day and record['entry'] != but), None)
+
+  def _of(self, work) -> list[dict]:
+    return [record for record in self.entries() if _which(record) == _which(work)]
 
   def _add(self, content) -> int:
     if len(self.entries()) >= MAX_ENTRIES:
       raise ValueError(f'There is room for {MAX_ENTRIES} entries')
-    entry = max((record['entry'] for record in self.store.records.values()), default=0) + 1  # a number is never used again
+    entry = max((record['entry'] for record in self.every_entry()), default=0) + 1  # a number is never used again
     self._append({'key': f'entry {entry}', 'kind': 'entry', 'entry': entry} | content | {'gone': False})
     return entry
 
@@ -201,6 +236,10 @@ class ServiceLog:
     changed = known | work | {'day': day, 'odometer': odometer, 'time': time, 'note': note, 'cost': cost}
     if changed != known:
       self._append(changed)
+      # Work with a new name takes its interval along, unless there is still some with the old name, or the new one has its own.
+      if not self._of(known) and any((interval := self.interval(known)).values()) and not any(self.interval(work).values()):
+        self._set(work, interval)
+        self._set(known, valid_interval(None, None))
     return entry
 
   def remove(self, entry) -> int:
@@ -216,6 +255,21 @@ class ServiceLog:
         raise ValueError(f'There is room for {MAX_ENTRIES} entries')
       self._append(known | {'gone': False})
     return entry
+
+  def interval(self, work) -> dict:
+    if (record := self.store.records.get(f'interval {_which(work)}')) is not None:
+      return {'miles': record['miles'], 'months': record['months']}
+    return valid_interval(*FIRST_INTERVALS.get(work['job'], (None, None)))
+
+  def _set(self, work, interval):
+    self._append({'key': f'interval {_which(work)}', 'kind': 'interval', 'job': work['job'], 'name': work['name']} | interval)
+
+  def set_interval(self, work, interval):
+    """Without miles and months it is removed, also one that was there from the start."""
+    if not work['job'] and not self._of(work):
+      raise ValueError("This work isn't in the service log")
+    if interval != self.interval(work):  # a second tap writes nothing
+      self._set(work, interval)
 
 
 # ---- What the drives say
@@ -266,7 +320,7 @@ def _belongs(reset, item) -> bool:
 def service(trips: list[dict], log: ServiceLog) -> dict:
   """trips: truck_pages' drives, by the phone's calendar. The page also works without any."""
   shown, own = [], {}
-  for record in sorted(log.store.records.values(), key=lambda record: record['entry']):
+  for record in log.every_entry():
     if record['job'] is None:  # the first entry gives work of the driver's own its place, also if that one was removed
       own.setdefault(_same(record['name']), f"own {record['entry']}")
   names = {}
@@ -286,10 +340,11 @@ def service(trips: list[dict], log: ServiceLog) -> dict:
                     'odometer': round(reset['at'], 1), 'about': False, 'note': '', 'cost': None, 'reset': True})
   newest = next((trip for trip in reversed(trips) if trip['counterEnd'] is not None), None)
   counted = next((trip['facts'] for trip in reversed(trips) if trip['facts']['oilMiles'] is not None and trip['facts']['oilLife'] is not None), None)
+  jobs = [(job, {'job': job, 'name': name}, manual) for job, name, manual in JOBS] + [(job, {'job': None, 'name': name}, None) for job, name in names.items()]
   return {
     'odometer': newest and round(_odometer(newest, 'counterEnd'), 1), 'asOf': newest and newest['day'].isoformat(),
-    'jobs': [{'id': job, 'name': name, 'manual': manual} for job, name, manual in JOBS] +
-            [{'id': job, 'name': name, 'manual': None} for job, name in names.items()],
+    'jobs': [{'id': job, 'name': work['name'], 'manual': manual, 'interval': interval if any((interval := log.interval(work)).values()) else None}
+             for job, work, manual in jobs],
     'entries': sorted(shown, key=lambda item: (item['day'], item['odometer'] or 0, item['id'] or 0), reverse=True),
     'oil': counted and {'miles': round(counted['oilMiles']), 'hours': counted['oilHours'], 'life': counted['oilLife']},
   }

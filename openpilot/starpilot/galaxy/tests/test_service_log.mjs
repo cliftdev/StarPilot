@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { EntryForm, MAX_NOTE, ServicePage, ServiceView, arrived, asText, at, isoDay, milesSince, money, parseCost, parseMiles, since, sinceItem, validService, when } from "../web/js/service-log.js"
+import { EntryForm, IntervalForm, MAX_NOTE, ServicePage, ServiceView, along, arrived, asText, at, every, isoDay, milesSince, money, monthsBetween, monthsLater, parseCost, parseMiles, parseWhole, since, sinceItem, validService, when } from "../web/js/service-log.js"
 
 const entry = (id, job, day, changes = {}) => ({ id, job, day, from: day, odometer: 149000, about: false, note: "", cost: null, reset: false, ...changes })
-const jobs = [{ id: "oil", name: "Engine oil and filter", manual: "every 15,000 miles" }, { id: "tires", name: "Tires rotated", manual: null }, { id: "own 3", name: "Brake pads", manual: null }]
+const jobs = [{ id: "oil", name: "Engine oil and filter", manual: "every 15,000 miles", interval: null }, { id: "tires", name: "Tires rotated", manual: null, interval: null }, { id: "own 3", name: "Brake pads", manual: null, interval: null }]
+const owning = (id, miles, months) => jobs.map(job => job.id === id ? { ...job, interval: { miles, months } } : job)
 const reset = entry(null, "oil", "2026-10-31", { from: null, odometer: 145491.3, reset: true })
 const body = (changes = {}) => ({ odometer: 149338.4, asOf: "2026-12-18", jobs, oil: { miles: 3847, hours: 112, life: 75 },
   entries: [entry(4, "tires", "2026-12-31", { odometer: 149338.4 }), entry(3, "own 3", "2026-11-14", { about: true, note: "Front", cost: 184.6 }), reset], ...changes })
@@ -15,12 +16,14 @@ const mount = (component, props) => {
   return view
 }
 const today = "2026-12-31"
+let clock = 0, slowly = 1000
+Date.now = () => clock += slowly  // so much time between two taps
 
 // What the comma may answer. The page also works before the first drive.
 assert.equal(validService(answer(body())), true)
 assert.equal(validService(answer(body({ odometer: null, asOf: null, oil: null, entries: [] }), { since: null, until: null })), true)
 assert.equal(validService(answer(body({ entries: [entry(1, "oil", today, { note: "🔧".repeat(MAX_NOTE) })] }))), true)
-for (const wrong of [{ entries: null }, { jobs: [{ id: "oil" }] }, { entries: [entry("1", "oil", today)] }, { entries: [entry(1, "nothing", today)] }, { entries: [entry(1, "oil", "today")] }, { entries: [entry(1, "oil", today, { note: 7 })] },
+for (const wrong of [{ entries: null }, { jobs: [{ id: "oil" }] }, { jobs: jobs.map(({ interval, ...job }) => job) }, { jobs: owning("oil", "5000", null) }, { jobs: owning("oil", 5000, undefined) }, { entries: [entry("1", "oil", today)] }, { entries: [entry(1, "nothing", today)] }, { entries: [entry(1, "oil", "today")] }, { entries: [entry(1, "oil", today, { note: 7 })] },
   { entries: [entry(1, "oil", today, { note: "x".repeat(2 * MAX_NOTE + 1) })] }, { entries: [entry(1, "oil", today, { cost: "5" })] }, { oil: { miles: 5 } }, { odometer: "5" }]) assert.equal(validService(answer(body(wrong))), false, JSON.stringify(wrong).slice(0, 90))
 for (const wrong of [null, {}, answer(null), answer(body(), { schemaVersion: 2 }), answer(body(), { state: "x" })]) assert.equal(validService(wrong), false)
 
@@ -35,7 +38,39 @@ assert.deepEqual([[entry(1, "oil", today), 149338.4], [entry(1, "oil", today, { 
   ["338 mi", "about 338 mi", "0 mi", "", "", ""])
 assert.deepEqual([at(entry(1, "oil", today, { about: true })), at(entry(1, "oil", today, { odometer: null })), money(612.5), money(1248), money(0)], ["about 149,000 mi", "miles not known", "$612.50", "$1,248.00", "$0.00"])
 
+// The owner's own interval: beside what has run, and where it ends.
+assert.equal(validService(answer(body({ jobs: owning("oil", 5000, null) }))), true)
+assert.deepEqual([[5000, null], [10000, 12], [null, 24], [null, 1]].map(([miles, months]) => every({ miles, months })), ["every 5,000 mi", "every 10,000 mi or 12 months", "every 24 months", "every month"])
+{
+  const oil = { ...reset, odometer: 145491.3 }, tires = entry(4, "tires", "2026-08-15", { odometer: 144018 }), run = (item, miles, months, now = 149338.4) => { const row = along(item, { miles, months }, now, today); return row && [...row.parts.map(part => part.join(" ")), row.rest, row.ends, Math.round(row.share)] }
+  assert.deepEqual(run(oil, 5000, null), ["3,847 of 5,000 mi", "over 2 months ago", "at 150,491 mi", 77])
+  assert.deepEqual(run(tires, 5000, null), ["5,320 of 5,000 mi", "4 months ago", "at 149,018 mi", 106])  // past it, only the number is larger
+  assert.deepEqual(run(tires, 10000, 6), ["5,320 of 10,000 mi", "4 of 6 months", "", "at 154,018 mi or Feb 15, 2027", 75])  // the bar is the one that is further along
+  assert.deepEqual(run(tires, 6000, 60), ["5,320 of 6,000 mi", "4 of 60 months", "", "at 150,018 mi or Aug 15, 2031", 89])
+  assert.deepEqual(run(tires, null, 1), ["4 of 1 month", "5,320 mi", "Sep 15, 2026", 445])
+  assert.deepEqual(run({ ...tires, about: true }, 5000, null), ["about 5,320 of 5,000 mi", "4 months ago", "at about 149,018 mi", 106])
+  assert.deepEqual(run({ ...tires, day: today, from: today, odometer: 149338.4 }, 5000, 6), ["0 of 5,000 mi", "0 of 6 months", "", "at 154,338 mi or Jul 1, 2027", 0])
+  // The day of the truck's own reset is only known when it was between two drives.
+  assert.deepEqual([run(oil, null, 12), run({ ...oil, from: "2026-10-29" }, null, 12), run({ ...oil, day: "2026-12-20" }, null, 12)],
+    [["over 2 of 12 months", "3,847 mi", "", 17], ["2 of 12 months", "3,847 mi", "Oct 31, 2027", 17], ["0 of 12 months", "3,847 mi", "", 3]])
+  // Without the miles there is nothing to put beside them.
+  assert.deepEqual([run(tires, 5000, null, null), run({ ...tires, odometer: null }, 5000, null), run(tires, 5000, null, 12), run({ ...tires, odometer: null }, 5000, 6), run({ ...tires, day: "2027-02-01" }, null, 6)],
+    [null, null, null, ["4 of 6 months", "", "Feb 15, 2027", 75], null])
+  assert.deepEqual(run({ ...tires, day: "2027-02-01" }, 5000, 6), ["5,320 of 5,000 mi", "", "at 149,018 mi", 106])  // the phone's calendar is behind
+}
+for (const [day, months, end] of [["2026-08-15", 6, "2027-02-15"], ["2026-01-31", 1, "2026-03-01"], ["2026-12-31", 2, "2027-03-01"], ["2024-02-29", 12, "2025-03-01"], ["2024-02-29", 48, "2028-02-29"], ["2026-12-01", 240, "2046-12-01"]]) {
+  assert.equal(monthsLater(day, months), end, day)
+  const before = new Date(Date.parse(end) - 864e5).toISOString().slice(0, 10)
+  assert.deepEqual([monthsBetween(day, before), monthsBetween(day, end)], [months - 1, months], day)  // the number is full on that day and not before
+}
+
 // What a finger types.
+assert.deepEqual(["", " ", "5000", " 5,000 ", "100", "99", "300,000", "300001", "5k", "5000.5", "50,00", "-5"].map(text => parseWhole(text, 100, 300000)), [null, null, 5000, 5000, 100, undefined, 300000, undefined, undefined, undefined, undefined, undefined])
+{
+  const form = (interval, changes = {}) => { const view = Object.assign(mount(IntervalForm, { interval, busy: false }), changes); view.save(); return [view.ready, view.events[0]?.[1] ?? null] }
+  assert.deepEqual([form({ miles: 5000, months: null }), form({ miles: 10000, months: 12 }, { miles: "" }), form(null, { miles: "7,500", months: "6" })], [[true, { miles: 5000, months: null }], [true, { miles: null, months: 12 }], [true, { miles: 7500, months: 6 }]])
+  for (const wrong of [{}, { miles: "5" }, { miles: "x" }, { months: "0" }, { months: "241" }, { miles: "5000", months: "1.5" }, { miles: "5000", busy: true }]) assert.deepEqual(form(null, wrong), [false, null], JSON.stringify(wrong))
+}
 assert.deepEqual(["", "  ", "149338", " 149,338 ", "149338.4", "0", "8x", "1,49", "149.33", "-5", "1234567", "1e5"].map(parseMiles), [null, null, 149338, 149338, 149338.4, 0, undefined, undefined, undefined, undefined, undefined, undefined])
 assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "128,50", "-5", "abc", "1.234"].map(parseCost), [null, null, 128.5, 128.5, 1280, 100000, undefined, undefined, undefined, undefined, undefined])
 
@@ -109,6 +144,36 @@ assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "1
   assert.deepEqual([view.events[7][1], view.removed], [{ action: "restore", entry: 3 }, null])
 }
 
+// An interval of one's own: in the row, and changed with one form. Two quick taps are one.
+{
+  const view = mount(ServiceView, { data: answer(body({ jobs: owning("oil", 5000, null) })), now: 151400, today, note: "" }), job = id => view.rows.find(item => item.id === id), value = { miles: 7500, months: null }
+  assert.deepEqual([view.rows.map(item => item.id), view.rows.map(item => item.along?.parts ?? null)], [["oil", "tires", "own 3"], [[["5,909", "of 5,000 mi"]], null, null]])  // past it, the job stays where it is
+  assert.equal(mount(ServiceView, { data: answer(body({ jobs: owning("oil", 5000, null), entries: [] })), now: 151400, today, note: "" }).rows[0].along, null)
+  // The count starts at the truck's own reset, until an entry is newer.
+  const oil = entries => mount(ServiceView, { data: answer(body({ jobs: owning("oil", 5000, null), entries })), now: 149338.4, today, note: "" }).rows[0].along.parts[0][0]
+  assert.deepEqual([oil([reset, entry(1, "oil", "2026-05-01", { odometer: 141000 })]), oil([entry(1, "oil", "2026-12-20", { odometer: 149000 }), reset])], ["3,847", "338"])
+  view.show("interval")
+  view.keep(job("oil"), value); view.keep(job("oil"), value)
+  assert.deepEqual([view.events.length, view.events[0].slice(0, 2), view.place], [1, ["service", { action: "interval", job: "oil", name: null, miles: 7500, months: null }], "oil"])
+  view.events[0][2](null)
+  assert.equal(view.form, "interval")  // what was typed stays when it wasn't saved
+  view.keep(job("own 3"), { miles: null, months: null })
+  assert.deepEqual(view.events[1][1], { action: "interval", job: null, name: "Brake pads", miles: null, months: null })
+  view.events[1][2]({ saved: true, entry: null })
+  assert.deepEqual([view.form, view.busy, view.removed], [null, false, null])
+  // The second of two quick taps on Save, when the form has already closed: it isn't one on what has moved there.
+  for (const quickly of [() => view.toggle("tires"), () => view.show("earlier"), () => view.keep(job("oil"), value), () => view.done(job("own 3"))]) {
+    slowly = 1000; view.open = "oil"; view.show("interval"); view.keep(job("oil"), value)
+    const count = view.events.length
+    slowly = 0; view.events.at(-1)[2]({ saved: true, entry: null }); quickly()
+    assert.deepEqual([view.events.length, view.form, view.open], [count, null, "oil"])
+  }
+  view.close(); view.show("earlier")
+  assert.equal(view.form, null)
+  slowly = 1000; view.show("earlier")
+  assert.equal(view.form, "earlier")
+}
+
 // Everything as text.
 {
   const more = body({ entries: [entry(5, "oil", today, { note: "15W-40", cost: 1280, reset: true }), entry(6, "oil", "2026-12-30", { reset: true }), { ...reset, from: "2026-10-29" }, ...body().entries.slice(1)] })
@@ -120,6 +185,8 @@ Day | Miles | Work | Cost | Note
 2026-11-14 | about 149,000 mi | Brake pads | $184.60 | Front
 by 2026-10-31 | 145,491 mi | Oil life reset in the truck
 `)
+  assert.equal(asText({ ...body({ entries: [] }), jobs: owning("oil", 5000, null).map(job => job.id === "tires" ? { ...job, interval: { miles: 7500, months: 6 } } : job) }, 149400, today),
+    "Service log, 2026-12-31, 149,400 mi\nOwn intervals: Engine oil and filter every 5,000 mi, Tires rotated every 7,500 mi or 6 months\nDay | Miles | Work | Cost | Note\n")
   assert.equal(asText(body({ odometer: null, entries: [] }), null, today), "Service log, 2026-12-31\nDay | Miles | Work | Cost | Note\n")
 }
 
@@ -129,6 +196,9 @@ by 2026-10-31 | 145,491 mi | Oil life reset in the truck
   assert.deepEqual([{ action: "done", job: "tires", name: null, day: today }, { action: "done", job: "oil", name: null, day: "2026-10-31" }, { action: "done", job: "tires", name: null, day: "2026-12-30" }, add, { ...add, note: "Rear" }, { ...add, odometer: 149000 }, { ...add, name: "Other" },
     { action: "edit", entry: 4, name: null, day: today, odometer: 149338.4, note: "", cost: null }, { action: "edit", entry: 4, name: null, day: today, odometer: 149338.4, note: "x", cost: null }, { action: "edit", entry: 4, name: null, day: "2026-12-30", odometer: 149338.4, note: "", cost: null },
     { action: "remove", entry: 4 }, { action: "remove", entry: 9 }, { action: "restore", entry: 4 }, { action: "restore", entry: 9 }].map(change => arrived(service, change)), [true, false, false, true, false, false, false, true, false, false, false, true, true, false])
+  const own = { action: "interval", job: "oil", name: null, miles: 7500, months: null }, none = { ...own, miles: null }
+  assert.deepEqual([[own, 7500, null], [own, 5000, null], [own, 7500, 6], [none, 7500, null], [{ ...own, job: null, name: "Coolant" }, 7500, null]].map(([change, miles, months]) => arrived(body({ jobs: owning("oil", miles, months) }), change)), [true, false, false, false, false])
+  assert.deepEqual([arrived(service, none), arrived(service, own), arrived(body({ jobs: owning("own 3", 7500, null) }), { ...own, job: null, name: "BRAKE pads" })], [true, false, true])
 }
 
 // Saving on the page around it.

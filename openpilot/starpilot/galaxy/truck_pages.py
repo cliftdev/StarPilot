@@ -13,7 +13,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_miles, valid_note
+from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
@@ -718,7 +718,8 @@ class TruckPages:
   NAMES = ('health', 'towing', 'fuel', 'trailers', 'service')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
-                     'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today'}, 'remove': {'entry'}, 'restore': {'entry'}}
+                     'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today'}, 'remove': {'entry'}, 'restore': {'entry'},
+                     'interval': {'job', 'name', 'miles', 'months'}}
 
   def __init__(self, trips: TripLog, store: Path, clock=time.time):  # noqa: TID251 today's date
     self.trips, self.prices, self.trailers, self.clock = trips, PriceStore(store), Trailers(store.with_name('trailers.jsonl')), clock
@@ -798,6 +799,8 @@ class TruckPages:
     with self.lock:
       if action in ('remove', 'restore'):
         entry = getattr(self.services, action)(payload['entry'])
+      elif action == 'interval':
+        entry = self.services.set_interval(self.services.work(payload['job'], payload['name']), valid_interval(payload['miles'], payload['months']))
       elif action == 'done':
         _, records, _ = self.trips.drives()
         newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)  # as for a trailer: the clock can be behind

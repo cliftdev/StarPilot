@@ -1,16 +1,21 @@
-/* The service log: the cards of the truck's other pages. No color says that something is late. */
+/* The service log: the cards of the truck's other pages. No color says that something is late, and the bar of an interval looks the same past its end. */
 .gx-service > .gx-service__jobs, .gx-service > .gx-service__all { gap: 0 !important; }
 .gx-service__jobs article + article, .gx-service__all > div:not(.gx-service__buttons) + div:not(.gx-service__buttons) { border-top: 1px solid var(--glass-border); }
 .gx-service__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
 .gx-service__row > button:first-child { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: 0 8px; min-height: 64px; min-width: 0; padding: 10px 0; border: 0; background: none; color: var(--on-surface-variant); font: inherit; text-align: left; cursor: pointer; }
-.gx-service__row > button:first-child > span { flex: 0 0 100%; color: var(--on-surface); font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
+.gx-service__row > button:first-child > span:first-child { flex: 0 0 100%; color: var(--on-surface); font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
 .gx-service__row > button:first-child > strong { color: var(--on-surface); font-size: 22px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gx-service__of { color: var(--on-surface-variant); font-size: 16px; white-space: nowrap; }
+.gx-service__bar { flex: 0 0 100%; height: 4px; margin: 6px 0 4px; border-radius: 2px; background: var(--glass-border); overflow: hidden; }
+.gx-service__bar i { display: block; height: 100%; border-radius: 2px; background: var(--on-surface-variant); }
 .gx-service__row small { white-space: nowrap; }
+.gx-service__row small.is-end { margin-left: auto; text-align: right; white-space: normal; text-wrap: balance; }
 .gx-service__row small.is-wide { flex: 0 0 100%; white-space: normal; }
 .gx-service__row .gx-btn, .gx-service__buttons .gx-btn, .gx-service__open p .gx-btn { min-height: 48px; padding-inline: 14px; white-space: nowrap; }
 .gx-service__today { padding-inline: 14px; color: var(--on-surface); white-space: nowrap; }
 .gx-service__open { display: grid; gap: var(--sp-3); padding: 4px 0 16px; }
 .gx-service__open > p, .gx-service > .gx-card > p[role] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.gx-service__open > p.gx-service__intervals { display: grid; gap: 4px; }
 .gx-service__entry { display: grid; gap: 4px; padding-left: 12px; border-left: 2px solid var(--glass-border); }
 .gx-service__entry p, .gx-service__all > div p, .gx-service__sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; color: var(--on-surface-variant); }
 .gx-service__entry strong, .gx-service__all strong { color: var(--on-surface); font-weight: 600; overflow-wrap: anywhere; }
