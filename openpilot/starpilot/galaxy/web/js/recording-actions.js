@@ -3,17 +3,32 @@ import { GxDialog } from "./dialog.js"
 import { GxNotice } from "./notice.js"
 import { requestJson } from "./startup.js"
 
+// The clips the comma put away for marked moments don't go with the drive, see trip_keep. Said only if there are any.
+export function keptNote(data, drive) {
+  if (data?.schemaVersion !== 1 || !data.drives || typeof data.drives !== "object") return ""
+  const count = drive === null ? Object.values(data.drives).reduce((sum, clips) => sum + clips, 0) : Object.hasOwn(data.drives, drive) ? data.drives[drive] : 0
+  if (!Number.isSafeInteger(count) || count < 1) return ""
+  const whose = drive === null ? "Your" : "Its"
+  return count === 1 ? `${whose} kept clip of a marked moment stays until you delete it in the trip log.`
+    : `${whose} ${count} kept clips of marked moments stay until you delete them one by one in the trip log.`
+}
+
 export const RecordingActions = {
   components: { GxCollapse, GxDialog, GxNotice },
   props: { recording: { type: Object, required: true }, all: Boolean, compact: Boolean, collapsed: Boolean,
     unauthorized: { type: Function, required: true } },
   emits: ["changed"],
-  data: () => ({ action: "", managementOpen: false, name: "", busy: false, error: "", includePreserved: false }),
+  data: () => ({ action: "", managementOpen: false, name: "", busy: false, error: "", includePreserved: false, kept: "" }),
   methods: {
     edit(action) {
       this.action = action
       this.name = this.recording.displayName || this.recording.routeId
-      this.error = ""
+      this.error = this.kept = ""
+      if (action === "delete") return this.askKept()
+    },
+    async askKept() {
+      const kept = keptNote(await requestJson("./api/truck/clip/kept").catch(() => null), this.all ? null : this.recording.routeId)
+      if (this.action === "delete") this.kept = kept
     },
     async save(action = this.action) {
       if (this.busy) return
@@ -54,6 +69,7 @@ export const RecordingActions = {
           <h3 id="gx-recording-action-title">{{ action === 'rename' ? 'Rename recording' : 'Delete recording?' }}</h3>
           <label v-if="action === 'rename'">Name<input class="gx-field" v-model="name" maxlength="128" required /></label>
           <p v-else>Delete {{ recording.displayName || recording.routeId }}? This cannot be undone.</p>
+          <p v-if="action === 'delete' && kept">{{ kept }}</p>
           <p v-if="all">{{ includePreserved ? "Preserved drives will also be deleted." : "Preserved drives will be kept." }}</p>
           <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
           <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="action=''">Cancel</button>

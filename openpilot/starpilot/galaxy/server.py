@@ -574,6 +574,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         server.clips_source = clips_source
       return clips_source
 
+  def deleting_drives():
+    """A drive the driver deletes gets no more clips. Without a trip log nobody makes any."""
+    keeper = getattr(trips_source, 'keeper', None)
+    return keeper.deleting() if keeper is not None else nullcontext(lambda drive: None)
+
   def in_park():
     """Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows."""
     gear = (truck_now()['values'] or {}).get('gear')
@@ -1732,7 +1737,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
-      elif path in ('/api/truck/clip', '/api/truck/clip/numbers', '/api/truck/clip/video'):
+      elif path in ('/api/truck/clip', '/api/truck/clip/numbers', '/api/truck/clip/video', '/api/truck/clip/kept'):
         if not self.require_session():
           return
         from openpilot.starpilot.galaxy.trip_clip import answer
@@ -2222,9 +2227,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(401, {'error': 'Sign in to Galaxy'})
           return
         try:
-          with recordings_lock:
-            result = recording_library.action(payload, permitted=lambda: self.settings_session() == identity and parked(),
-                                              before_delete=lambda route_id: replay_api.clear_route(self, identity, route_id))
+          with recordings_lock, deleting_drives() as no_more_clips:
+            def before_delete(route_id):
+              replay_api.clear_route(self, identity, route_id)
+              no_more_clips(route_id)
+            result = recording_library.action(payload, permitted=lambda: self.settings_session() == identity and parked(), before_delete=before_delete)
         except ReplayHTTPError as error:
           self.json(error.status, {'error': error.message})
         except ValueError as error:

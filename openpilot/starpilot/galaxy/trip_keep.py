@@ -13,7 +13,9 @@ A clip is about 0.7 MB. When the room is used up, or the disk is as full as the 
 here except by the driver. A deleted one can be brought back for ten minutes, and its empty folder stays, so that it isn't made again.
 """
 
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import json
 import math
@@ -107,6 +109,7 @@ class KeptClips:
     self.lock = threading.Lock()
     self.clips: dict[str, Kept] = {}
     self.gone: dict[str, Kept] = {}
+    self.unwanted: set[str] = set()  # drives the driver deleted
     try:
       names = [entry.name for entry in os.scandir(folder) if entry.is_dir(follow_symlinks=False)]
     except OSError:
@@ -143,6 +146,18 @@ class KeptClips:
     if identifier not in self.clips:
       return None
     return MediaLease(KeptVideo(lambda: identifier in self.clips), os.open(self.folder / identifier / VIDEO, FILE_FLAGS))
+
+  def drives(self) -> dict[str, int]:
+    """How many clips there are of each drive."""
+    with self.lock:
+      return dict(Counter(identifier.rpartition(':')[0] for identifier in self.clips))
+
+  def refuse(self, drive: str):
+    with self.lock:
+      self.unwanted.add(drive)
+
+  def refuses(self, identifier: str) -> bool:
+    return identifier.rpartition(':')[0] in self.unwanted
 
   def used(self) -> int:
     with self.lock:
@@ -188,8 +203,8 @@ class KeptClips:
     shutil.rmtree(self.folder / MAKING, ignore_errors=True)
     (self.folder / READING).unlink(missing_ok=True)
 
-  def add(self, identifier: str, clip: Clip):
-    """What was made is complete: onto the disk, and then it gets its name."""
+  def add(self, identifier: str, clip: Clip) -> bool:
+    """What was made is complete: onto the disk, and then it gets its name. False if its drive was deleted by the driver meanwhile."""
     making = self.folder / MAKING
     (making / PARTS).unlink(missing_ok=True)
     _write(making / ABOUT, {'schemaVersion': 1, 'segments': clip.segments, 'start': clip.start, 'end': clip.end, 'pictures': clip.pictures})
@@ -197,10 +212,13 @@ class KeptClips:
     _sync(making / VIDEO)
     _sync(making)
     with self.lock:
+      if self.refuses(identifier):
+        return False
       if (self.folder / identifier).exists():
         shutil.rmtree(self.folder / identifier)  # one that can't be shown, else nobody would have made it again
       self._rename(MAKING, identifier)
       self.clips[identifier] = self._look(identifier)
+      return True
 
   def add_numbers(self, identifier: str, numbers: dict):
     _write(self.folder / READING, {'schemaVersion': 1} | numbers)
@@ -295,16 +313,33 @@ class ClipKeeper:
     """A clip without its video first needs that, then its numbers."""
     return identifier, identifier in self.kept.clips
 
+  def _routes(self) -> set[str]:
+    with os.scandir(self.root) as entries:
+      return {match['route'] for entry in entries if (match := SEGMENT_NAME.fullmatch(entry.name))}
+
+  @contextmanager
+  def deleting(self) -> Iterator[Callable[[str], None]]:
+    """While the driver deletes whole drives. Yields what has to be told each drive before that: from then on it gets no more clips, also not
+    the one that is being cut. On the disk it looks the same when the deleter makes room, and then that clip is wanted."""
+    try:
+      yield self.kept.refuse
+    except BaseException:
+      with self.kept.lock:
+        self.kept.unwanted -= self._routes()  # what is still there gets its clips after all
+      raise
+
   def _missing(self, marks: Iterable[str]) -> list[str]:
     """The oldest first, as the deleter goes too, and all videos before the first numbers."""
-    with os.scandir(self.root) as entries:
-      routes = {match['route'] for entry in entries if (match := SEGMENT_NAME.fullmatch(entry.name))}
+    routes = self._routes()
     wanted = [(identifier in self.kept.clips, match['route'], int(match['mono']), identifier) for identifier in set(marks)
-              if (match := MARK_ID.fullmatch(identifier)) and match['route'] in routes and identifier not in self.kept.gone and identifier not in self.hopeless
+              if (match := MARK_ID.fullmatch(identifier)) and match['route'] in routes and not self.kept.refuses(identifier)
+              and identifier not in self.kept.gone and identifier not in self.hopeless
               and not ((kept := self.kept.clips.get(identifier)) is not None and kept.numbers) and self.tries.get(self._piece(identifier), 0) < TRIES]
     return [identifier for *_, identifier in sorted(wanted)]
 
   def _start(self, identifier: str, live: str | None, now: float):
+    if self.kept.refuses(identifier):
+      return
     piece, source = self._piece(identifier), None
     self.tries[piece] = self.tries.get(piece, 0) + 1
     if (clip := self.kept.clip(identifier)) is not None:
@@ -315,7 +350,7 @@ class ClipKeeper:
     else:
       route, _, mono = identifier.rpartition(':')
       try:
-        clip = find(self.root, route, int(mono))
+        clip = find(self.root, route, int(mono), True)  # whole: also after the key went off the last minute is open for a moment
       except NoClip as reason:
         if reason.state == 'recording':
           self.tries[piece] -= 1  # with the next look
@@ -324,6 +359,10 @@ class ClipKeeper:
         return
       if route == live and clip.end < int(mono) + AFTER - PICTURE:
         self.tries[piece] -= 1  # the rest is still being recorded
+        return
+      if not self.stands():  # looking for it took a moment
+        self.tries[piece] -= 1
+        self.missing.insert(0, identifier)
         return
       making = self.kept.begin()
       output = making / VIDEO
@@ -346,8 +385,8 @@ class ClipKeeper:
       if done and numbers:
         self.kept.add_numbers(identifier, json.loads(work.output.read_bytes()))
       elif done and 0 < work.output.stat().st_size <= LARGEST:
-        self.kept.add(identifier, work.clip)
-        self.missing.append(identifier)  # now its numbers
+        if self.kept.add(identifier, work.clip):
+          self.missing.append(identifier)  # now its numbers
     except (OSError, ValueError):
       pass  # there may be another try
     finally:

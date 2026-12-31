@@ -16,9 +16,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import socket
 import subprocess
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
@@ -43,7 +46,7 @@ PICTURES = 'qNarrowRoadEncodeIdx'
 COLUMNS = ('speedMph', 'cruise', 'cruiseSetMph', 'autoPedals', 'autoGas', 'autoBrake', 'youGas', 'youBrake', 'steers', 'hands', 'wheelDeg', 'laneLeftIn',
            'laneRightIn', 'aheadFt', 'gapS', 'closingMph')
 ADDRESSES = np.isin(np.arange(0x800), [address for _, address in FAST_SOURCES])
-READ_TIMEOUT_S = 40
+READ_TIMEOUT_S, STEP_S = 40, .2  # the longest wait for the numbers, and how often it is asked whether somebody may still see them
 KEPT = 8  # answers of the reading process
 
 
@@ -89,8 +92,8 @@ def _video(folder: Path) -> bool:
   return path.is_file() and path.stat().st_size > 0
 
 
-def find(root: Path, route: str, mark: int) -> Clip:
-  """Where the moment is in the recordings. Raises NoClip."""
+def find(root: Path, route: str, mark: int, whole: bool = False) -> Clip:
+  """Where the moment is in the recordings. Raises NoClip. If the next minute isn't closed yet the clip ends early; with whole there is none until then."""
   with os.scandir(root) as entries:
     folders = {int(match['number']): root / entry.name for entry in entries if (match := SEGMENT_NAME.fullmatch(entry.name)) and match['route'] == route}
   if not folders:
@@ -122,7 +125,12 @@ def find(root: Path, route: str, mark: int) -> Clip:
     raise NoClip('gone')
   parts = [(folders[number], here)]
   for other, missing in ((number - 1, mark - BEFORE < here[0][0]), (number + 1, mark + AFTER > here[-1][0] + PICTURE)):
-    if missing and other in folders and _closed(folders[other]) and _video(folders[other]) and (there := _pictures(folders[other])):
+    if not missing or other not in folders:
+      continue
+    if not _closed(folders[other]):
+      if whole:
+        raise NoClip('recording')
+    elif _video(folders[other]) and (there := _pictures(folders[other])):
       parts.insert(0 if other < number else 1, (folders[other], there))
   keys = [taken for _, part in parts for taken, key in part if key and taken <= mark + AFTER]
   if not keys:
@@ -281,8 +289,9 @@ class TripClips:
     (self.kept.delete if payload['action'] == 'delete' else self.kept.restore)(payload['mark'])
     return self.look(payload['mark'])
 
-  def numbers(self, identifier: str) -> dict | None:
-    """None if they can't be read, or if somebody looked at another moment meanwhile: only the newest question is worked on."""
+  def numbers(self, identifier: str, wanted: Callable[[], bool] = lambda: True) -> dict | None:
+    """None if they can't be read, or if somebody looked at another moment meanwhile: only the newest question is worked on.
+    wanted is asked all the time: once it says no, the reading ends at once."""
     self.allowed(identifier)
     clip = None
     if self.kept is not None:
@@ -292,6 +301,8 @@ class TripClips:
     clip = clip or self.known(identifier)
     if (answer := self.numbers_of.get(clip)) is not None:
       return answer
+    if not wanted():
+      return None
     with self.lock:
       if self.closed:
         return None
@@ -299,9 +310,10 @@ class TripClips:
         self.child.kill()
       child = self.child = read_apart(self.root, clip, subprocess.PIPE)
     try:
-      written, _ = child.communicate(timeout=READ_TIMEOUT_S)
+      if (written := self._written(child, wanted)) is None:
+        return None
       answer = {'schemaVersion': 1} | json.loads(written)
-    except (subprocess.TimeoutExpired, ValueError):
+    except ValueError:
       return None
     finally:
       child.kill()
@@ -312,6 +324,16 @@ class TripClips:
     self._keep(self.numbers_of, clip, answer)
     return answer
 
+  @staticmethod
+  def _written(child, wanted: Callable[[], bool]) -> bytes | None:
+    until = time.monotonic() + READ_TIMEOUT_S
+    while True:
+      try:
+        return child.communicate(timeout=STEP_S)[0]
+      except subprocess.TimeoutExpired:
+        if time.monotonic() >= until or not wanted():
+          return None
+
   def close(self):
     with self.lock:
       self.closed = True
@@ -319,8 +341,18 @@ class TripClips:
         self.child.kill()
 
 
+def _hung_up(connection) -> bool:
+  try:
+    return bool(select.select([connection], [], [], 0)[0]) and not connection.recv(1, socket.MSG_PEEK)
+  except (OSError, ValueError):
+    return True
+
+
 def answer(handler, path: str, clips: TripClips, media, parked: Callable[[], bool]):
-  """GET /api/truck/clip, .../video and .../numbers, each with ?mark=. The login and the direct connection are checked by the server before."""
+  """GET /api/truck/clip, .../video and .../numbers, each with ?mark=, and .../kept: how many clips of each drive were put away, for whoever
+  is about to delete a drive. The login and the direct connection are checked by the server before."""
+  if path == '/api/truck/clip/kept':
+    return handler.json(200, {'schemaVersion': 1, 'drives': clips.kept.drives() if clips.kept is not None else {}})
   try:
     query = parse_qs(urlsplit(handler.path).query, max_num_fields=1)
     if set(query) != {'mark'} or len(query['mark']) != 1:
@@ -335,7 +367,9 @@ def answer(handler, path: str, clips: TripClips, media, parked: Callable[[], boo
       if lease is not None:
         handler.send_recording(lease)
       return None
-    result = clips.look(mark) if path == '/api/truck/clip' else clips.numbers(mark)
+    result = clips.look(mark) if path == '/api/truck/clip' else clips.numbers(mark, lambda: parked() and not _hung_up(handler.connection))
+    if result is None and not parked():
+      return handler.json(409, {'error': 'Only while parked'})
   except ValueError:
     return handler.json(400, {'error': 'Invalid mark'}) if handler.require_session() else None
   except LookupError:

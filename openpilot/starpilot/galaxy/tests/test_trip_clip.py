@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -394,7 +395,7 @@ class ClipsTest(DriveCase):
     (self.folder(1) / 'rlog.zst').unlink()
     self.assertIsNone(self.clips.numbers(self.mark))
     hung = mock.Mock(communicate=mock.Mock(side_effect=subprocess.TimeoutExpired('x', 1)))
-    with mock.patch.object(trip_clip.subprocess, 'Popen', return_value=hung):
+    with mock.patch.object(trip_clip.subprocess, 'Popen', return_value=hung), mock.patch.object(trip_clip, 'READ_TIMEOUT_S', .1):
       self.assertIsNone(self.clips.numbers(self.mark))
     hung.kill.assert_called()
     self.clips.child = child = mock.Mock()
@@ -402,6 +403,24 @@ class ClipsTest(DriveCase):
     child.kill.assert_called_once()
     with mock.patch.object(trip_clip.subprocess, 'Popen', side_effect=AssertionError):
       self.assertIsNone(self.clips.numbers(self.mark))
+
+  def test_reading_ends_as_soon_as_nobody_may_or_wants_to_see_it(self):
+    started, start = [], subprocess.Popen
+    def stopped(*command, **options):  # held, so that it can't be done already
+      started.append(start(*command, **options))
+      started[-1].send_signal(signal.SIGSTOP)
+      return started[-1]
+    asked = []
+    def wanted():
+      asked.append(time.monotonic())
+      return len(asked) < 4
+    with mock.patch.object(trip_clip.subprocess, 'Popen', stopped):
+      self.assertIsNone(self.clips.numbers(self.mark, wanted))
+      self.assertEqual((len(asked), len(started), started[0].returncode, self.clips.child), (4, 1, -signal.SIGKILL, None))
+      self.assertLess(max(after - before for before, after in zip(asked, asked[1:], strict=False)), 1.5)  # a few times a second
+      self.assertIsNone(self.clips.numbers(self.mark, lambda: False))
+      self.assertEqual(len(started), 1)  # and nothing is begun
+    self.assertIsNotNone(self.clips.numbers(self.mark, lambda: True))  # it was no failure
 
   def test_only_the_last_few_answers_are_kept(self):
     with mock.patch.object(trip_clip, 'KEPT', 2):
@@ -425,7 +444,7 @@ class HTTPCase(DriveCase):
     log.store.append(read_drive(self.root, ROUTE) | {'routeId': ROUTE, 'version': 5, 'segments': 3, 'startTime': WALL, 'marks': [found]})
     self.swipe = f'{ROUTE}:{swipe}'
     self.log = log
-    self.server = make_server(port=0, owner=GalaxyAccessOwner(galaxy), trips=log, recordings=DriveHistory(self.root),
+    self.server = make_server(port=0, owner=GalaxyAccessOwner(galaxy), trips=log, recordings=DriveHistory(self.root), parked=lambda: True,
                               truck=types.SimpleNamespace(snapshot=lambda: self.live, close=lambda: None))
     thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
     thread.start()
@@ -493,6 +512,40 @@ class HTTPTest(HTTPCase):
     status, numbers, _ = self.ask('/numbers')
     self.assertEqual((status, len(numbers['speedMph']), numbers['speedMph'][120]), (200, 201, 60))
     self.assertEqual((self.ask(mark=self.swipe)[1]['mark'], self.ask('/video', self.swipe)[0]), (12, 200))  # a swipe on the comma
+
+  def test_leaving_park_or_hanging_up_ends_the_reading(self):
+    self.sign_in()
+    self.ask()
+    started, start = [], subprocess.Popen
+    def stopped(*command, **options):
+      started.append(start(*command, **options))
+      started[-1].send_signal(signal.SIGSTOP)
+      return started[-1]
+    def wait(done):
+      until = time.monotonic() + 10
+      while not done():
+        self.assertLess(time.monotonic(), until)
+        time.sleep(.01)
+    def gone():
+      wait(lambda: started[-1].returncode is not None)
+      return started[-1].returncode
+    with mock.patch.object(trip_clip.subprocess, 'Popen', stopped):
+      answers = []
+      phone = threading.Thread(target=lambda: answers.append(self.ask('/numbers')[:2]))
+      phone.start()
+      wait(lambda: started)
+      self.live['values'] = {'gear': 'R'}
+      self.assertEqual(gone(), -signal.SIGKILL)
+      phone.join(10)
+      self.assertEqual(answers, [(409, {'error': 'Only while parked'})])
+
+      self.live['values'] = {'gear': 'P'}
+      connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=60)
+      connection.request('GET', f'/api/truck/clip/numbers?mark={self.mark}', headers={'Cookie': self.cookie})
+      wait(lambda: len(started) == 2)
+      connection.close()  # the page was closed
+      self.assertEqual(gone(), -signal.SIGKILL)
+    self.assertEqual(self.ask('/numbers')[0], 200)
 
   def test_an_honest_answer_for_everything_else(self):
     self.sign_in()

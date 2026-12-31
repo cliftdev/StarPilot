@@ -72,8 +72,13 @@ assert.deepEqual(picture(columns([10, none]), ready).lanes.map(lane => lane.runs
 assert.equal(picture(all, { seconds: 8, mark: 0 }).mark, 1)
 
 // Something is only said when a part of the video is missing.
-assert.deepEqual([[12.4, 20.4], [3, 11], [12, 14.6], [2.2, 5.1], [-1, 7]].map(([mark, end]) => shortNote({ mark }, end)),
-  ["", "The video starts 3 s before your mark.", "The video ends 3 s after your mark.", "The video starts 2 s before your mark. It ends 3 s after.", "The video starts 0 s before your mark."])
+assert.deepEqual([[12.4, 20.4], [3, 11], [12, 14.6], [2.2, 5.1]].map(([mark, end]) => shortNote({ mark }, end)),
+  ["", "The video starts 3 s before your mark.", "The video ends 3 s after your mark.", "The video starts 2 s before your mark. It ends 3 s after."])
+// The last pictures of a drive can be missing, or the mark lies just outside of it: then the video ends before the mark, or starts after it.
+assert.deepEqual([[12.4, 7.5], [12.4, 11.4], [12.4, 12.1], [12.4, 12.8], [5, 3], [5, 5.2], [-1, 7], [-1.6, 4], [.3, 8.3], [-.4, 7.6]].map(([mark, end]) => shortNote({ mark }, end)),
+  ["The video ends 5 s before your mark.", "The video ends 1 s before your mark.", "The video ends at your mark.", "The video ends at your mark.", "The video starts 5 s before your mark. It ends 2 s before.",
+    "The video starts 5 s before your mark. It ends at your mark.", "The video starts 1 s after your mark.", "The video starts 2 s after your mark. It ends 6 s after.",
+    "The video starts at your mark.", "The video starts at your mark."])
 assert.deepEqual([0, 11.8, 14].map(second => clock(second, 12)), ["12 s before your mark", "At your mark", "2 s after your mark"])
 assert.deepEqual([{ values: null }, { values: { gear: null } }, { values: { gear: "P" } }, { values: { gear: "D4" } }, { values: { gear: "N" } }].map(moving), [false, false, false, true, true])
 

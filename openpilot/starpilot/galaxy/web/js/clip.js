@@ -157,9 +157,11 @@ export function picture(numbers, { seconds, mark }) {
 }
 
 // Said only when something is missing: the drive began or ended there, or that minute is deleted or still being recorded.
+// Now and then the last pictures of a drive are missing too, so a video can even end before the mark.
 export function shortNote({ mark }, end) {
-  const before = Math.max(0, Math.round(mark)), after = Math.max(0, Math.round(end - mark))
-  return [before < 11 && `The video starts ${before} s before your mark.`, after < 7 && `${before < 11 ? "It" : "The video"} ends ${after} s after${before < 11 ? "" : " your mark"}.`].filter(Boolean).join(" ")
+  const place = (seconds, more) => { const whole = Math.round(Math.abs(seconds)); return whole ? `${whole} s ${seconds < 0 ? "before" : "after"}${more}` : "at your mark" }
+  const late = Math.round(mark) < 11, early = Math.round(end - mark) < 7
+  return [late && `The video starts ${place(-mark, " your mark")}.`, early && `${late ? "It" : "The video"} ends ${place(end - mark, late ? "" : " your mark")}.`].filter(Boolean).join(" ")
 }
 export const clock = (at, mark) => { const off = Math.round(at - mark); return off ? `${Math.abs(off)} s ${off < 0 ? "before" : "after"} your mark` : "At your mark" }
 

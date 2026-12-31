@@ -1,6 +1,7 @@
 """The clips of marked moments that stay when the comma deletes the recording: made only in Park, whole or not at all, never deleted by themselves."""
 
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -186,6 +187,83 @@ class KeepTest(KeepCase):
     kept_apart.rename(self.folder(2))
     self.make(mark(115), live=ROUTE)
     self.assertEqual(self.kept.clip(mark(115)).end, taken(2460))
+
+  def test_the_key_went_off_but_the_last_minute_is_not_closed_yet(self):
+    (self.folder(2) / 'rlog.lock').touch()
+    self.make(mark(115))  # nobody records that drive any more, and still its last minute is being written
+    self.assertEqual((self.kept.clips, self.files()), ({}, []))
+    look = trip_keep.find
+    def closing(*where, **how):  # the recorder is done just after somebody looked
+      try:
+        return look(*where, **how)
+      finally:
+        (self.folder(2) / 'rlog.lock').unlink(missing_ok=True)
+    with mock.patch.object(trip_keep, 'find', closing):
+      self.keeper.scan_at = self.keeper.next_at = -math.inf
+      self.turn(mark(115))
+    self.assertEqual((self.keeper.work, self.files()), (None, []))
+    self.make(mark(115))
+    self.assertEqual(self.kept.clip(mark(115)).end, taken(2460))
+    shutil.rmtree(self.folder(2))  # a drive that ends there, or whose next minute is gone, has nothing to wait for
+    self.make(mark(114))
+    self.assertEqual(self.kept.clip(mark(114)).end, taken(2399))
+
+  def test_out_of_park_while_the_clip_is_looked_for(self):
+    look = trip_keep.find
+    def slow(*where, **how):
+      self.standing = False
+      return look(*where, **how)
+    with mock.patch.object(trip_keep, 'find', slow), mock.patch.object(trip_keep.subprocess, 'Popen', side_effect=AssertionError):
+      for _ in range(5):  # again and again: it is never a failed try
+        self.standing = True
+        for _ in range(3):
+          self.assertTrue(self.turn(mark(30)))
+        self.assertEqual((self.keeper.work, self.standing, self.store.exists()), (None, False, False))
+    self.standing = True
+    self.keeper.scan_at = -1
+    self.turn(mark(30))  # back in Park it goes on where it was, also after the next look around
+    self.assertEqual(self.keeper.work.piece, (mark(30), False))
+    self.make(mark(30))
+    self.assertEqual(len(self.files()), 3)
+
+  def test_a_drive_the_driver_deletes_gets_no_more_clips(self):
+    self.make(mark(30))
+    before = self.files()
+    self.keeper.scan_at = -1
+    self.working(mark(30), mark(66), mark(100)).child.send_signal(signal.SIGSTOP)
+    child = self.keeper.work.child
+    self.assertEqual(self.keeper.missing, [mark(100)])  # the next one waits already
+    with self.keeper.deleting() as delete:
+      delete(ROUTE)
+      with mock.patch.object(trip_keep, 'find', side_effect=AssertionError):  # nor is another one begun meanwhile
+        self.assertEqual(self.keeper._missing([mark(30), mark(66), mark(150)]), [])
+        child.send_signal(signal.SIGCONT)
+        until = time.monotonic() + PATIENCE_S
+        while self.keeper.work is not None or self.keeper.missing:
+          self.assertLess(time.monotonic(), until)
+          self.turn(mark(30), mark(66), mark(100))
+          time.sleep(.01)
+      for minute in range(3):
+        shutil.rmtree(self.folder(minute))
+    self.make(mark(30), mark(66), mark(100))
+    self.assertEqual((self.files(), list(self.kept.clips)), (before, [mark(30)]))  # and the one that was kept stays
+
+  def test_a_drive_that_could_not_be_deleted_gets_its_clips(self):
+    self.working(mark(30)).child.send_signal(signal.SIGSTOP)
+    with self.assertRaises(PermissionError), self.keeper.deleting() as delete:
+      delete('0000000f--0123456789')  # this one went, the next one didn't
+      delete(ROUTE)
+      self.keeper.work.child.send_signal(signal.SIGCONT)
+      until = time.monotonic() + PATIENCE_S
+      while self.keeper.work is not None:
+        self.assertLess(time.monotonic(), until)
+        self.turn(mark(30))
+        time.sleep(.01)
+      self.assertEqual(self.files(), [])
+      raise PermissionError
+    self.assertEqual(self.kept.unwanted, {'0000000f--0123456789'})
+    self.make(mark(30))
+    self.assertEqual(len(self.files()), 3)
 
   def test_the_deleter_may_come_in_between(self):
     whole = self.film(self.find(66))
@@ -416,8 +494,13 @@ time.sleep(60)
     os.kill(child, 0)
     galaxy.kill()
     galaxy.wait()
+    def runs():
+      try:
+        return 'sleep' in Path(f'/proc/{child}/comm').read_text()
+      except OSError:
+        return False  # it went just now
     until = time.monotonic() + 10
-    while Path(f'/proc/{child}').exists() and 'sleep' in Path(f'/proc/{child}/comm').read_text():
+    while runs():
       self.assertLess(time.monotonic(), until)
       time.sleep(.02)
 
@@ -450,6 +533,33 @@ class KeptHTTPTest(HTTPCase):
     self.assertEqual((len(numbers['speedMph']), numbers['speedMph'][120]), (201, 60))
     clips = self.request('/api/truck/trips?timezone=UTC')[1]['clips']
     self.assertEqual(clips, {'kept': 2, 'megabytes': round(self.keeper.kept.used() / 1e6), 'room': 300, 'why': None})
+
+  def test_deleting_the_whole_drive_on_the_phone(self):
+    self.sign_in()
+    self.assertEqual(self.request('/api/truck/clip/kept')[:2], (200, {'schemaVersion': 1, 'drives': {ROUTE: 2}}))
+    self.live['values'] = {'gear': 'D4'}  # only a count, so the dialog can always say it
+    self.assertEqual(self.request('/api/truck/clip/kept')[0], 200)
+    self.assertEqual(self.request('/api/truck/clip/kept', **{'X-Forwarded-For': '1.2.3.4'})[0], 403)
+    self.change('delete')
+    other = f'{ROUTE}:{BEGIN + 100 * SECOND}'
+    until = time.monotonic() + PATIENCE_S
+    while self.keeper.work is None:
+      self.assertLess(time.monotonic(), until)
+      self.keeper.next_at = self.keeper.scan_at = 0
+      self.keeper.turn(True, lambda: [other], None)
+    self.keeper.work.child.send_signal(signal.SIGSTOP)
+    result = self.request('/api/recordings/action', method='POST', body=json.dumps({'action': 'delete', 'routeId': ROUTE, 'confirmed': True}),
+                          **{'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{self.server.server_port}'})
+    self.assertEqual((result[:2], list(self.root.iterdir())), ((200, {'saved': True}), []))
+    self.keeper.work.child.send_signal(signal.SIGCONT)
+    until = time.monotonic() + PATIENCE_S
+    while self.keeper.work is not None:
+      self.assertLess(time.monotonic(), until)
+      self.keeper.turn(True, lambda: [other], None)
+      time.sleep(.01)
+    self.assertEqual(set(self.keeper.kept.clips), {self.mark, self.swipe})
+    self.cookie = None
+    self.assertEqual(self.request('/api/truck/clip/kept')[0], 401)
 
   def test_deleting_on_the_phone(self):
     self.assertEqual(self.change('delete')[0], 401)
