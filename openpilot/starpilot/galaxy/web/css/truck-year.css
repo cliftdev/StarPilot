@@ -1,0 +1,52 @@
+/* Your year: big numbers, one to a card, and a small calendar. */
+.gx-year p { color: var(--on-surface-variant); font-size: 15px; line-height: 1.4; }
+.gx-year p strong { color: var(--on-surface); }
+.gx-year__years { justify-content: center; }
+.gx-facts.gx-year > .gx-year__hero { background: linear-gradient(150deg, color-mix(in srgb, var(--trip-1) 34%, transparent), transparent 70%), var(--surface-container); padding-block: 20px; }
+.gx-year .gx-year__year { color: var(--trip-1); font-size: 22px; font-weight: 700; line-height: 1; }
+.gx-year .gx-year__huge { font-size: 22px; line-height: 1; }
+.gx-year__huge strong { font-size: 84px; line-height: .95; letter-spacing: -.035em; margin-right: 2px; }
+.gx-year .gx-year__big { font-size: 18px; line-height: 1; }
+.gx-year__big strong { font-size: 52px; line-height: 1; letter-spacing: -.025em; margin-right: 2px; }
+.gx-year__pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px var(--sp-3); padding-top: 10px; border-top: 1px solid var(--glass-border); }
+.gx-year__pair.is-first { padding-top: 4px; border-top: 0; }
+.gx-year__pair strong { font-size: 28px; line-height: 1.1; letter-spacing: -.01em; }
+.gx-year__pair small { display: block; }
+.gx-year__months { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 12px; }
+.gx-year__months span { color: var(--on-surface-variant); font-size: 13px; }
+.gx-year__months p { display: grid; grid-template-columns: repeat(7, minmax(0, 14px)); gap: 2px; margin-top: 4px; }
+.gx-year__months p i { aspect-ratio: 1; }
+.gx-year__months i, .gx-year .gx-facts__key i { border-radius: 3px; background: color-mix(in srgb, var(--on-surface) 8%, transparent); }
+.gx-year__months i.is-blank { background: none; }
+.gx-year i.is-1.is-1 { background: color-mix(in srgb, var(--trip-1) 38%, transparent); }
+.gx-year i.is-2.is-2 { background: color-mix(in srgb, var(--trip-1) 58%, transparent); }
+.gx-year i.is-3.is-3 { background: color-mix(in srgb, var(--trip-1) 80%, transparent); }
+.gx-year i.is-4.is-4 { background: var(--trip-1); }
+.gx-year i.is-missing.is-missing { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--on-surface) 42%, transparent) 0 1.5px, transparent 1.5px 4px); }
+.gx-year__scale { display: inline-flex; align-items: center; gap: 3px; }
+.gx-year .gx-facts__key .gx-year__scale i { margin: 0; }
+.gx-year__scale i:first-of-type { margin-left: 4px !important; }
+.gx-year__scale i:last-of-type { margin-right: 4px !important; }
+.gx-year__week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); height: 148px; max-width: 480px; width: 100%; margin: 0 auto; }
+.gx-year__week p { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
+.gx-year__week i { width: min(26px, 70%); border-radius: 4px 4px 0 0; background: var(--trip-1); opacity: .45; }
+.gx-year__week i.is-top { opacity: 1; }
+.gx-year__week span, .gx-year .gx-year__week small { font-size: 13px; line-height: 21px; }
+.gx-year__list p { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 52px; padding: 6px 0; }
+.gx-year__list p + p { border-top: 1px solid var(--glass-border); }
+.gx-year__list strong { font-size: 24px; white-space: nowrap; }
+.gx-year__list small { display: block; }
+.gx-year__save .gx-btn { justify-self: start; min-height: 48px; }
+.gx-year__save img { display: block; width: 100%; max-width: 300px; border-radius: 16px; }
+@media (min-width: 640px) {
+  .gx-year { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gx-year > .is-wide, .gx-year > .gx-year__years { grid-column: 1 / -1; }
+  .gx-year > .gx-card { align-content: start; }
+  .gx-year__list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+  .gx-year__list p:nth-child(2) { border-top: 0; }
+}
+@media (max-width: 359px) {
+  .gx-year__huge strong { font-size: 72px; }
+  .gx-year__big strong { font-size: 46px; }
+  .gx-year__pair strong { font-size: 25px; }
+}

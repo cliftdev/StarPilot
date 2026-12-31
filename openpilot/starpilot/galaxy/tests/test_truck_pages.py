@@ -776,9 +776,11 @@ import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
 import { validTrailers } from './web/js/trailers.js'
 import { validService } from './web/js/service-log.js'
 import { validLongTrips } from './web/js/long-trip.js'
+import { validYear } from './web/js/truck-year.js'
 import { validChecklist } from './web/js/checklist.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 check.checklist = validChecklist
+check.year = validYear
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
@@ -786,6 +788,7 @@ for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[nam
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
     self.assertEqual(len(answers), 5 * len(TruckPages.NAMES))
     self.assertEqual(dict(answers)['longtrips']['longtrips']['shown']['id'], name(80))
+    self.assertEqual([own['numbers'] is None for page, answer in answers if page == 'year' and (own := answer['year'])], [True, False, False, False])
 
 
 class MergeTest(unittest.TestCase):
@@ -932,6 +935,10 @@ class HTTPTest(unittest.TestCase):
           for query in ('timezone=Nowhere', 'other=1', 'timezone=UTC&timezone=UTC'):
             self.assertEqual(request(f'/api/truck/{page}?' + query)[0], 400, query)
           self.assertNotEqual(request(f'/api/truck/{page}', 'POST', {})[0], 200)
+        for query, status in (('year=2026', 200), ('year=2026&timezone=UTC', 200), ('year=2019', 404), ('year=x', 400), ('trip=1', 400),
+                              ('year=2026&year=2026', 400)):
+          self.assertEqual(request('/api/truck/year?' + query)[0], status, query)
+        self.assertEqual(request('/api/truck/fuel?year=2026')[0], 400)
         self.assertEqual(request('/api/truck/fuel/price')[0], 404)
         for off, lever, expected in ((False, 'D', 409), (False, 'R', 409), (False, None, 409), (False, 'P', 200), (True, None, 200)):
           parked[0], gear[0] = off, lever

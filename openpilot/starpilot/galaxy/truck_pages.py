@@ -21,6 +21,7 @@ from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_co
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
+from openpilot.starpilot.galaxy.truck_year import overview as year_overview
 
 
 MAX_DRIVES = 1500  # the newest ones, about two years
@@ -123,18 +124,20 @@ def _facts(value: dict) -> dict:
 NOTHING = _facts({})
 KEPT = ('when', 'truck', 'report', 'marks',
         'shift', 'miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd',
-        'odometer', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')
+        'odometer', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt', 'outsideMinF', 'outsideMaxF')
 
 
-def drives(records: Iterable[dict], zone: ZoneInfo) -> list[dict]:
-  """Every drive in the order they happened, with its facts and its day by the phone's calendar."""
+def drives(records: Iterable[dict], zone: ZoneInfo, year: int | None = None) -> list[dict]:
+  """The newest drives, or all of one year, in the order they happened, with their facts and their day by the phone's calendar."""
   result = []
   # The trip log goes by the odometer, so a drive with a clock that was behind stands between others there. Here the days have to follow each other.
   # A drive that knows neither its time nor the odometer can't be put anywhere.
   dated = sorted((trip for trip in _dated(records) if trip['startTime'] is not None or trip['counterStart'] is not None), key=lambda trip: trip['when'])
-  for trip in dated[-MAX_DRIVES:]:
-    facts = parse_facts(trip['truck']) or NOTHING
+  for trip in dated[-MAX_DRIVES if year is None else 0:]:
     moment = datetime.fromtimestamp(trip['when'], zone)
+    if year not in (None, moment.year):
+      continue
+    facts = parse_facts(trip['truck']) or NOTHING
     tow = facts['tow'] if facts['tow'] is not None and (facts['tow']['miles'] or 0) >= MIN_TOW_MILES else None
     towed = tow['miles'] if tow is not None else trip['towMiles'] if (trip['towMiles'] or 0) >= MIN_TOW_MILES else 0.0
     result.append({'id': trip['routeId'], 'day': moment.date(), 'time': moment.strftime('%H:%M') if trip['startTime'] is not None else None,
@@ -737,7 +740,7 @@ def fuel(trips: list[dict], prices, today: date, pump=lambda drive: None) -> dic
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'year')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -758,15 +761,18 @@ class TruckPages:
   def _prices(self) -> list[tuple[date, float]]:
     return sorted((date.fromisoformat(record['day']), record['price']) for record in self.prices.records.values())
 
-  def page(self, name: str, timezone: str = 'UTC', trip: str | None = None) -> dict:
-    """trip: the first drive of a long trip. Raises ValueError for an unknown time zone, KeyError for an unknown page, LookupError for an unknown trip."""
-    if name not in self.NAMES or trip is not None and name != 'longtrips':
+  def page(self, name: str, timezone: str = 'UTC', trip: str | None = None, year: str | None = None) -> dict:
+    """trip: the first drive of a long trip. year: for Your year. Raises ValueError for an unknown time zone or no year, KeyError for an unknown page,
+    LookupError for an unknown trip or a year without drives."""
+    if name not in self.NAMES or trip is not None and name != 'longtrips' or year is not None and name != 'year':
       raise KeyError(name)
+    if year is not None and not (len(year) == 4 and year.isascii() and year.isdigit()):
+      raise ValueError('Invalid year')
     zone = self.trips._zone(timezone)
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
     with self.lock:  # one phone after the other: the second one finds the numbers made
       records, state = self._records()
-      key = name if trip is None else f'{name} {trip}', timezone, today
+      key = ' '.join(part for part in (name, trip, year) if part is not None), timezone, today
       if key not in self.made:
         if len(self.made) >= 12:  # another day, or phones from other time zones
           self.by_zone, self.made = {}, {}
@@ -780,6 +786,7 @@ class TruckPages:
           body = self.checklist.page(self.trailers.names(), self.trailers.now())
         elif trips:
           body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
+                  self._year(records, year, zone, today) if name == 'year' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key]
@@ -819,6 +826,11 @@ class TruckPages:
     names, behind, prices = self.trailers.names(), self.trailers.behind(with_tow_haul(trips)), self._prices()
     return overview(trips, chosen, zone, mpg=_mpg, money=lambda drives: _money(drives, prices), split=_split,
                     trailer=lambda trip: names.get(behind.get(trip['id'])))
+
+  def _year(self, records, chosen, zone, today) -> dict | None:
+    prices = self._prices()
+    return year_overview(records, None if chosen is None else int(chosen), zone, today, drives, mpg=_mpg, money=lambda trips: _money(trips, prices),
+                         fills=_fills, cleaning_gap=CLEANING_GAP)
 
   def _towing(self, trips) -> dict:
     result, own = towing(trips, self._prices()), self._trailers(trips)
