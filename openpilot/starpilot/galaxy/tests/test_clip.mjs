@@ -14,11 +14,12 @@ const columns = (...spells) => {
   const rows = spells.flatMap(([count, changes]) => Array.from({ length: count }, () => ({ ...some, ...changes })))
   return { schemaVersion: 1, step: .1, ...Object.fromEntries(Object.keys(some).map(key => [key, rows.map(row => row[key])])) }
 }
-const ready = { schemaVersion: 1, state: "ready", seconds: 20, mark: 12 }
+const ready = { schemaVersion: 1, state: "ready", seconds: 20, mark: 12, kept: false }
+const deleted = { schemaVersion: 1, state: "deleted", undo: true }
 
 // Only a complete, plausible answer reaches the page.
-for (const right of [ready, ...["gone", "recording", "unreadable", "driving"].map(state => ({ schemaVersion: 1, state }))]) assert.ok(validClip(right), JSON.stringify(right))
-for (const wrong of [null, {}, { ...ready, schemaVersion: 2 }, { ...ready, state: "?" }, { ...ready, seconds: 0 }, { ...ready, seconds: 1e9 }, { ...ready, seconds: "20" }, { ...ready, mark: null }]) assert.ok(!validClip(wrong), JSON.stringify(wrong))
+for (const right of [ready, { ...ready, kept: true }, deleted, { ...deleted, undo: false }, ...["gone", "recording", "unreadable", "driving"].map(state => ({ schemaVersion: 1, state }))]) assert.ok(validClip(right), JSON.stringify(right))
+for (const wrong of [null, {}, { ...ready, schemaVersion: 2 }, { ...ready, state: "?" }, { ...ready, kept: undefined }, { ...deleted, undo: undefined }, { ...ready, seconds: 0 }, { ...ready, seconds: 1e9 }, { ...ready, seconds: "20" }, { ...ready, mark: null }]) assert.ok(!validClip(wrong), JSON.stringify(wrong))
 const all = columns([200, {}])
 assert.ok(validNumbers(all) && validNumbers(columns([5, none])))
 for (const wrong of [null, {}, { ...all, step: .2 }, { ...all, schemaVersion: 2 }, { ...all, steers: [] }, { ...all, hands: undefined }, { ...all, speedMph: all.speedMph.slice(1) }, columns([5, { speedMph: "70" }]),
@@ -98,7 +99,7 @@ for (const [answer, state, again] of [[reply(200, { schemaVersion: 1, state: "go
   [reply(200, { ...ready, seconds: null }), "unreadable"], [reply(200), "unreadable"]]) {
   const seen = loader([answer, reply(200, ready), reply(200, all)])
   await seen.loader.start()
-  assert.deepEqual([seen.asked.length, seen.states], [1, [{ state, clip: null, numbers: null, missing: false }]], state)
+  assert.deepEqual([seen.asked.length, seen.states], [1, [{ state, clip: null, numbers: null, missing: false, undo: false }]], state)
   assert.ok(TEXTS[state]?.length > 20, state)
   const waiting = seen.timers.filter(timer => !timer.cancelled)
   assert.deepEqual(waiting.map(timer => timer.ms), again ? [again] : [], state)
@@ -138,6 +139,29 @@ function mount(props = {}) {
   MarkClip.created.call(view)
   view.loader = { url: view.loader.url.bind(view.loader), start: () => calls.push("start"), stop: () => calls.push("stop") }
   return { view, calls, video }
+}
+// Deleting a clip that was put away, and bringing it back. Whatever goes wrong is said, and nothing on the page changes then.
+{
+  const asked = [], states = []
+  let answer = { status: 200, body: deleted }, unauthorized = 0
+  const loader = new ClipLoader({ mark: "a:5", publish: state => states.push(state), unauthorized: () => unauthorized++, later: () => 0, cancel: () => {},
+    fetcher: async (url, options) => { asked.push([url, options]); if (answer instanceof Error) throw answer; return { ok: answer.status === 200, status: answer.status, json: async () => answer.body } } })
+  assert.equal(await loader.change("delete"), "")
+  const [url, { method, headers, body, credentials }] = asked[0]
+  assert.deepEqual([url, method, headers, JSON.parse(body), credentials], ["./api/truck/clip", "POST", { "Content-Type": "application/json" }, { mark: "a:5", action: "delete" }, "same-origin"])
+  for (const [next, said] of [[{ status: 409, body: { error: "Clips can be deleted while the truck is parked" } }, "Clips can be deleted while the truck is parked"],
+    [{ status: 500, body: null }, "That didn't work."], [{ status: 200, body: { schemaVersion: 1 } }, "That didn't work."], [new Error("gone"), "No connection to the comma."],
+    [{ status: 403, body: { code: "local_only" } }, "That didn't work."]]) {
+    answer = next
+    assert.equal(await loader.change("restore"), said)
+  }
+  assert.deepEqual([states, unauthorized], [[], 0])
+  answer = { status: 401, body: null }
+  assert.equal(await loader.change("delete"), "Sign in again.")
+  assert.equal(unauthorized, 1)
+  answer = { status: 200, body: deleted }
+  await loader.start()
+  assert.deepEqual(states, [{ state: "deleted", clip: null, numbers: null, missing: false, undo: true }])
 }
 const listeners = new Map()
 globalThis.document = { hidden: false, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) }
@@ -196,10 +220,31 @@ globalThis.document = { hidden: false, addEventListener: (name, fn) => listeners
   assert.deepEqual([other.calls, other.view.text], [[], TEXTS.driving])
   other.view.failed()
   assert.equal(other.view.broken, true)
+
+  const kept = mount(), said = []
+  kept.view.loader.change = async action => { said.push(action); return kept.answer }
+  Object.assign(kept.view, { state: "ready", clip: { ...ready, kept: true }, numbers: all })
+  kept.answer = "That didn't work."
+  await kept.view.change("delete")
+  assert.deepEqual([said.splice(0), kept.calls.splice(0), kept.view.state, kept.view.note, kept.view.busy], [["delete"], [], "ready", "That didn't work.", false])
+  kept.answer = ""
+  const running = kept.view.change("delete")
+  await kept.view.change("delete")  // a second tap
+  await running
+  assert.deepEqual([said.splice(0), kept.calls.splice(0), kept.view.state, kept.view.note, kept.view.clip], [["delete"], ["pause", "no src", "load", "start"], "loading", "", null])
+  Object.assign(kept.view, { state: "deleted", undo: true })
+  assert.equal(kept.view.text, TEXTS.deleted)
+  const leaving = kept.view.change("restore")
+  MarkClip.beforeUnmount.call(kept.view)
+  kept.calls.length = 0
+  await leaving
+  assert.deepEqual([said, kept.calls], [["restore"], []])  // the page was left meanwhile: nothing is asked any more
 }
 delete globalThis.document
 assert.match(MarkClip.template, /<video v-if="!broken"[^>]*controls playsinline muted autoplay/)
 assert.match(MarkClip.template, /<p v-else role="status">The video can't be played\.<\/p>/)
+assert.match(MarkClip.template, /<div v-if="clip\.kept" class="gx-clip__kept">[^]*:disabled="busy" @click="change\('delete'\)">Delete clip</)
+assert.match(MarkClip.template, /<div v-if="undo && !moving" class="gx-clip__kept"><button[^>]*:disabled="busy" @click="change\('restore'\)">Undo</)
 
 // Both pages have it: in an opened mark of the trip log, and behind a button in the drive's report. There only where links lead somewhere.
 const marks = TripsView.components.TripMarks
@@ -220,4 +265,4 @@ for (const [page, open] of [[TripsPage, "opened"], [ReportPage, "watched"]]) {
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8")
 assert.match(read("../web/index.html"), /css\/clip\.css/)
-assert.doesNotMatch(read("../web/js/clip.js"), /Audio|vibrate|Notification|alert\(|POST|localStorage/)
+assert.doesNotMatch(read("../web/js/clip.js"), /Audio|vibrate|Notification|alert\(|confirm\(|localStorage/)

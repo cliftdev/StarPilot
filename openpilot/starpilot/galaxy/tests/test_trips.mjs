@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { TripFeed, TripsPage, TripsView, WORDS, driving, duration, facts, headline, linePaths, missed, periodName, periodTick, scale, tripName, validTrips } from "../web/js/trips.js"
+import { TripFeed, TripsPage, TripsView, WORDS, clipsNote, driving, duration, facts, headline, linePaths, missed, periodName, periodTick, scale, tripName, validTrips } from "../web/js/trips.js"
 
 const amounts = { miles: 123.4, seconds: 14520, gallons: 8.81, mpg: 14, idleSeconds: 3240, idleGallons: .52, towMiles: 19.9, towSeconds: 3840, exhaustBrakeMiles: 0,
   exhaustBrakeSeconds: 0, steeringPercent: 16, cruisePercent: 22, takeovers: 31, coolantMaxF: 207, boostMaxPsi: 25, horsepowerMax: 351, torqueMaxLbFt: 790,
@@ -19,6 +19,14 @@ const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0
 // Only a complete, plausible answer reaches the page.
 assert.ok(validTrips(answer()))
 assert.ok(validTrips(answer({ drives: [], state: "reading", pending: 3 })))
+const clips = { kept: 12, megabytes: 8, room: 300, why: null }
+for (const right of [null, clips, { ...clips, why: "full" }, { ...clips, why: "disk" }]) assert.ok(validTrips(answer({ clips: right })))
+for (const wrong of [{}, { ...clips, kept: "12" }, { ...clips, megabytes: null }, { ...clips, why: "?" }]) assert.ok(!validTrips(answer({ clips: wrong })))
+assert.deepEqual([null, undefined, { ...clips, kept: 0 }, clips, { ...clips, kept: 1, megabytes: 1 }, { ...clips, why: "full" }, { ...clips, kept: 0, why: "disk" }].map(clipsNote),
+  ["", "", "", "12 clips kept, 8 of 300 MB.", "1 clip kept, 1 of 300 MB.", "The room for clips is used up (300 MB). New marks only get one again when you delete some.",
+    "The comma's storage is almost full, so new clips have to wait."])
+assert.match(TripsView.template, /:clips="clipsNote\(data\.clips\)"/)
+assert.match(TripsView.components.TripMarks.template, /<small v-if="clips">\{\{ clips \}\}<\/small>/)
 for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?" }), answer({ pending: "1" }), answer({ weeks: [] }), answer({ months: null }), answer({ drives: null }),
   answer({ weeks: [week("Dec 14", "2026-12-20")] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { miles: "9" })] }), answer({ weeks: [week("2026-12-14", "2026-12-20", { mpg: undefined })] }),
   answer({ drives: [drive(7, "2026-12-17")] }), answer({ drives: [drive("a", "2026-12-17", { time: "8 PM" })] }),

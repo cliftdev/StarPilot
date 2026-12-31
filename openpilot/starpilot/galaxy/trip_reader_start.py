@@ -1,4 +1,4 @@
-"""Starts trip_reader, or trip_clip for the numbers of one marked moment.
+"""Starts trip_reader, or trip_clip for the numbers of one marked moment, or ffmpeg to cut out its video for trip_keep.
 
 First of all, before anything large is loaded, it ties its life to Galaxy's and steps back behind everything else.
 """
@@ -40,6 +40,9 @@ def main():
     give_way(True)
     from openpilot.starpilot.galaxy.trip_clip import tell
     return tell(sys.argv[3:])
+  if sys.argv[2] == 'cut':  # the same process goes on as ffmpeg, so it still dies with Galaxy
+    give_way(True)
+    os.execv(sys.argv[3], sys.argv[3:])
   os.write(1, b'{"kind":"ready","route":null}\n')  # from here on Galaxy may hold it: also held it dies with Galaxy
   from openpilot.starpilot.galaxy.trip_reader import run
   run(Path(sys.argv[2]), Path(sys.argv[3]))

@@ -186,6 +186,26 @@ class FindTest(DriveCase):
     (self.folder(2) / 'rlog.lock').unlink()
     self.assertEqual(self.find(115).end, taken(2460))
 
+  def test_the_log_of_the_minute_being_recorded_is_behind(self):
+    # The recorder writes its logs in large pieces. A mark in this minute lies after everything that is on the disk, and isn't gone.
+    whole = (self.folder(2) / 'qlog.zst').read_bytes()
+    (self.folder(2) / 'qlog.lock').touch()
+    for size in (0, len(whole) // 3):
+      (self.folder(2) / 'qlog.zst').write_bytes(whole[:size])
+      self.assertLess(len(trip_clip._pictures(self.folder(2))), 900)
+      for mark in (145, 170, 178):
+        self.assertEqual(self.state(mark), 'recording', (size, mark))
+      self.assertEqual(self.find(90).end, taken(1960))  # the minute before it is there
+      shutil.move(self.folder(1), self.root.parent / 'deleted')
+      self.assertEqual(self.state(70), 'gone')
+      shutil.move(self.root.parent / 'deleted', self.folder(1))
+    for minute in (0, 1):  # a drive of one minute so far
+      shutil.rmtree(self.folder(minute))
+    (self.folder(2) / 'qlog.zst').write_bytes(b'')
+    self.assertEqual(self.state(150), 'recording')
+    (self.folder(2) / 'qlog.lock').unlink()
+    self.assertEqual(self.state(150), 'unreadable')
+
   def test_a_damaged_short_log_is_no_guess(self):
     (self.folder(1) / 'qlog.zst').write_bytes(b'nothing')
     self.assertEqual(self.state(90), 'unreadable')
@@ -319,7 +339,7 @@ class ClipsTest(DriveCase):
     self.addCleanup(self.clips.close)
 
   def test_the_page_is_told_what_there_is(self):
-    self.assertEqual(self.clips.look(self.mark), {'schemaVersion': 1, 'state': 'ready', 'seconds': 20.05, 'mark': 12.0})
+    self.assertEqual(self.clips.look(self.mark), {'schemaVersion': 1, 'state': 'ready', 'seconds': 20.05, 'mark': 12.0, 'kept': False})
     self.assertEqual(self.clips.look(f'{ROUTE}:{BEGIN + 900 * SECOND}'), {'schemaVersion': 1, 'state': 'gone'})
     with self.assertRaises(LookupError):
       self.clips.look(f'{ROUTE}:7')  # nobody marked that
@@ -390,7 +410,7 @@ class ClipsTest(DriveCase):
     self.assertEqual([mark[-12:] for mark in self.clips.clips], ['131000000000', '132000000000'])
 
 
-class HTTPTest(DriveCase):
+class HTTPCase(DriveCase):
   def setUp(self):
     super().setUp()
     galaxy = self.root.parent / 'galaxy'
@@ -416,14 +436,14 @@ class HTTPTest(DriveCase):
     self.addCleanup(stop)
     self.cookie = None
 
-  def request(self, path, method='GET', **headers):
+  def request(self, path, method='GET', body=None, **headers):
     connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=60)
     try:
-      connection.request(method, path, headers=({'Cookie': self.cookie} if self.cookie else {}) | headers)
+      connection.request(method, path, body, headers=({'Cookie': self.cookie} if self.cookie else {}) | headers)
       response = connection.getresponse()
       self.cookie = (response.getheader('Set-Cookie') or self.cookie or '').split(';', 1)[0]
-      body = response.read()
-      return response.status, body if response.getheader('Content-Type') == 'video/mp4' else json.loads(body or b'null'), response
+      answer = response.read()
+      return response.status, answer if response.getheader('Content-Type') == 'video/mp4' else json.loads(answer or b'null'), response
     finally:
       connection.close()
 
@@ -433,6 +453,8 @@ class HTTPTest(DriveCase):
   def sign_in(self):
     self.assertEqual(self.request('/api/auth/session')[0], 200)
 
+
+class HTTPTest(HTTPCase):
   def test_nothing_without_a_login_or_from_far_away(self):
     parts = ('', '/video', '/numbers')
     self.assertEqual([self.ask(part)[0] for part in parts], [401] * 3)
@@ -460,7 +482,7 @@ class HTTPTest(DriveCase):
   def test_the_phone_gets_the_video_in_pieces_and_the_numbers(self):
     self.sign_in()
     self.assertEqual(self.ask('/video', method='HEAD')[0], 202)  # asking what it is starts no work
-    self.assertEqual(self.ask()[1], {'schemaVersion': 1, 'state': 'ready', 'seconds': 20.05, 'mark': 12.0})
+    self.assertEqual(self.ask()[1], {'schemaVersion': 1, 'state': 'ready', 'seconds': 20.05, 'mark': 12.0, 'kept': False})
     status, video, response = self.ask('/video')
     self.assertEqual((status, response.getheader('Content-Type'), response.getheader('Cache-Control')), (200, 'video/mp4', 'no-store'))
     status, piece, response = self.ask('/video', Range='bytes=100-199')

@@ -5,7 +5,7 @@ import { TruckFeed } from "./truck.js"
 import { MarkClip, moving } from "./clip.js"
 
 // The Ram's trip log: weeks, months, single drives and marked moments, read after the fact. Quiet: no alerts, no reminders.
-// Only one thing can be changed, and only while parked: the word for a marked moment.
+// Only two things can be changed, and only while parked: the word for a marked moment, and whether its clip is kept.
 const STATES = ["ready", "reading", "other-vehicle"]
 const VALUES = ["miles", "seconds", "gallons", "mpg", "idleSeconds", "idleGallons", "towMiles", "towSeconds", "exhaustBrakeMiles", "exhaustBrakeSeconds",
   "steeringPercent", "cruisePercent", "takeovers", "coolantMaxF", "boostMaxPsi", "horsepowerMax", "torqueMaxLbFt", "outsideMinF", "outsideMaxF"]
@@ -23,6 +23,7 @@ const mark = item => item && typeof item.id === "string" && DAY.test(item.day) &
 export function validTrips(data) {
   return data?.schemaVersion === 1 && STATES.includes(data.state) && Number.isSafeInteger(data.pending) && Number.isSafeInteger(data.drivesLeftOut) &&
     [data.weeks, data.months].every(list => Array.isArray(list) && list.length > 0 && list.length <= 60 && list.every(period)) &&
+    (!known(data.clips) || ["kept", "megabytes", "room"].every(key => Number.isSafeInteger(data.clips[key])) && [null, "full", "disk"].includes(data.clips.why)) &&
     Array.isArray(data.drives) && data.drives.length <= 500 && data.drives.every(trip) && Array.isArray(data.marks) && data.marks.length <= 500 && data.marks.every(mark)
 }
 
@@ -98,6 +99,14 @@ export function driving(item) {
   return who(item.driving).replace(/^you/, "You") + (item.before ? `. Until ${ago < 90 ? `${Math.round(ago)} s` : `${Math.round(ago / 60)} min`} before: ${who(item.before)}` : "")
 }
 
+// What the comma keeps of the marks. Without room it deletes nothing by itself and says so here.
+export function clipsNote(clips) {
+  if (!clips) return ""
+  if (clips.why === "full") return `The room for clips is used up (${clips.room} MB). New marks only get one again when you delete some.`
+  if (clips.why === "disk") return "The comma's storage is almost full, so new clips have to wait."
+  return clips.kept ? `${clips.kept} ${clips.kept === 1 ? "clip" : "clips"} kept, ${clips.megabytes} of ${clips.room} MB.` : ""
+}
+
 export const WORDS = ["jerky", "braked late", "too close", "good"]
 export const MAX_WORD = 60
 
@@ -155,7 +164,7 @@ export const TripFacts = {
 
 const TripMarks = {
   components: { MarkClip },
-  props: { marks: { type: Array, required: true }, parked: { type: Boolean, required: true }, moving: { type: Boolean, required: true }, note: { type: String, required: true },
+  props: { marks: { type: Array, required: true }, clips: { type: String, default: "" }, parked: { type: Boolean, required: true }, moving: { type: Boolean, required: true }, note: { type: String, required: true },
     unauthorized: { type: Function, required: true } },
   emits: ["open", "word"],
   data: () => ({ opened: null, own: "" }),
@@ -185,6 +194,7 @@ const TripMarks = {
           <small role="status">{{ note }}</small>
           <small>{{ mark.source === 'screen' ? "Marked on the comma's screen" : 'Marked on the phone' }}{{ mark.driving ? '' : '. Speed and driver are added once the drive has been read' }}</small>
         </div></details>
+      <small v-if="clips">{{ clips }}</small>
     </section>`,
 }
 
@@ -224,7 +234,7 @@ export const TripsView = {
     hasMpg() { return this.periods.some(item => known(item.mpg)) },
   },
   methods: {
-    known, number, miles, tripName,
+    clipsNote, known, number, miles, tripName,
     select(index) {
       if (index < 0 || index >= this.periods.length) return
       this.chosen = this.periods[index].start
@@ -247,7 +257,7 @@ export const TripsView = {
         <TripFacts v-if="known(period.miles)" :item="period" />
         <small v-if="missed">{{ missed }}</small>
       </section>
-      <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :parked="parked" :moving="moving" :note="note" :unauthorized="unauthorized" @open="$emit('open', $event)" @word="$emit('word', $event)" />
+      <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :clips="clipsNote(data.clips)" :parked="parked" :moving="moving" :note="note" :unauthorized="unauthorized" @open="$emit('open', $event)" @word="$emit('word', $event)" />
       <section class="gx-card gx-trips__drives" aria-label="Drives">
         <h3>{{ drives.length }} {{ drives.length === 1 ? 'drive' : 'drives' }}</h3>
         <button v-for="drive in listed" :key="drive.id" type="button" class="gx-trips__drive" @click="$emit('drive', drive.id)"><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span>

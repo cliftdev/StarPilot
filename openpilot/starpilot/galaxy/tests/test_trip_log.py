@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime
 import http.client
 import json
+import math
 from pathlib import Path
 import tempfile
 import threading
@@ -681,6 +682,70 @@ class LogTest(unittest.TestCase):
     self.scan(again)
     self.assertEqual(len(self.read), 2)
     self.assertEqual([again.store.records[name(number)]['seconds'] for number in (1, 2)], [1200, 1200])
+
+  def test_clips_are_put_away_only_in_park_and_after_the_drives_are_read(self):
+    asked, paces = [], ['parked']
+    keeper = types.SimpleNamespace(turn=lambda may, marks, live: asked.append((may, live, len(self.read))) or busy, close=mock.Mock(),
+                                   state=lambda: {'kept': 3})
+    busy = False
+    log = self.log()
+    log.keeper = keeper
+    self.assertEqual(log.snapshot()['clips'], {'kept': 3})
+    for number in (1, 2):
+      self.recorded(number)
+    self.scan(log)
+    first = asked.index((True, None, 2))
+    self.assertEqual(({ask[0] for ask in asked[:first]}, {ask[0] for ask in asked[first:]}), ({False}, {True}))
+    self.vehicle = 'HONDA_CIVIC'
+    log.asked_at = -100
+    log.turn()
+    self.assertFalse(asked[-1][0])
+    self.vehicle = FINGERPRINT
+
+    # Driving, then Park with the engine on: first this drive is read, because swipes on the comma are only known then.
+    self.live, self.allowed, self.pace = name(3), False, lambda off, while_driving: paces[0]
+    paces[0] = 'stop'
+    self.scan(log)
+    self.assertEqual(asked[-1][:2], (False, name(3)))
+    paces[0] = 'parked'
+    log.turn()
+    self.assertFalse(asked[-1][0])
+    self.answers.append({'kind': 'park', 'route': name(3), 'files': 3, 'summary': {'miles': 1.0, 'seconds': 180.0}})
+    log.turn()
+    self.assertEqual(asked[-1][:2], (True, name(3)))
+    paces[0] = 'stop'
+    log.turn()
+    self.assertFalse(asked[-1][0])
+
+    # The next drive, and a reader that never gets through: the clips don't wait forever.
+    self.live, paces[0] = name(4), 'parked'
+    begun = self.now
+    while not asked[-1][0] or asked[-1][1] != name(4):
+      log.turn()
+      self.assertLess(self.now - begun, 1000)
+    self.assertGreaterEqual(self.now - begun, trip_log.PATIENCE_S)
+    log.live, log.asked_at = None, math.inf  # nobody knows which drive is being recorded
+    log.turn()
+    self.assertFalse(asked[-1][0])
+
+    # With something to do it is asked a few times a second, so it stops at once when the truck leaves Park. Its troubles are its own.
+    self.live, log.asked_at = None, -100
+    self.allowed = True
+    self.assertEqual(log.turn(), trip_log.LOOK_INTERVAL_S)
+    busy = True
+    self.assertEqual(log.turn(), trip_log.TURN_INTERVAL_S)
+    keeper.turn = mock.Mock(side_effect=OSError('disk'))
+    self.assertEqual(log.turn(), trip_log.LOOK_INTERVAL_S)
+    keeper.close.assert_not_called()
+    log.start()
+    log.close()
+    keeper.close.assert_called_once()
+
+  def test_both_kinds_of_marks_get_a_clip(self):
+    log = self.log()
+    log.marks.records = lambda: {f'{name(9)}:5': {}}
+    log.store.append(trip(name(1)) | {'marks': [{'monoNs': 7, 'atSeconds': 1.0}, {'monoNs': 8, 'atSeconds': 2.0}]})
+    self.assertEqual(log.marked(), {f'{name(9)}:5', f'{name(1)}:7', f'{name(1)}:8'})
 
   def test_nothing_is_touched_while_the_truck_is_on(self):
     self.recorded(1)

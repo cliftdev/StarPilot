@@ -214,6 +214,29 @@ def _ffmpeg_binary() -> Path:
   return Path(ffmpeg.__file__).resolve().parent / 'install/bin/ffmpeg'
 
 
+def remux_command(binary: Path, source: VerifiedRecording | VerifiedRoute, playlist: Path, output: Path) -> tuple[list[str], tuple[int, ...]]:
+  """Copies the pictures of source into an MP4 without encoding. Returns the command and the open files it needs; may write playlist."""
+  descriptor_root = '/proc/self/fd' if Path('/proc/self/fd').is_dir() else '/dev/fd'
+  sources = source.sources if isinstance(source, VerifiedRoute) else [source]
+  descriptors = tuple(item.source_fd for item in sources)
+  cut = []
+  if isinstance(source, VerifiedClip):
+    playlist.write_text(source.playlist([f'{descriptor_root}/{fd}' for fd in descriptors]))
+    input_path, input_options, cut = str(playlist), ['-f', 'concat', '-safe', '0'], source.cut()
+  elif len(descriptors) > 1:
+    playlist.write_text(''.join(f"file '{descriptor_root}/{fd}'\n" for fd in descriptors))
+    input_path = str(playlist)
+    input_options = ['-f', 'concat', '-safe', '0', '-r', '20']
+  else:
+    input_path = f'{descriptor_root}/{descriptors[0]}'
+    input_options = ['-f', 'mpegts'] if source.camera == 'qcamera' else ['-f', 'hevc', '-r', '20']
+  return [str(binary), '-nostdin', '-hide_banner', '-loglevel', 'error',
+          '-protocol_whitelist', 'file,pipe', *input_options, '-i', input_path,
+          '-map', '0:v:0', '-an', '-c:v', 'copy', *cut, *(['-tag:v', 'hvc1'] if source.camera != 'qcamera' else []),
+          '-avoid_negative_ts', 'make_zero', '-movflags', 'faststart',
+          '-fs', str(MAX_MP4_BYTES), '-f', 'mp4', '-y', str(output)], descriptors
+
+
 class RecordingMedia:
   def __init__(self, root: Path | None = None, *, ffmpeg_binary: Path | None = None):
     self.root = root if root is not None else Path(Paths.log_root())
@@ -291,26 +314,8 @@ class RecordingMedia:
   def _remux(self, source: VerifiedRecording | VerifiedRoute) -> None:
     pending = Path(self._cache.name) / 'pending.mp4'
     pending.unlink(missing_ok=True)
-    descriptor_root = '/proc/self/fd' if Path('/proc/self/fd').is_dir() else '/dev/fd'
-    sources = source.sources if isinstance(source, VerifiedRoute) else [source]
-    descriptors = tuple(item.source_fd for item in sources)
     playlist = Path(self._cache.name) / 'sources.txt'
-    cut = []
-    if isinstance(source, VerifiedClip):
-      playlist.write_text(source.playlist([f'{descriptor_root}/{fd}' for fd in descriptors]))
-      input_path, input_options, cut = str(playlist), ['-f', 'concat', '-safe', '0'], source.cut()
-    elif len(descriptors) > 1:
-      playlist.write_text(''.join(f"file '{descriptor_root}/{fd}'\n" for fd in descriptors))
-      input_path = str(playlist)
-      input_options = ['-f', 'concat', '-safe', '0', '-r', '20']
-    else:
-      input_path = f'{descriptor_root}/{descriptors[0]}'
-      input_options = ['-f', 'mpegts'] if source.camera == 'qcamera' else ['-f', 'hevc', '-r', '20']
-    command = [str(self.ffmpeg_binary), '-nostdin', '-hide_banner', '-loglevel', 'error',
-               '-protocol_whitelist', 'file,pipe', *input_options, '-i', input_path,
-               '-map', '0:v:0', '-an', '-c:v', 'copy', *cut, *(['-tag:v', 'hvc1'] if source.camera != 'qcamera' else []),
-               '-avoid_negative_ts', 'make_zero', '-movflags', 'faststart',
-               '-fs', str(MAX_MP4_BYTES), '-f', 'mp4', '-y', str(pending)]
+    command, descriptors = remux_command(self.ffmpeg_binary, source, playlist, pending)
     try:
       process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, pass_fds=descriptors, start_new_session=True)

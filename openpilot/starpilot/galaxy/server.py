@@ -530,6 +530,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       time.sleep(.1)
     return truck
 
+  def stands():
+    """For the trip log, which knows already that the truck is off or in Park: put offroad by hand it can still move, and then only its gear says so."""
+    truck = truck_status()
+    return truck['state'] != 'waiting' and (truck['values'] or {}).get('gear') in ('P', None)
+
   def trips_owner():
     nonlocal trips_source
     with trips_lock:
@@ -540,8 +545,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.storage import galaxy_storage_root
         params = Params()
         marks = TripMarks(lambda: params.get('CurrentRoute'), history.root, galaxy_storage_root() / 'trip-marks.jsonl')
+        from openpilot.starpilot.galaxy.trip_keep import ClipKeeper, KeptClips
+        keeper = ClipKeeper(KeptClips(galaxy_storage_root() / 'marked-clips'), Path(history.root), stands)
         # The same rule as for the drive statistics: the truck is off, or the comma was put offroad by hand. During a drive see trip_reader.Road.
-        trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root, marks=marks)
+        trips_source = TripLog(truck_fingerprint(), statistics_owner().permitted, root=history.root, marks=marks, keeper=keeper)
       server.trips_source = trips_source
       return trips_source
 
@@ -562,7 +569,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     with trips_lock:
       if clips_source is None:
         from openpilot.starpilot.galaxy.trip_clip import TripClips
-        clips_source = TripClips(Path(history.root), lambda mark: mark in trips.marks.records() or trips.marked_on_screen(mark))
+        clips_source = TripClips(Path(history.root), lambda mark: mark in trips.marks.records() or trips.marked_on_screen(mark),
+                                 trips.keeper.kept if trips.keeper is not None else None)
         server.clips_source = clips_source
       return clips_source
 
@@ -1863,7 +1871,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if not self.local_request(mutation=True):
         return
       path = urlsplit(self.path).path
-      if path.startswith(('/api/replay/', '/api/recordings/')) and not self.direct_local():
+      if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
       if path == '/api/starport/upload':
@@ -1971,7 +1979,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
-                      '/api/truck/marks', '/api/truck/marks/word', '/api/truck/fuel/price',
+                      '/api/truck/marks', '/api/truck/marks/word', '/api/truck/clip', '/api/truck/fuel/price',
                       '/api/truck/trailers', '/api/truck/service'):
         self.json(405, {'error': 'Method unavailable'})
         return
@@ -2105,6 +2113,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'It could not be saved'})
         else:
           self.json(200, result)
+        return
+      if path == '/api/truck/clip':
+        if self.require_session():
+          from openpilot.starpilot.galaxy.trip_clip import change
+          change(self, payload, clips_owner(), in_park)
         return
       if path in ('/api/truck/marks', '/api/truck/marks/word'):
         if not self.require_session():

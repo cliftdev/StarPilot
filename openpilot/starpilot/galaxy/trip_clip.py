@@ -1,8 +1,9 @@
 """Watching a marked moment: about twenty seconds of road video around it, and what the truck and openpilot did meanwhile.
 
-Nothing is written or kept. The clip is cut out of the comma's own small road video when somebody looks, and it is gone when the comma
-deletes that recording. The cut copies the pictures as they are, which takes a tenth of a second. Video and numbers share the recorder's
-clock: the short log says when each picture was taken, and every message of the full log carries its time.
+The clip is cut out of the comma's own small road video when somebody looks. The cut copies the pictures as they are, which takes a tenth
+of a second. Video and numbers share the recorder's clock: the short log says when each picture was taken, and every message of the full
+log carries its time. The comma deletes its oldest recordings, so in Park trip_keep puts the clips of all marks away, and those are shown
+from there.
 
 The full log of a minute takes the comma some seconds. So the page gets the video first, and the numbers come from a process of their own
 that stands behind everything else and ends with Galaxy, see trip_reader_start. All of it only while the truck is parked.
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -25,7 +27,7 @@ from openpilot.cereal import log
 from openpilot.starpilot.galaxy.drive_history import SEGMENT_NAME
 from openpilot.starpilot.galaxy.log_follow import LogFollower, can_frames
 from openpilot.starpilot.galaxy.recording_http import open_recording
-from openpilot.starpilot.galaxy.recording_media import SOURCE_NAME, VerifiedClip
+from openpilot.starpilot.galaxy.recording_media import SOURCE_NAME, MediaLease, VerifiedClip
 from openpilot.starpilot.galaxy.trip_marks import MARK_ID
 from openpilot.starpilot.galaxy.trip_reader import START
 from openpilot.starpilot.galaxy.truck_live import CAMERA_BUS, CRUISE, FINGERPRINT, SENT_BUS, Pedals
@@ -46,7 +48,7 @@ KEPT = 8  # answers of the reading process
 
 
 class NoClip(Exception):
-  """state: 'gone' (deleted, or never recorded), 'recording' (its minute isn't finished) or 'unreadable'."""
+  """state: 'gone' (deleted, or never recorded), 'recording' (its minute isn't finished), 'unreadable', or 'deleted' by the driver."""
 
   def __init__(self, state: str):
     super().__init__(state)
@@ -91,6 +93,10 @@ def find(root: Path, route: str, mark: int) -> Clip:
   """Where the moment is in the recordings. Raises NoClip."""
   with os.scandir(root) as entries:
     folders = {int(match['number']): root / entry.name for entry in entries if (match := SEGMENT_NAME.fullmatch(entry.name)) and match['route'] == route}
+  if not folders:
+    raise NoClip('gone')
+  newest = max(folders)
+  recording = not _closed(folders[newest])
   begin = None
   for number in sorted(folders):  # the first minutes of a drive can be gone already, or damaged
     try:
@@ -101,12 +107,14 @@ def find(root: Path, route: str, mark: int) -> Clip:
     if begin is not None:
       break
   if begin is None:
-    raise NoClip('unreadable' if folders else 'gone')
+    raise NoClip('recording' if recording else 'unreadable')
   guess = number + (mark - begin[0]) // MINUTE  # a minute is 1,200 pictures and not to the millisecond 60 seconds
   for number in (guess, guess - 1, guess + 1):
     if number in folders and (here := _pictures(folders[number])) and here[0][0] - NEAR <= mark <= here[-1][0] + NEAR:
       break
-  else:
+  else:  # the recorder writes its log in large pieces, so what is on the disk of the newest minute can end long before the mark
+    if recording and (guess >= newest or guess + 1 == newest and guess in folders):
+      raise NoClip('recording')
     raise NoClip('unreadable' if guess in folders and not _pictures(folders[guess]) else 'gone')
   if not _closed(folders[number]):
     raise NoClip('recording')
@@ -122,6 +130,11 @@ def find(root: Path, route: str, mark: int) -> Clip:
   start = max((taken for taken in keys if taken <= mark - BEFORE), default=keys[0])
   shown = [taken for _, part in parts for taken, _ in part if start <= taken <= mark + AFTER]
   return Clip(tuple((folder.name, part[0][0]) for folder, part in parts if part[-1][0] >= start and part[0][0] <= shown[-1]), start, shown[-1], len(shown))
+
+
+def shown(identifier: str, clip: Clip) -> dict:
+  return {'schemaVersion': 1, 'state': 'ready', 'seconds': round((clip.end + PICTURE - clip.start) / SECOND, 2),
+          'mark': round((int(identifier.rpartition(':')[2]) - clip.start) / SECOND, 2)}
 
 
 def _stamp(raw: bytes) -> int:
@@ -191,12 +204,19 @@ def tell(arguments: list[str]):
   sys.stdout.write(json.dumps(answer, separators=(',', ':'), allow_nan=False))
 
 
+def read_apart(root: Path, clip: Clip, output) -> subprocess.Popen:
+  """Starts the reading process for one clip. It writes the numbers to output."""
+  command = [sys.executable, '-m', START, str(os.getpid()), 'clip', str(root), str(clip.start), str(clip.end), *(name for name, _ in clip.segments)]
+  return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                          env=os.environ | {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
+
+
 class TripClips:
   """Galaxy's side: finds the clips, and has one process at a time read the numbers of one."""
 
-  def __init__(self, root: Path, marked: Callable[[str], bool]):
-    """marked says whether an id is a moment the driver marked: nothing else of a drive is shown here."""
-    self.root, self.marked = root, marked
+  def __init__(self, root: Path, marked: Callable[[str], bool], kept=None):
+    """marked says whether an id is a moment the driver marked: nothing else of a drive is shown here. kept: see trip_keep.KeptClips."""
+    self.root, self.marked, self.kept = root, marked, kept
     self.lock = threading.Lock()
     self.clips: dict[str, Clip] = {}
     self.numbers_of: dict[Clip, dict] = {}
@@ -210,41 +230,74 @@ class TripClips:
       if len(answers) > KEPT:
         del answers[next(iter(answers))]
 
-  def find(self, identifier: str) -> Clip:
-    """Always looks at the recordings: the minute after the mark may be finished by now, or the drive deleted."""
+  def _not_deleted(self, identifier: str):
+    """What the driver deleted isn't shown out of the recording either."""
+    if self.kept is not None and self.kept.deleted(identifier) is not None:
+      raise NoClip('deleted')
+
+  def allowed(self, identifier: str) -> re.Match:
     if (match := MARK_ID.fullmatch(identifier)) is None or SEGMENT_NAME.fullmatch(f"{match['route']}--0") is None:
       raise ValueError('Invalid mark')
     if not self.marked(identifier):
       raise LookupError('This mark is gone')
+    return match
+
+  def find(self, identifier: str) -> Clip:
+    """Always looks at the recordings: the minute after the mark may be finished by now, or the drive deleted."""
+    match = self.allowed(identifier)
     clip = find(self.root, match['route'], int(match['mono']))
     self._keep(self.clips, identifier, clip)
     return clip
 
   def known(self, identifier: str) -> Clip:
     """For the video and the numbers of the clip the page was told about. A browser asks for one video several times."""
+    self._not_deleted(identifier)
     return self.clips.get(identifier) or self.find(identifier)
 
   def look(self, identifier: str) -> dict:
+    self.allowed(identifier)
+    if self.kept is not None:
+      if (clip := self.kept.clip(identifier)) is not None:
+        return shown(identifier, clip) | {'kept': True}
+      if (undo := self.kept.deleted(identifier)) is not None:
+        return {'schemaVersion': 1, 'state': 'deleted', 'undo': undo}
     try:
-      clip = self.find(identifier)
+      return shown(identifier, self.find(identifier)) | {'kept': False}
     except NoClip as reason:
       return {'schemaVersion': 1, 'state': reason.state}
-    return {'schemaVersion': 1, 'state': 'ready', 'seconds': round((clip.end + PICTURE - clip.start) / SECOND, 2),
-            'mark': round((int(identifier.rpartition(':')[2]) - clip.start) / SECOND, 2)}
+
+  def video(self, identifier: str) -> MediaLease | None:
+    """The one that was put away, None if there is none."""
+    self.allowed(identifier)
+    return self.kept.video(identifier) if self.kept is not None else None
+
+  def change(self, payload) -> dict:
+    """Takes a clip that was put away off the comma, or brings it back."""
+    if type(payload) is not dict or set(payload) != {'mark', 'action'} or type(payload['mark']) is not str or payload['action'] not in ('delete', 'restore'):
+      raise ValueError('Invalid change')
+    self.allowed(payload['mark'])
+    if self.kept is None:
+      raise ValueError('No clip is kept')
+    (self.kept.delete if payload['action'] == 'delete' else self.kept.restore)(payload['mark'])
+    return self.look(payload['mark'])
 
   def numbers(self, identifier: str) -> dict | None:
     """None if they can't be read, or if somebody looked at another moment meanwhile: only the newest question is worked on."""
-    clip = self.known(identifier)
+    self.allowed(identifier)
+    clip = None
+    if self.kept is not None:
+      if (answer := self.kept.numbers(identifier)) is not None:
+        return answer
+      clip = self.kept.clip(identifier)  # its numbers couldn't be read yet
+    clip = clip or self.known(identifier)
     if (answer := self.numbers_of.get(clip)) is not None:
       return answer
-    command = [sys.executable, '-m', START, str(os.getpid()), 'clip', str(self.root), str(clip.start), str(clip.end), *(name for name, _ in clip.segments)]
     with self.lock:
       if self.closed:
         return None
       if self.child is not None:
         self.child.kill()
-      child = self.child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                            env=os.environ | {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
+      child = self.child = read_apart(self.root, clip, subprocess.PIPE)
     try:
       written, _ = child.communicate(timeout=READ_TIMEOUT_S)
       answer = {'schemaVersion': 1} | json.loads(written)
@@ -276,8 +329,10 @@ def answer(handler, path: str, clips: TripClips, media, parked: Callable[[], boo
     if not parked():
       return handler.json(200, {'schemaVersion': 1, 'state': 'driving'}) if path == '/api/truck/clip' else handler.json(409, {'error': 'Only while parked'})
     if path == '/api/truck/clip/video':
-      clip = clips.known(mark)
-      if (lease := open_recording(handler, lambda: media().open_source(VerifiedClip(clips.root, clip), prepare=handler.command != 'HEAD'))) is not None:
+      if (lease := clips.video(mark)) is None:
+        clip = clips.known(mark)
+        lease = open_recording(handler, lambda: media().open_source(VerifiedClip(clips.root, clip), prepare=handler.command != 'HEAD'))
+      if lease is not None:
         handler.send_recording(lease)
       return None
     result = clips.look(mark) if path == '/api/truck/clip' else clips.numbers(mark)
@@ -291,3 +346,18 @@ def answer(handler, path: str, clips: TripClips, media, parked: Callable[[], boo
     result = None
   if handler.require_session():
     return handler.json(200, result) if result is not None else handler.json(503, {'error': "This can't be read"})
+
+
+def change(handler, payload, clips: TripClips, parked: Callable[[], bool]):
+  """POST /api/truck/clip. The login and the direct connection are checked by the server before."""
+  try:
+    if not parked():
+      return handler.json(409, {'error': 'Clips can be deleted while the truck is parked'})
+    result = clips.change(payload)
+  except ValueError as error:
+    return handler.json(400, {'error': str(error)})
+  except LookupError:
+    return handler.json(404, {'error': 'This mark is gone'})
+  except (OSError, RuntimeError):
+    return handler.json(503, {'error': 'It could not be saved'})
+  return handler.json(200, result)

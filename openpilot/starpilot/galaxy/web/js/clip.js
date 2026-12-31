@@ -1,16 +1,19 @@
 // About twenty seconds of road video around a marked moment. Under it, on the video's own clock: what the truck and openpilot were doing.
-// Quiet: no sound, nothing is saved. The comma cuts the clip when somebody looks and lets nobody look while the truck moves.
+// Quiet: no sound. The comma cuts the clip when somebody looks and lets nobody look while the truck moves. In Park it puts the clips of all marks
+// away, so they stay when it deletes the drive. Such a clip looks like any other, and only it can be deleted here.
 export const TEXTS = {
   loading: "Looking for the video…",
   gone: "The comma has no video of this moment any more. It deletes its oldest recordings by itself.",
   recording: "This minute is still being recorded. The video shows up here when it is finished.",
   unreadable: "The recording of this moment can't be read.",
+  deleted: "You deleted this clip.",
   driving: "You can watch it when the truck is in park.",
   remote: "The video is only shown with a direct connection to the comma, like all its recordings.",
   offline: "No connection to the comma. Trying again…",
 }
 const AGAIN_MS = { recording: 10000, offline: 5000 }
 const LOOK_MS = 15000, NUMBERS_MS = 50000
+const JSON_POST = { method: "POST", headers: { "Content-Type": "application/json" } }
 export const STEP = .1
 
 const finite = value => typeof value === "number" && Number.isFinite(value), known = value => value !== null && value !== undefined
@@ -20,7 +23,7 @@ const COLUMNS = { ...Object.fromEntries(NUMBERS.map(key => [key, finite])), stee
   autoPedals: value => ["you", "cruise", "openpilot"].includes(value) }
 
 export const validClip = data => data?.schemaVersion === 1 && (["gone", "recording", "unreadable", "driving"].includes(data.state) ||
-  data.state === "ready" && finite(data.seconds) && data.seconds > 0 && data.seconds < 60 && finite(data.mark))
+  data.state === "deleted" && flag(data.undo) || data.state === "ready" && flag(data.kept) && finite(data.seconds) && data.seconds > 0 && data.seconds < 60 && finite(data.mark))
 export const validNumbers = data => data?.schemaVersion === 1 && data.step === STEP && Array.isArray(data.steers) && data.steers.length > 0 && data.steers.length < 600 &&
   Object.entries(COLUMNS).every(([key, valid]) => Array.isArray(data[key]) && data[key].length === data.steers.length && data[key].every(value => value === null || valid(value)))
 
@@ -43,21 +46,27 @@ export class ClipLoader {
     if (!current()) return
     if (clip.unauthorized) { this.stop(); return this.unauthorized() }
     const state = clip.data?.state ?? clip.state
-    this.publish({ state, clip: state === "ready" ? clip.data : null, numbers: null, missing: false })
+    this.publish({ state, clip: state === "ready" ? clip.data : null, numbers: null, missing: false, undo: clip.data?.undo === true })
     if (AGAIN_MS[state]) this.timer = this.later(() => this.start(), AGAIN_MS[state])
     if (state !== "ready") return
     const numbers = await this.ask(this.url("/numbers"), NUMBERS_MS, request, validNumbers)
     if (current()) this.publish({ state, clip: clip.data, numbers: numbers.data ?? null, missing: !numbers.data })
   }
-  async ask(url, patience, request, valid) {
+  // Takes a clip that was put away off the comma, or brings it back. Returns what went wrong, "" if nothing did.
+  async change(action) {
+    const answer = await this.ask("./api/truck/clip", LOOK_MS, new AbortController(), validClip, { ...JSON_POST, body: JSON.stringify({ mark: this.mark, action }) })
+    if (answer.unauthorized) { this.unauthorized(); return "Sign in again." }
+    return answer.data ? "" : answer.error ?? (answer.state === "offline" ? "No connection to the comma." : "That didn't work.")
+  }
+  async ask(url, patience, request, valid, options = {}) {
     const timer = this.later(() => request.abort(), patience)
     try {
-      const response = await this.fetcher(url, { credentials: "same-origin", cache: "no-store", signal: request.signal })
+      const response = await this.fetcher(url, { credentials: "same-origin", cache: "no-store", signal: request.signal, ...options })
       const data = await response.json().catch(() => null)
       if (response.status === 401 || ["setup_required", "access_unavailable"].includes(data?.code)) return { unauthorized: true }
       if (response.status === 403) return { state: "remote" }
       if (response.status === 404) return { state: "gone" }
-      return response.ok && valid(data) ? { data } : { state: "unreadable" }
+      return response.ok && valid(data) ? { data } : { state: "unreadable", error: typeof data?.error === "string" ? data.error : undefined }
     } catch {
       return { state: "offline" }
     } finally {
@@ -154,11 +163,13 @@ export function shortNote({ mark }, end) {
 }
 export const clock = (at, mark) => { const off = Math.round(at - mark); return off ? `${Math.abs(off)} s ${off < 0 ? "before" : "after"} your mark` : "At your mark" }
 
+const nothing = () => ({ state: "loading", clip: null, numbers: null, missing: false, undo: false, at: 0, broken: false, length: null })
+
 export const MarkClip = {
   name: "MarkClip",
   // moving: the truck is known to be out of Park. The comma asks the truck itself too, and then gives no video.
   props: { mark: { type: String, required: true }, moving: { type: Boolean, default: false }, unauthorized: { type: Function, required: true } },
-  data: () => ({ state: "loading", clip: null, numbers: null, missing: false, at: 0, broken: false, length: null }),
+  data: () => ({ ...nothing(), busy: false, note: "" }),
   created() {
     this.loader = new ClipLoader({ mark: this.mark, publish: update => Object.assign(this, update), unauthorized: this.unauthorized })
     this.lanes = [["openpilot", "openpilot"], ["both", "openpilot and you"], ["cruise", "truck's cruise"], ["you", "you"]]
@@ -171,13 +182,14 @@ export const MarkClip = {
   },
   beforeUnmount() {
     document.removeEventListener("visibilitychange", this.visibility)
+    this.left = true
     this.loader.stop()
     this.release()
   },
   watch: {
     moving(moving) {
       if (moving) { this.loader.stop(); this.release() }
-      Object.assign(this, { state: "loading", clip: null, numbers: null, missing: false, at: 0, broken: false, length: null })
+      Object.assign(this, nothing(), { note: "" })
       if (!moving) this.loader.start()
     },
   },
@@ -212,10 +224,22 @@ export const MarkClip = {
       if (video) { video.pause(); video.currentTime = this.at }
     },
     failed() { this.broken = true },
+    async change(action) {
+      if (this.busy) return
+      Object.assign(this, { busy: true, note: "" })
+      const wrong = await this.loader.change(action)
+      if (this.left) return
+      Object.assign(this, { busy: false, note: wrong })
+      if (wrong || this.moving) return
+      this.release()
+      Object.assign(this, nothing())
+      this.loader.start()
+    },
   },
   template: `
     <div class="gx-clip">
-      <p v-if="text" role="status">{{ text }}</p>
+      <template v-if="text"><p role="status">{{ text }}</p>
+        <div v-if="undo && !moving" class="gx-clip__kept"><button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="change('restore')">Undo</button><small role="status">{{ note }}</small></div></template>
       <template v-else>
         <video v-if="!broken" ref="video" :src="url" controls playsinline muted autoplay preload="auto" aria-label="Road video around your mark"
           @loadedmetadata="loaded" @timeupdate="moved" @seeked="moved" @error="failed"></video>
@@ -241,6 +265,8 @@ export const MarkClip = {
           <small>{{ when }}. Touch the curves to move.</small>
         </template>
         <small v-else role="status">{{ missing ? "The numbers of this moment can't be read." : 'Reading the numbers…' }}</small>
+        <div v-if="clip.kept" class="gx-clip__kept"><small role="status">{{ note || 'Kept on the comma.' }}</small>
+          <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="change('delete')">Delete clip</button></div>
       </template>
     </div>`,
 }

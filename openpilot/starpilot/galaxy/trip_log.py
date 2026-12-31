@@ -18,6 +18,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
 from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, reference
 from openpilot.starpilot.galaxy.trip_reader import ReaderProcess, Road
@@ -34,6 +35,7 @@ READER_FOLDER = 'trip-reading'
 LOOK_INTERVAL_S, TURN_INTERVAL_S = 5.0, .2  # with nothing to do, and else
 SCAN_INTERVAL_S = 60.0
 ASK_INTERVAL_S = 2.0  # for the drive's name, the vehicle and whether the truck is off
+PATIENCE_S = 300.0  # so long the clips wait for the reader in Park, in case it can't get through
 LAST_DRIVES = 5
 PERMIT_SECONDS = .25
 PERIODS, MIN_PERIODS = 10, 5
@@ -380,7 +382,7 @@ class TripLog:
   """Has the drives read in the background and answers the pages. Read only for the truck."""
 
   def __init__(self, vehicle: Callable[[], str | None], permitted: Callable[[], bool], *, root: Path | None = None, store: Path | None = None,
-               marks=None, history=None, reader=None, road=None,
+               marks=None, history=None, reader=None, road=None, keeper=None,
                clock=time.time, monotonic=time.monotonic):  # noqa: TID251 today's date; intervals use monotonic
     """vehicle returns the fingerprint of the running or last known vehicle; permitted is true only while the truck is off."""
     self.vehicle, self.permitted, self.clock, self.monotonic = vehicle, permitted, clock, monotonic
@@ -388,6 +390,9 @@ class TripLog:
                                                                     max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES)
     self.store = TripStore(store if store is not None else galaxy_storage_root() / 'trip-log.jsonl')
     self.marks = marks  # what was marked with the phone, see trip_marks.py
+    self.keeper = keeper  # puts the clips of marked moments away, see trip_keep.py
+    self.parked_at: float | None = None
+    self.told = False  # the drive being driven was read up to its last Park
     self.reader = reader if reader is not None else ReaderProcess(Path(self.history.root), self.store.path.parent / READER_FOLDER)
     self.road = road if road is not None else Road()
     self.lock = threading.Lock()
@@ -432,7 +437,7 @@ class TripLog:
       self.off, self.supported = bool(self.permitted()), bool(self._supported())
       live = self.marks.route() if driving and self.marks is not None else None
       if live != self.live:
-        self.live, self.scan_at = live, -math.inf
+        self.live, self.scan_at, self.told = live, -math.inf, False
     pace = self.road.pace(self.off, (self.store.path.parent / READ_WHILE_DRIVING).exists())
     if pace != 'stop' and now >= self.scan_at + SCAN_INTERVAL_S and (self.off or self.scan_at == -math.inf):
       self.scan_at = now
@@ -447,7 +452,25 @@ class TripLog:
       self._take(answer)
     with self.lock:
       self.reading = bool(self.old) and pace != 'stop'
-    return TURN_INTERVAL_S if driving or self.old and pace != 'stop' else LOOK_INTERVAL_S
+    return TURN_INTERVAL_S if self._keep_clips(pace == 'parked', driving, now) or driving or self.old and pace != 'stop' else LOOK_INTERVAL_S
+
+  def _keep_clips(self, parked: bool, driving: bool, now: float) -> bool:
+    """In Park, after the drives have been read: that is what somebody waits for, and swipes on the comma are only known then."""
+    if self.keeper is None:
+      return False
+    self.parked_at = None if not parked else self.parked_at if self.parked_at is not None else now
+    read = not self.old and (self.told or not driving) or parked and now >= self.parked_at + PATIENCE_S
+    try:
+      return self.keeper.turn(parked and self.supported and read and (self.live is not None or not driving), self.marked, self.live)
+    except Exception:
+      cloudlog.exception("a clip can't be kept")
+      return False
+
+  def marked(self) -> set[str]:
+    """Every marked moment there is."""
+    with self.lock:
+      found = {f"{route}:{mark['monoNs']}" for route, record in self.store.records.items() for mark in record['marks']}
+    return found | set(self.marks.records() if self.marks is not None else ())
 
   def _take(self, answer: dict):
     kind, route, summary = answer['kind'], answer['route'], answer.get('summary')
@@ -459,6 +482,7 @@ class TripLog:
     elif summary is not None:
       if kind == 'park':
         self._keep(route, answer['files'], summary)
+        self.told = True
       with self.lock:
         self.made += 1
         self.now = self.store.parse(json.dumps(summary | {'routeId': route, 'version': TRIP_VERSION, 'segments': answer['files']}).encode())
@@ -489,6 +513,8 @@ class TripLog:
         wait = LOOK_INTERVAL_S  # An unreadable folder or a full disk: later it tries again.
         self._hold()
     self.reader.close()
+    if self.keeper is not None:
+      self.keeper.close()
 
   def _hold(self):
     """After a mistake nobody knows if the truck still stands: the reader must not go on by its last order."""
@@ -545,7 +571,8 @@ class TripLog:
     with self.lock:
       if self.cached is None or self.cached[0] != (timezone, today, notes):
         self.cached = (timezone, today, notes), view(self.store.records.values(), zone, today, notes)
-      return self._state(supported) | self.cached[1]
+      result = self._state(supported) | self.cached[1]
+    return result | {'clips': self.keeper.state() if self.keeper is not None else None}
 
   def marked_on_screen(self, identifier: str) -> bool:
     route, _, mono = identifier.rpartition(':')
