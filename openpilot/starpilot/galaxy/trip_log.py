@@ -400,6 +400,7 @@ class TripLog:
     self.worker: threading.Thread | None = None
     self.unreadable: set[str] = set()
     self.old: list[str] = []
+    self.again: set[str] = set()  # of these, the ones that are in the trip log already
     self.live: str | None = None
     self.asked_at = self.scan_at = -math.inf
     self.off = self.supported = False
@@ -442,7 +443,11 @@ class TripLog:
     if pace != 'stop' and now >= self.scan_at + SCAN_INTERVAL_S and (self.off or self.scan_at == -math.inf):
       self.scan_at = now
       # The newest drives first: they are the ones somebody looks for. Each one is saved before the next is read.
-      wanted = {route['routeId'] for route in self.history.snapshot()['routes'] if self._wanted(route)} | self.reader.unfinished() - {self.live}
+      routes = [route for route in self.history.snapshot()['routes'] if self._wanted(route)]
+      wanted = {route['routeId'] for route in routes} | self.reader.unfinished() - {self.live}
+      # Read whole by the version before, and only once more for what is new since then: their marks are known, so the clips don't wait for them.
+      self.again = {route['routeId'] for route in routes if (known := self.store.records.get(route['routeId'])) is not None and
+                    self._logs(route) == known['segments']}
       with self.lock:
         self.old = sorted(wanted, reverse=True) if self.supported else []
     live = self.live if self.supported else None
@@ -459,7 +464,7 @@ class TripLog:
     if self.keeper is None:
       return False
     self.parked_at = None if not parked else self.parked_at if self.parked_at is not None else now
-    read = not self.old and (self.told or not driving) or parked and now >= self.parked_at + PATIENCE_S
+    read = self.again.issuperset(self.old) and (self.told or not driving) or parked and now >= self.parked_at + PATIENCE_S
     try:
       return self.keeper.turn(parked and self.supported and read and (self.live is not None or not driving), self.marked, self.live)
     except Exception:

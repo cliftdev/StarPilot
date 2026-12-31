@@ -58,13 +58,14 @@ export const validHealth = valid("health", HEALTH, FOUR), validTowing = valid("t
 
 // A drive is added once, in Park. So there is little to ask for: a look when the page opens, and every five minutes.
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-export const pageFeed = (name, check) => class extends SnapshotFeed {
+// more: what else the comma is asked, for example which trip.
+export const pageFeed = (name, check, more = {}) => class extends SnapshotFeed {
   static interval = 300000
   static subject = "this page"
   static unavailable = "This page is unavailable."
   static invalid = "This page is unavailable."
   static valid = check
-  static get endpoint() { return `./api/truck/${name}?timezone=${encodeURIComponent(zone())}` }
+  static get endpoint() { return `./api/truck/${name}?${new URLSearchParams({ timezone: zone(), ...more })}` }
   static again = 5000  // after a lost answer it doesn't wait for the next look
   // A tap can come while the numbers after the tap before are still on their way. They show the choice before, so it asks once more.
   async load() {
@@ -383,13 +384,13 @@ export const FuelView = {
 
 // ---- The pages around them
 // props: what the address says. heading: a title and a line that depend on the numbers. bind: what the view gets besides the numbers.
-export const page = ({ name, title, view, check, props = {}, heading = null, bind = () => ({}) }) => ({
+export const page = ({ name, title, view, check, props = {}, more = () => ({}), heading = null, bind = () => ({}) }) => ({
   name: title.replaceAll(" ", "") + "Page",
   components: { GxState, PageView: view },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true }, ...props },
   data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null }, saved: "" }),
   created() {
-    this.source = new (pageFeed(name, check))({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
+    this.source = new (pageFeed(name, check, more(this.$props)))({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
     this.live = new TruckFeed({ publish: update => { this.truck = update }, unauthorized: this.unauthorized })  // only while a price is typed in: is the truck parked?
   },
   mounted() {

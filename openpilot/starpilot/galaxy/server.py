@@ -1742,17 +1742,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         from openpilot.starpilot.galaxy.trip_clip import answer
         answer(self, path, clips_owner(), local_media, in_park)
-      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers', '/api/truck/service'):
+      elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers', '/api/truck/service',
+                    '/api/truck/longtrips'):
         if not self.require_session():
           return
         try:
-          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=1)
-          if not set(query) <= {'timezone'} or any(len(values) != 1 for values in query.values()):
+          single = path == '/api/truck/longtrips'
+          query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=1 + single)
+          if not set(query) <= ({'timezone', 'trip'} if single else {'timezone'}) or any(len(values) != 1 for values in query.values()):
             raise ValueError('Invalid query')
           result = truck_pages_owner().page(path.rsplit('/', 1)[1], **{key: values[0] for key, values in query.items()})
         except ValueError:
           if self.require_session():
             self.json(400, {'error': 'Invalid timezone'})
+        except LookupError:
+          if self.require_session():
+            self.json(404, {'error': 'This trip is not available'})
         except (OSError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'This page is unavailable'})

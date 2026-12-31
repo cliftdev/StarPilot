@@ -1,0 +1,33 @@
+/* Long trips: one chart along the miles, and the way as a list of legs and stops. */
+.gx-long .gx-facts__head span { color: var(--on-surface-variant); font-size: 14px; }
+.gx-long__stats { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px var(--sp-2); }
+.gx-long__stats strong { display: block; font-size: 22px; line-height: 1.15; white-space: nowrap; }
+.gx-long__stats small { display: block; }
+.gx-long__tabs { display: flex; gap: 4px; }
+.gx-long__tabs .gx-btn { flex: 1 1 auto; min-width: 0; }
+.gx-facts.gx-long .gx-long__tabs .gx-btn { padding-inline: 6px; }
+.gx-long__chart .is-area { fill: var(--trip-1); opacity: .22; }
+.gx-long__chart .is-line { fill: none; stroke: var(--trip-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.gx-long__chart line.is-stop { stroke: var(--on-surface-variant); stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
+.gx-long__chart circle.is-pin { fill: var(--band); }
+.gx-long svg text.is-pin { fill: var(--on-surface); font-size: 11px; font-weight: 600; }
+.gx-long__chart .is-tow { fill: var(--trip-2); }
+.gx-long__chart circle.is-top { fill: var(--on-surface); stroke: var(--dot-ring); stroke-width: 2; }
+.gx-long svg text.is-top { fill: var(--on-surface); font-size: 13px; font-weight: 600; paint-order: stroke; stroke: var(--dot-ring); stroke-width: 3px; }
+.gx-long__way { list-style: none; margin: 0; padding: 0; }
+.gx-long__way li { position: relative; padding: 8px 0 8px 34px; }
+.gx-long__way li::before { content: ""; position: absolute; left: 11px; top: 0; bottom: 0; width: 2px; background: var(--trip-1); }
+.gx-long__way li.is-stop::before { background: var(--band); }
+.gx-long__way p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 14px; color: var(--on-surface-variant); }
+.gx-long__way p strong { color: var(--on-surface); font-size: 20px; line-height: 1.2; }
+.gx-long__way .is-stop p strong { font-size: 16px; font-weight: 600; }
+.gx-long__way small { display: block; }
+.gx-long__way b { position: absolute; left: 0; top: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--band); color: var(--on-surface); font-size: 13px; line-height: 24px; text-align: center; }
+.gx-long__way p.is-inside { align-items: center; margin-top: 6px; gap: 8px; }
+.gx-long__way p.is-inside b { position: static; flex: none; }
+.gx-long__list p { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(70px, max-content) minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 7px 0; }
+.gx-long__list p + p { border-top: 1px solid var(--glass-border); }
+.gx-long__list span { color: var(--on-surface-variant); font-size: 15px; }
+.gx-long__list strong { font-size: 20px; white-space: nowrap; text-align: right; }
+.gx-long__list small { text-align: right; }
+.gx-long__more { display: flex; flex-wrap: wrap; gap: 8px; }

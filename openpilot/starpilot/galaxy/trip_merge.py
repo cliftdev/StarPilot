@@ -17,13 +17,17 @@ from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, T
 
 
 def combine(mine: dict | None, theirs: dict) -> dict | None:
-  """The line to write, None if the trip log knows all of it. The longer look at a drive counts, see trip_log.joined."""
+  """The line to write, None if the trip log knows all of it. The longer look at a drive counts, see trip_log.joined.
+  Of two that are as long the one here counts, but what the truck says comes from the newer program: that knows more."""
   if mine is None:
     return theirs
   best, other = (theirs, mine) if (theirs['seconds'] or 0) > (mine['seconds'] or 0) + SAME_SECONDS else (mine, theirs)
   result = joined(best, other)
+  newer = theirs['version'] > mine['version'] and theirs['truck'] is not None and abs((theirs['seconds'] or 0) - (mine['seconds'] or 0)) <= SAME_SECONDS
+  if newer:
+    result['truck'] = theirs['truck']
   # The version says what a line holds. With everything in it there is no need to read the drive once more.
-  if best['truck'] is None and result['truck'] is not None and result['report'] is not None:
+  if (best['truck'] is None or newer) and result['truck'] is not None and result['report'] is not None:
     result['version'] = max(best['version'], other['version'])
   return None if result == mine else result
 

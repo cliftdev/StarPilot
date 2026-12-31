@@ -734,20 +734,22 @@ class PagesTest(unittest.TestCase):
     pages.price({'price': 3.459, 'timezone': 'America/Boise'})
     ask()
     real = facts(moment(400, tow=True), moment(60, **STANDING))  # and what the recorder itself makes
-    self.add(line(41, truck=real), *[line(number) for number in range(42, 80)])
+    self.add(line(41, truck=real), *[line(number) for number in range(42, 80)], line(80, miles=150.0, counterEnd=9500, truck=real))
     ask()
     script = """
 import { readFileSync } from 'node:fs'
 import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
 import { validTrailers } from './web/js/trailers.js'
 import { validService } from './web/js/service-log.js'
-const check = { health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
+import { validLongTrips } from './web/js/long-trip.js'
+const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
                             text=True, timeout=30, check=False)
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
-    self.assertEqual(len(answers), 25)
+    self.assertEqual(len(answers), 30)
+    self.assertEqual(answers[-1][1]['longtrips']['shown']['id'], name(80))
 
 
 class MergeTest(unittest.TestCase):
@@ -798,6 +800,28 @@ class MergeTest(unittest.TestCase):
     store.append(line(1, truck=None) | {'version': TRIP_VERSION - 1})
     trip_merge.merge(store, self.text(line(1) | {'version': TRIP_VERSION}))
     self.assertEqual(TripStore(self.path).records[name(1)]['version'], TRIP_VERSION - 1)
+
+  def test_a_line_of_a_newer_program_adds_what_the_truck_says(self):
+    old = line(1, marks=[self.mark], miles=10.1) | {'version': TRIP_VERSION - 1, 'report': report()}
+    theirs = line(1, truck=truck(course={'step': .3}), miles=9.9, report=None) | {'version': TRIP_VERSION}
+    for changes, taken, version in (({}, True, TRIP_VERSION), ({'seconds': 1100.0}, False, TRIP_VERSION - 1),
+                                    ({'version': TRIP_VERSION - 1}, False, TRIP_VERSION - 1)):
+      with self.subTest(changes):
+        self.path.unlink(missing_ok=True)
+        store = TripStore(self.path)
+        store.append(old)
+        trip_merge.merge(store, self.text(theirs | changes))
+        record = TripStore(self.path).records[name(1)]
+        self.assertEqual(('course' in json.loads(record['truck']), record['version'], record['miles'], len(record['marks']), json.loads(record['report'])),
+                         (taken, version, 10.1, 1, report()))
+        self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | changes))['there'], 1)
+    # The driver's steering isn't in every line that is brought along. Then the comma reads the drive once more, if it still can.
+    self.path.unlink()
+    store = TripStore(self.path)
+    store.append(old | {'report': None})
+    trip_merge.merge(store, self.text(theirs))
+    record = TripStore(self.path).records[name(1)]
+    self.assertEqual(('course' in json.loads(record['truck']), record['version']), (True, TRIP_VERSION - 1))
 
   def test_the_power_can_go_at_any_byte(self):
     TripStore(self.path).append(line(1))

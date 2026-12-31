@@ -741,6 +741,29 @@ class LogTest(unittest.TestCase):
     log.close()
     keeper.close.assert_called_once()
 
+  def test_clips_do_not_wait_for_drives_that_are_only_read_once_more(self):
+    for number in (1, 2):
+      self.recorded(number)
+    with mock.patch.object(trip_log, 'TRIP_VERSION', TRIP_VERSION - 1):
+      self.scan(self.log())
+    log, asked = self.log(), []
+    log.keeper = types.SimpleNamespace(turn=lambda may, marks, live: asked.append((may, len(self.read))) and False, close=mock.Mock(), state=lambda: None)
+    log.turn()
+    self.assertEqual((asked[-1][0], len(log.old)), (True, 1))
+    self.assertEqual(self.read, [name(2), name(1), name(2)])
+    # But they do for one with more logs than were read, and for a new one: their marks aren't known yet.
+    for number, logs in ((2, 25), (3, 5)):
+      self.recorded(number, logs=logs)
+      before = len(self.read)
+      self.turn, self_turn = lambda *arguments: [], self.turn
+      log.scan_at = -math.inf
+      log.turn()
+      self.assertEqual((asked[-1][0], len(self.read)), (False, before), number)
+      del self.turn
+      self.assertEqual(self.turn, self_turn)
+      self.scan(log)
+      self.assertTrue(asked[-1][0])
+
   def test_both_kinds_of_marks_get_a_clip(self):
     log = self.log()
     log.marks.records = lambda: {f'{name(9)}:5': {}}

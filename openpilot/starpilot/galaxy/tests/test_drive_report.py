@@ -415,7 +415,9 @@ class DriveTest(unittest.TestCase):
     self.assertIsNone(summarize([(60, {})])['report'])
 
   def test_no_position_is_read_or_kept(self):
-    self.assertFalse([kind for kind in RETAIN if any(word in kind.lower() for word in ('gps', 'location', 'pose', 'map', 'nav'))])
+    # Of the comma's GPS the reader takes the height and nothing else, see test_long_trips.PlaceTest. The report doesn't get even that.
+    self.assertEqual([kind for kind in RETAIN if any(word in kind.lower() for word in ('gps', 'location', 'pose', 'map', 'nav'))], ['gpsLocationExternal'])
+    self.assertNotIn('gpsLocationExternal', KINDS)
     self.assertLess(KINDS, RETAIN)
     self.assertFalse([word for word in ('latitude', 'longitude', 'gps', 'road') if word in json.dumps(result(1500, **self.busy))])
 

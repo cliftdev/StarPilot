@@ -2,7 +2,8 @@
 
 Everything comes from what the truck said on its own bus. The rounded values (temperatures, boost, power, modes)
 use the Truck page's decoder, so both pages always agree. Only messages that were checked against a second source on
-recorded drives are used, see SIGNALS. A value that was never seen stays None. No position is read or kept.
+recorded drives are used, see SIGNALS. A value that was never seen stays None. Of the comma's GPS only the
+height is read. No position is read or kept.
 """
 
 from collections import deque
@@ -24,7 +25,7 @@ from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, C
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
-TRIP_VERSION = 5
+TRIP_VERSION = 6
 FUEL_FLOW = 0x2a0
 # Bytes 3-6 of the tank gauge's message are the odometer in tenths of a kilometer. counterStart and counterEnd are kept in tenths of a mile
 # above 140,000 miles: what 0x3ac shows, which older versions read. That one starts over every 10,000 miles, next at 150,000, this one doesn't.
@@ -75,7 +76,9 @@ RUNNING_RPM = 400
 # The outside sensor sits in the engine's heat while the truck stands. It has settled after a mile and only at some speed.
 OUTSIDE_AFTER_MILES, OUTSIDE_FROM_MPH = 1.0, 15.0
 MPS_PER_MPH = KM_PER_MILE / 3.6
-RETAIN = KINDS | frozenset(('can', 'carControl', 'carParams', 'clocks', 'selfdriveState', 'userBookmark'))
+GPS = 'gpsLocationExternal'  # only its height is read, once a second, see _height
+MAX_GPS_ERROR_M, FEET_PER_M = 25.0, 3.28084
+RETAIN = KINDS | frozenset(('can', 'carControl', 'carParams', 'clocks', 'selfdriveState', 'userBookmark', GPS))
 MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
 
 # A mark is often pressed after the event, when the driver has long taken over. So it also says who drove before that.
@@ -205,6 +208,7 @@ class TripSummary:
     self.first = self.last = None
     self.wall_offset_ns = None
     self.vehicle = False
+    self.heights = 0  # GPS messages so far
     self.coolant_start = self.tires = self.counter_start = self.counter_end = self.counter_seen = None
     self.cruise_on = False
     self.report: DriveReport | None = DriveReport()
@@ -220,6 +224,11 @@ class TripSummary:
     """One message as it stands in the log."""
     if kind == 'can':
       self._can(*can_frames(raw, ADDRESSES, WANTED))
+    elif kind == GPS:
+      self.heights += 1
+      if self.heights % 10 == 1:
+        with log.Event.from_bytes(raw) as event:
+          self.add(event)
     elif kind != 'selfdriveState':
       with log.Event.from_bytes(raw) as event:
         self.add(event)
@@ -237,6 +246,11 @@ class TripSummary:
       self._can(stamp, [(key, bytes(frame.dat)) for frame in event.can if (key := (frame.src, frame.address)) in WANTED])
     elif kind == 'carControl' and event.valid:
       self.steering = stamp, bool(event.carControl.latActive)
+      if self.facts is not None:
+        pose = event.carControl.orientationNED
+        self.facts.course.pose(pose[1] if len(pose) == 3 else None)
+    elif kind == GPS:
+      self._height(event.gpsLocationExternal)
     elif kind == 'userBookmark':
       self._mark(stamp, 'screen')
     elif kind == 'clocks':
@@ -247,6 +261,12 @@ class TripSummary:
       if str(event.carParams.carFingerprint) != FINGERPRINT:
         raise OtherVehicle
       self.vehicle = True
+
+  def _height(self, gps):
+    """The height and how good it is. Nothing else of this message: where the truck is must never get into the trip log."""
+    # Before the first sample there is no course yet that it could belong to.
+    if self.facts is not None and self.first is not None and gps.hasFix and 0 < gps.verticalAccuracy <= MAX_GPS_ERROR_M and -1500 < gps.altitude < 20_000:
+      self.facts.course.height(gps.altitude * FEET_PER_M)
 
   def _can(self, stamp, frames):
     if self.segment is not None:

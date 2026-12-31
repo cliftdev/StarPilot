@@ -13,6 +13,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
@@ -116,7 +117,8 @@ def _facts(value: dict) -> dict:
 
 
 NOTHING = _facts({})
-KEPT = ('when', 'shift', 'miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd',
+KEPT = ('when', 'truck', 'report', 'marks',
+        'shift', 'miles', 'gallons', 'seconds', 'idleSeconds', 'idleGallons', 'cruiseSeconds', 'coolantStartF', 'counterStart', 'counterEnd',
         'odometer', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')
 
 
@@ -715,7 +717,7 @@ def fuel(trips: list[dict], prices, today: date) -> dict:
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -732,9 +734,9 @@ class TruckPages:
   def _prices(self) -> list[tuple[date, float]]:
     return sorted((date.fromisoformat(record['day']), record['price']) for record in self.prices.records.values())
 
-  def page(self, name: str, timezone: str = 'UTC') -> dict:
-    """Raises ValueError for an unknown time zone, KeyError for an unknown page."""
-    if name not in self.NAMES:
+  def page(self, name: str, timezone: str = 'UTC', trip: str | None = None) -> dict:
+    """trip: the first drive of a long trip. Raises ValueError for an unknown time zone, KeyError for an unknown page, LookupError for an unknown trip."""
+    if name not in self.NAMES or trip is not None and name != 'longtrips':
       raise KeyError(name)
     zone = self.trips._zone(timezone)
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
@@ -742,7 +744,7 @@ class TruckPages:
       kept, records, state = self.trips.drives()
       if kept != self.kept:
         self.by_zone, self.made, self.kept = {}, {}, kept
-      key = name, timezone, today
+      key = name if trip is None else f'{name} {trip}', timezone, today
       if key not in self.made:
         if len(self.made) >= 12:  # another day, or phones from other time zones
           self.by_zone, self.made = {}, {}
@@ -754,12 +756,17 @@ class TruckPages:
           body = service(trips, self.services)  # work can be written down before the first drive is read
         elif trips:
           body = (health(trips, today) if name == 'health' else fuel(trips, self._prices(), today) if name == 'fuel' else
-                  self._towing(trips) if name == 'towing' else self._trailers(trips))
+                  self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key]
 
   def _trailers(self, trips) -> dict:
     return trailers(trips, self._prices(), self.trailers.names(), self.trailers.behind(with_tow_haul(trips)))
+
+  def _long_trips(self, trips, chosen, zone) -> dict:
+    names, behind, prices = self.trailers.names(), self.trailers.behind(with_tow_haul(trips)), self._prices()
+    return overview(trips, chosen, zone, mpg=_mpg, money=lambda drives: _money(drives, prices), split=_split,
+                    trailer=lambda trip: names.get(behind.get(trip['id'])))
 
   def _towing(self, trips) -> dict:
     result, own = towing(trips, self._prices()), self._trailers(trips)
@@ -788,7 +795,7 @@ class TruckPages:
           # The comma's clock can be weeks behind until GPS sets it.
           newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)
           self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
-      self.made = {key: value for key, value in self.made.items() if key[0] not in ('towing', 'trailers')}
+      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips')}
     return result
 
   def service(self, payload, odometer: float | None = None) -> dict:

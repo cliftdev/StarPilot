@@ -12,7 +12,7 @@ from openpilot.starpilot.galaxy.truck_live import BATTERY, FUEL, GEAR, LITERS_PE
 
 GALLONS = 1 / LITERS_PER_GALLON
 # What the made-up drive of test_other_numbers_need_another_version looks like in the trip log, by TRIP_VERSION.
-FINGERPRINTS = {5: '534496f445d19699'}
+FINGERPRINTS = {6: 'ccf162d5a7552025'}
 STANDING = {'mph': 0, 'liters_per_hour': 2, 'rpm': 700, 'torque_nm': 50, 'cruise': False}
 
 
@@ -227,6 +227,7 @@ class FluidTest(unittest.TestCase):
 class SafetyTest(unittest.TestCase):
   def test_a_message_that_never_comes_costs_only_its_own_values(self):
     complete = facts(moment(400, tow=True))
+    way = complete.pop('course')
     unknown = lambda *keys: dict.fromkeys(keys)  # noqa: E731
     for address, missing in ((GEARBOX, unknown('transmissionF')),
                              (FLUIDS, unknown('defStart', 'defEnd', 'filterStart', 'filterEnd', 'cleaningSeconds', 'cleaningMiles',
@@ -236,11 +237,15 @@ class SafetyTest(unittest.TestCase):
                              (FUEL, unknown('gaugeStart', 'gaugeEnd', 'fill')), (TIRES, {'tiresStart': [None] * 4}), (GEAR, {})):
       seconds, changes = moment(400, tow=True)
       result = facts((seconds, changes | {'without': (address,)}))
+      no_heat = {'points': [[*point[:3], None, point[4]] for point in way['points']],
+                 'peaks': {key: value for key, value in way['peaks'].items() if key != 'transmissionF'}}
+      self.assertEqual(result.pop('course'), way | (no_heat if address == GEARBOX else {}), hex(address))
       for part in (result, complete := dict(complete)):
         part['whole'], part['tow'] = ({key: value for key, value in part[name].items() if key not in ('transmissionMaxF', 'gears')} for name in ('whole',
                                                                                                                                                  'tow'))
       self.assertEqual(result, complete | missing, hex(address))
       complete = facts(moment(400, tow=True))
+      del complete['course']
     without = facts((100, {'without': (TEMPERATURES, FUEL_FLOW)}))
     self.assertEqual((without['whole']['coolantMaxF'], without['whole']['oilMaxF'], without['coolantF']), (None, None, None))
 
