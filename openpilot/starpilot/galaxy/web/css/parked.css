@@ -1,0 +1,14 @@
+.gx-parked__now p, .gx-parked .gx-note { color: var(--on-surface-variant); }
+.gx-parked__now .gx-facts__hero { color: var(--on-surface); }
+.gx-parked__now .gx-facts__hero .bi { font-size: 32px; }
+.gx-parked__list { display: grid; gap: var(--sp-2); }
+.gx-parked__list article + article { border-top: 1px solid var(--glass-border); padding-top: var(--sp-2); }
+.gx-parked__list button { display: grid; grid-template-columns: 1fr auto 24px; gap: 0 var(--sp-2); width: 100%; min-height: 48px; padding: 0; border: 0; background: none; color: var(--on-surface-variant); font: inherit; font-size: var(--fs-sm); text-align: left; }
+.gx-parked__list button strong { grid-row: 2; grid-column: 1 / 3; color: var(--on-surface); font-size: var(--fs-lg); }
+.gx-parked__list button .bi { grid-row: 1 / 3; grid-column: 3; align-self: center; justify-self: end; }
+.gx-parked__list .is-forgotten button strong, .gx-parked__list .is-early { color: var(--warning, #f0b429); }
+.gx-parked__list p { color: var(--on-surface-variant); font-size: var(--fs-sm); }
+.gx-parked__list ol { margin: var(--sp-2) 0 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.gx-parked__list li { display: grid; grid-template-columns: 5.5em 1fr; gap: var(--sp-2); padding: 2px 0; }
+.gx-parked__list time { color: var(--on-surface-variant); }
+.gx-parked .gx-parked__stats { grid-template-columns: repeat(3, auto); }

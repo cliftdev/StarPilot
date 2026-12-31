@@ -102,7 +102,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None, truck=None, trips=None, truck_pages=None,
+                replay_client=None, replay_root=None, truck=None, trips=None, truck_pages=None, parked_doors=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
@@ -276,6 +276,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   truck_source = truck
   trips_source = trips
   truck_pages_source = truck_pages
+  parked_doors_source = parked_doors
   trips_lock = threading.Lock()
   bluetooth_lock = threading.Lock()
   bluetooth_source = bluetooth
@@ -552,6 +553,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.storage import galaxy_storage_root
         truck_pages_source = TruckPages(trips, galaxy_storage_root() / 'fuel-prices.jsonl')
       return truck_pages_source
+
+  def parked_doors_owner():
+    nonlocal parked_doors_source
+    with plots_lock:
+      if parked_doors_source is None:
+        from openpilot.starpilot.galaxy.parked_doors import ParkedDoors, key_off
+        from openpilot.starpilot.storage import galaxy_storage_root
+        parked_doors_source = ParkedDoors(truck_fingerprint(), lambda: key_off(evidence_source), galaxy_storage_root() / 'parked-doors.jsonl')
+      server.parked_doors_source = parked_doors_source
+      return parked_doors_source
 
   def newest_report():
     """The Dashboard goes on without the trip log."""
@@ -1649,6 +1660,17 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path == '/api/truck/parked':
+        if not self.require_session():
+          return
+        try:
+          result = parked_doors_owner().snapshot()
+        except (OSError, RuntimeError, ValueError):
+          if self.require_session():
+            self.json(503, {'error': 'The parked truck is unavailable'})
         else:
           if self.require_session():
             self.json(200, result)
@@ -3522,6 +3544,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.truck_source = truck_source
   if trips_source is not None:
     server.trips_source = trips_source
+  if parked_doors_source is not None:
+    server.parked_doors_source = parked_doors_source
   if settings_gateway is not None:
     server.settings_source = settings_gateway
   if toyota_source is not None:
@@ -3548,6 +3572,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       trips_owner().start()
     except Exception:
       cloudlog.exception("the trip log can't start, Galaxy goes on without it")
+    try:
+      parked_doors_owner().start()
+    except Exception:
+      cloudlog.exception("nobody watches the parked truck's doors, Galaxy goes on without it")
   server.start_drive_history = start_drive_history
   return server
 

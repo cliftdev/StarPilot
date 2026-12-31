@@ -86,7 +86,7 @@
 }
 /* The title and its three buttons stay in one row, so the values keep their place on a phone. */
 .gx-truck__header .gx-actions { flex-wrap: nowrap; }
-.gx-truck__more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; max-width: 720px; margin: calc(-1 * var(--sp-2)) auto var(--sp-1); }
+.gx-truck__more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; max-width: 720px; margin: calc(-1 * var(--sp-2)) auto var(--sp-1); }
 .gx-truck__more .gx-btn { padding-inline: var(--sp-1); white-space: nowrap; }
 @media (max-width: 599px) {
   .gx-settings__header.gx-truck__header { flex-direction: row; align-items: center; gap: var(--sp-2); }
