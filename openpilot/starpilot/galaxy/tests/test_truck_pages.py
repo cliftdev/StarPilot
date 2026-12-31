@@ -610,7 +610,7 @@ class PagesTest(unittest.TestCase):
 
   def test_no_drive_yet_and_a_single_one(self):
     pages = self.pages()
-    for page in set(TruckPages.NAMES) - {'service'}:  # work can be written down before the first drive: test_service_log
+    for page in set(TruckPages.NAMES) - {'service', 'checklist'}:  # these two are there before the first drive: test_service_log, test_checklist
       self.assertEqual(pages.page(page, 'America/Boise'), {'schemaVersion': 1, 'state': 'ready', 'pending': 0, 'since': None, 'until': None, page: None})
     self.add(line(1))
     for page in TruckPages.NAMES:
@@ -776,14 +776,16 @@ import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
 import { validTrailers } from './web/js/trailers.js'
 import { validService } from './web/js/service-log.js'
 import { validLongTrips } from './web/js/long-trip.js'
+import { validChecklist } from './web/js/checklist.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
+check.checklist = validChecklist
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
                             text=True, timeout=30, check=False)
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
-    self.assertEqual(len(answers), 30)
-    self.assertEqual(answers[-1][1]['longtrips']['shown']['id'], name(80))
+    self.assertEqual(len(answers), 5 * len(TruckPages.NAMES))
+    self.assertEqual(dict(answers)['longtrips']['longtrips']['shown']['id'], name(80))
 
 
 class MergeTest(unittest.TestCase):

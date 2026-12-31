@@ -283,7 +283,7 @@ export const TowingView = {
     ids: day => day.drives.map(drive => drive.id) },
   template: `
     <div class="gx-facts gx-trips gx-trailers">
-      <section class="gx-card"><h3>Behind the truck now</h3><template v-if="!direct"><p class="gx-facts__line"><strong>{{ page.now === null ? 'None' : called(page.now) }}</strong></p><small>Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small></template>
+      <section class="gx-card gx-trailers__now"><header class="gx-facts__head"><h3>Behind the truck now</h3><button type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/checklist')">Checklist</button></header><template v-if="!direct"><p class="gx-facts__line"><strong>{{ page.now === null ? 'None' : called(page.now) }}</strong></p><small>Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small></template>
         <template v-else><TrailerPick :trailers="page.trailers" :value="page.now" label="Trailer behind the truck now" @pick="id => pick(id)" @add="name => add(name)" />
         <small role="status">{{ at === null && note || 'Stays until you change it. It counts for drives with tow/haul on.' }}</small></template></section>
       <section v-if="page.trailers.length" class="gx-card gx-trailers__cards"><header class="gx-facts__head"><h3>Your trailers</h3><button v-if="used.length > 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/trailers')">Side by side</button></header>

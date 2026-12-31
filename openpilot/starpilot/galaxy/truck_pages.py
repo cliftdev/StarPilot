@@ -13,6 +13,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from openpilot.starpilot.galaxy.checklist import Checklist
 from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per_gallon, left
 from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
@@ -736,7 +737,7 @@ def fuel(trips: list[dict], prices, today: date, pump=lambda drive: None) -> dic
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -746,6 +747,7 @@ class TruckPages:
     self.trips, self.prices, self.trailers, self.clock = trips, PriceStore(store), Trailers(store.with_name('trailers.jsonl')), clock
     self.services = ServiceLog(store.with_name('service-log.jsonl'))
     self.pump = PumpGallons(store.with_name('pump-gallons.jsonl'))
+    self.checklist = Checklist(store.with_name('checklist.jsonl'))
     self.lock = threading.Lock()
     self.kept: int | None = None
     self.by_zone: dict[str, list[dict]] = {}
@@ -774,6 +776,8 @@ class TruckPages:
         body = None
         if name == 'service':
           body = service(trips, self.services)  # work can be written down before the first drive is read
+        elif name == 'checklist':
+          body = self.checklist.page(self.trailers.names(), self.trailers.now())
         elif trips:
           body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else self._trailers(trips))
@@ -843,7 +847,7 @@ class TruckPages:
           # The comma's clock can be weeks behind until GPS sets it.
           newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)
           self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
-      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips', 'fuel')}
+      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips', 'fuel', 'checklist')}
       self.averages = None
     return result
 
@@ -869,6 +873,13 @@ class TruckPages:
           entry = self.services.edit(payload['entry'], payload['name'], *content, payload['before'])
       self.made = {key: value for key, value in self.made.items() if key[0] != 'service'}
     return {'saved': True, 'entry': entry}
+
+  def check(self, payload) -> dict:
+    """One change of the trailer checklist, or the taps a phone has kept."""
+    with self.lock:
+      result = self.checklist.change(payload, self.trailers.names())
+      self.made = {key: value for key, value in self.made.items() if key[0] != 'checklist'}
+    return result
 
   def pumped(self, payload) -> dict:
     """What the pump showed at one fill-up, or null to take it back."""

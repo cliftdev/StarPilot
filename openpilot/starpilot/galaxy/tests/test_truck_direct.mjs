@@ -34,10 +34,10 @@ for (const direct of [true, false]) {
     const drawn = draw(TowingView, view)
     said(drawn, "Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.")
     assert.equal(drawn.has("TrailerPick"), direct ? 3 : 0)  // now, this day, this drive
-    assert.equal(drawn.has("button"), (direct ? 2 : 0) + 2 + 4 + 1)  // the days, the trailers, the drives, the open one's report
-    assert.match(drawn.text, direct ? /Behind the truck now Stays/ : /Behind the truck now Boat Trailers/)
+    assert.equal(drawn.has("button"), 1 + (direct ? 2 : 0) + 2 + 4 + 1)  // the checklist, the days, the trailers, the drives, the open one's report
+    assert.match(drawn.text, direct ? /Behind the truck now Checklist Stays/ : /Behind the truck now Checklist Boat Trailers/)
     assert.equal(drawn.text.includes("+ Trailer"), direct)
-    assert.match(draw(TowingView, mount(TowingView, { data: answer("towing", { ...towing, now: null }), direct, note: "" })).text, direct ? /Behind the truck now Stays/ : /Behind the truck now None /)
+    assert.match(draw(TowingView, mount(TowingView, { data: answer("towing", { ...towing, now: null }), direct, note: "" })).text, direct ? /Behind the truck now Checklist Stays/ : /Behind the truck now Checklist None /)
   }
   {
     const numbers = Object.fromEntries(["mpg", "gallons", "cost", "cents", "seconds", "brakingSeconds", "coolantMaxF", "oilMaxF", "transmissionMaxF", "boostMaxPsi", "horsepowerMax", "torqueMaxLbFt", "averageMph", "brakingPer10", "more", "low", "high"].map(key => [key, null]))

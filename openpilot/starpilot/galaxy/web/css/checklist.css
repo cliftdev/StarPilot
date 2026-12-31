@@ -1,0 +1,32 @@
+/* The trailer checklist: rows for a glove, on one screen. A tick has a color, a step without one looks like any other line. */
+.gx-check { width: 100%; }
+.gx-check .gx-tabs { flex-wrap: wrap; }
+.gx-check .gx-btn { min-height: 48px; padding-inline: 14px; overflow-wrap: anywhere; }
+.gx-check__list > header { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-inline: 12px; border-radius: 14px; color: var(--on-surface-variant); font-size: 18px; }
+.gx-check__list > header strong { color: var(--on-surface); font-size: 28px; line-height: 1; }
+.gx-check__list > header small { margin-left: auto; font-variant-numeric: tabular-nums; }
+.gx-check__list > header i { font-size: 28px; }
+/* The whole line, so it can be seen from a step away. */
+.gx-check__list.is-all > header { background: var(--primary); }
+.gx-check__list.is-all > header * { color: var(--on-primary); }
+.gx-check__steps { display: grid; gap: 6px; }
+.gx-check__step { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; gap: 12px; min-height: 54px; padding: 6px 12px; border: 1px solid var(--glass-border); border-radius: 14px;
+  background: none; color: var(--on-surface); font: inherit; font-size: 18px; line-height: 1.2; text-align: left; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+button.gx-check__step { cursor: pointer; }
+.gx-check__step > span { overflow-wrap: anywhere; }
+.gx-check__step > i { display: grid; place-items: center; width: 30px; height: 30px; box-sizing: border-box; border: 2px solid var(--on-surface-variant); border-radius: 50%; color: var(--on-primary); font-size: 20px; line-height: 1; }
+.gx-check__step.is-done { background: var(--primary-container); border-color: transparent; }
+.gx-check__step.is-done > i { border-color: var(--primary); background: var(--primary); }
+.gx-check__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.gx-check__truck { display: flex; flex-wrap: wrap; gap: 4px 24px; color: var(--on-surface-variant); font-size: 16px; }
+.gx-check__truck strong { color: var(--on-surface); font-size: 22px; }
+.gx-facts.gx-trips > .gx-check__edit { gap: 0; }
+.gx-check__edit article { border-bottom: 1px solid var(--glass-border); }
+.gx-check__edit article > button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 0; border: 0; background: none; color: var(--on-surface); font: inherit; font-size: 17px; line-height: 1.25; text-align: left; cursor: pointer; }
+.gx-check__edit article > button > * { overflow-wrap: anywhere; }
+.gx-check__edit article > button i { grid-column: 3; color: var(--on-surface-variant); font-size: 14px; }
+.gx-check__edit form { display: grid; gap: 10px; padding: 8px 0 16px; }
+.gx-check__edit .gx-field { width: 100%; min-height: 48px; box-sizing: border-box; font-size: 17px; }
+.gx-check__edit > p, .gx-check__edit > small, .gx-check__edit > .gx-check__buttons { padding-top: 12px; }
+/* On the open foldable two columns, read from top to bottom, so the list still fits on the screen. */
+@media (min-width: 600px) { .gx-check__steps { grid-auto-flow: column; grid-template-rows: repeat(var(--half), auto); grid-auto-columns: minmax(0, 1fr); gap: 8px; } }

@@ -110,13 +110,14 @@
 .gx-facts__drives .is-more { justify-self: start; margin-top: var(--sp-3); }
 /* Trailers */
 .gx-trailers .gx-tabs { flex-wrap: wrap; }
-.gx-trailers .gx-tabs .gx-btn, .gx-trailers__cards header .gx-btn, .gx-trailers__buttons .gx-btn, .gx-trailers__name .gx-btn { min-height: 48px; padding-inline: 14px; }
+.gx-trailers .gx-tabs .gx-btn, .gx-trailers__cards header .gx-btn, .gx-trailers__now header .gx-btn, .gx-trailers__buttons .gx-btn, .gx-trailers__name .gx-btn { min-height: 48px; padding-inline: 14px; }
 .gx-trailers .gx-btn, .gx-trailers strong, .gx-trailers h3 { overflow-wrap: anywhere; }
 .gx-trailers__name { display: flex; flex-wrap: wrap; gap: 8px; }
 .gx-trailers__name .gx-field { flex: 1 1 180px; min-width: 0; min-height: 48px; }
 .gx-trailers__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .gx-facts.gx-trips > .gx-trailers__cards { gap: 0; }
 .gx-trailers__cards > header { align-items: center; padding-bottom: 8px; }
+.gx-trailers__now > header { align-items: center; }
 .gx-trailers__cards > button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 12px; align-items: center; gap: 14px; min-height: 60px; padding: 6px 0; border: 0; border-top: 1px solid var(--glass-border); background: none;
   color: var(--on-surface-variant); font: inherit; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; }
 .gx-trailers__cards > button strong { display: block; color: var(--on-surface); font-size: 18px; line-height: 1.25; }

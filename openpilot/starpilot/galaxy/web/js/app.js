@@ -50,6 +50,7 @@ const TrailerPage = page(() => import("./trailers.js").then((module) => module.T
 const SideBySidePage = page(() => import("./trailers.js").then((module) => module.SideBySidePage))
 const ParkedPage = page(() => import("./parked.js").then((module) => module.ParkedPage))
 const ServicePage = page(() => import("./service-log.js").then((module) => module.ServicePage))
+const ChecklistPage = page(() => import("./checklist.js").then((module) => module.ChecklistPage))
 const FuelPage = page(() => import("./truck-pages.js").then((module) => module.FuelPage))
 const LongTripPage = page(() => import("./long-trip.js").then((module) => module.LongTripPage))
 const SpotifyPage = page(() => import("./spotify.js").then((module) => module.SpotifyPage))
@@ -104,7 +105,7 @@ const auth = new LocalAuth({ publish: (update) => {
 
 
 createApp({
-  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
+  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, ChecklistPage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
   data: () => ({ state, authState, authForm, route, NAV, routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
@@ -292,6 +293,7 @@ createApp({
         <TrailerPage v-else-if="route.path.startsWith('/truck/trailer/')" :key="'trailer ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" :trailer="route.path.slice('/truck/trailer/'.length)" />
         <ParkedPage v-else-if="route.path === '/truck/parked'" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <ServicePage v-else-if="route.path === '/truck/service'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
+        <ChecklistPage v-else-if="route.path === '/truck/checklist'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <FuelPage v-else-if="route.path === '/truck/fuel'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <LongTripPage v-else-if="route.path === '/truck/longtrips' || route.path.startsWith('/truck/longtrips/')" :key="'long trip ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :trip="route.path.slice('/truck/longtrips/'.length)" />
         <ReportPage v-else-if="route.path === '/truck/drive' || route.path.startsWith('/truck/drive/')" :key="'report ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :drive="route.path.slice('/truck/drive/'.length)" />
