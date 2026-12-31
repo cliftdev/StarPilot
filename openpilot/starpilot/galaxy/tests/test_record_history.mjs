@@ -306,7 +306,7 @@ assert.equal(LocalRecordingsPage.computed.selectedRouteId.call({routePath:naviga
 globalThis.window = priorWindow
 
 // Confirmation has no side effects; errors stay in the dialog, and success refreshes inventory.
-const deletePage = { ...RouteWorkspace.data.call({initialMode:'footage'}), status: 'ready', $refs: {}, $emit() {},
+const deletePage = { ...RouteWorkspace.data.call({initialMode:'footage'}), status: 'ready', routeId: current, $refs: {}, $emit() {},
   unauthorized: () => assert.fail('unexpected unauthorized'), loads: 0 }
 for (const [key, method] of Object.entries(RouteWorkspace.methods)) deletePage[key] = method.bind(deletePage)
 deletePage.load = async () => { deletePage.loads++ }
@@ -314,7 +314,30 @@ const deleteSegment = { segmentName: `${current}--0`, number: 0, files: { qcamer
 const realFetch = globalThis.fetch
 const deleteCalls = []
 try {
+  // The kept clips of marked moments stay, as in the dialog for the whole drive. Said only if this drive has any, and never in the way.
+  const kept = drives => async (path, options) => { assert.deepEqual([path, options.body], ['./api/truck/clip/kept', undefined]); return { ok: true, status: 200, json: async () => ({ schemaVersion: 1, drives }) } }
+  for (const [reply, says] of [[kept({ [current]: 2, other: 5 }), "This drive's 2 kept clips of marked moments stay until you delete them one by one in the trip log."], [kept({ other: 5 }), ''], [kept({}), ''],
+    [async () => { throw new TypeError('offline') }, ''], [async () => ({ ok: false, status: 503, json: async () => ({ error: 'x' }) }), '']]) {
+    globalThis.fetch = reply
+    deletePage.kept = 'of another segment'
+    const asking = deletePage.confirmDeleteVideos(deleteSegment)
+    assert.deepEqual([deletePage.deleteSelection, deletePage.kept, deletePage.deleteError], [deleteSegment, '', ''])  // the dialog doesn't wait for it, and nothing old is shown
+    await asking
+    assert.equal(deletePage.kept, says)
+  }
+  // The dialog was closed, or opened for another segment, before the answer came.
+  for (const then of [null, { ...deleteSegment, number: 1 }]) {
+    let late
+    globalThis.fetch = () => new Promise(resolve => { late = async () => resolve(await kept({ [current]: 2 })('./api/truck/clip/kept', {})) })
+    const asking = deletePage.confirmDeleteVideos(deleteSegment)
+    deletePage.deleteSelection = then
+    late(); await asking
+    assert.equal(deletePage.kept, '')
+  }
+  deletePage.deleteSelection = null
+  assert.match(RouteWorkspace.template, /This cannot be undone\.<\/p><p v-if="kept">\{\{ kept \}\}<\/p>/)
   globalThis.fetch = async (path, options) => {
+    if (path.endsWith('/kept')) return { ok: true, status: 200, json: async () => ({ schemaVersion: 1, drives: {} }) }
     deleteCalls.push([path, JSON.parse(options.body)])
     return { ok: false, status: 409, json: async () => ({ error: 'Turn off the vehicle before managing recordings' }) }
   }

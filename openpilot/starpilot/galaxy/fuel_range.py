@@ -5,7 +5,9 @@ Checked on 93 recorded drives, 833 miles with 46 of them in tow/haul, and three 
   night moves it. So it goes by the middle of a minute.
 - It falls faster than the engine counts: 0.90, 1.02 and 0.92 counted gallons for one of the gauge. Nobody has read a pump yet, so which of the two is
   right isn't known. It doesn't matter here: the mpg goes by the engine's gallons, so the tank has to as well.
-- Full it shows 28 to 29.5 gallons. The lowest ever recorded is 2.5, so what the last gallons are worth isn't known.
+- Full it shows 28 to 29.5 gallons, and after a fill-up it stands still for a while: 3.3 and 3.2 gallons were burned while it fell by 1.3 and 2.4. From
+  one drive to the next the three tanks give 0.87, 1.03 and 0.87, but only below 27 gallons 0.87, 0.85 and 0.82, which agrees better. The lowest ever
+  recorded is 2.5, so what the last gallons are worth isn't known.
 - Of the averages tried for the next 20, 50 and 100 miles the last few hundred miles were the best. The last 10 or 20 miles are far worse.
   Without a trailer that is no better than the truck's own range, which goes by about its last 150 to 200 miles.
 - With tow/haul on the truck's mpg was about a quarter too high over all 46 miles: a trailer comes and goes faster than its average. That is what the
@@ -23,9 +25,12 @@ FULL_GALLONS = 29.0
 LOWEST_SEEN_GALLONS = 2.5
 RECENT_TANKS, MIN_TANKS_GALLONS = 5, 20.0
 COUNTED, COUNTED_LIMITS = .94, (.85, 1.1)  # gallons the engine counts for one of the gauge, until enough of a tank was recorded
-# About nine of ten tries lay within these: from 100 miles up in percent, below that in miles, because there the gauge's own swinging is most of it.
+# "Usually" on the page: how far the miles lay off, at least this many. Counted in four ways over three tanks, each with the factor of the other two, 85 to 94
+# of 100 tries lay within a fifth. They aren't independent: in one of the tanks it was only 6 of 10.
+# The number leans 5 to 8% high there. That isn't taken out, because three tanks can't tell: they differ by more, from 2 to 15%. Without the gauge's top
+# it leans 2 to 5% low instead, and with the gallons hidden there the usual miss got larger in two of the four ways. To be looked at with more tanks.
 # With tow/haul only two days are recorded, so its part is a guess on the wide side: 20 miles of it took up to 24% more or less than the miles before.
-SPREAD, LEAST_SPREAD_MILES = {'alone': .15, 'tow': .2}, 20.0
+SPREAD, LEAST_SPREAD_MILES = {'alone': .2, 'tow': .25}, 20.0
 
 
 class Gauge:

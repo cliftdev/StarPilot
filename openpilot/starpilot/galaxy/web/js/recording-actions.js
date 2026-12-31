@@ -8,7 +8,7 @@ export function keptNote(data, drive) {
   if (data?.schemaVersion !== 1 || !data.drives || typeof data.drives !== "object") return ""
   const count = drive === null ? Object.values(data.drives).reduce((sum, clips) => sum + clips, 0) : Object.hasOwn(data.drives, drive) ? data.drives[drive] : 0
   if (!Number.isSafeInteger(count) || count < 1) return ""
-  const whose = drive === null ? "Your" : "Its"
+  const whose = drive === null ? "Your" : "This drive's"  // also true in the dialog for one segment: the comma counts by drive
   return count === 1 ? `${whose} kept clip of a marked moment stays until you delete it in the trip log.`
     : `${whose} ${count} kept clips of marked moments stay until you delete them one by one in the trip log.`
 }

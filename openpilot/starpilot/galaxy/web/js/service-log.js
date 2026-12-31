@@ -71,7 +71,8 @@ const alike = (one, other) => Object.keys(one).every(key => one[key] === other[k
 
 export const EntryForm = {
   name: "EntryForm",
-  props: { item: { type: Object, default: null }, own: { type: Boolean, default: false }, today: { type: String, required: true }, busy: { type: Boolean, default: false } },
+  // gone: another phone has removed the entry meanwhile. What was typed can still be saved, as a new one.
+  props: { item: { type: Object, default: null }, own: { type: Boolean, default: false }, today: { type: String, required: true }, busy: { type: Boolean, default: false }, gone: { type: Boolean, default: false } },
   emits: ["save", "cancel"],
   // before and start: the entry this form started from. newer: what another phone has made of it since.
   data() {
@@ -100,13 +101,14 @@ export const EntryForm = {
     },
   },
   template: `<form class="gx-service__form" @submit.prevent="save">
-    <p v-if="newer" class="is-wide" role="status">Changed in the meantime. It says now: {{ [newer.name, when(newer), at(newer), known(newer.cost) && money(newer.cost), newer.note].filter(Boolean).join(', ') }}</p>
+    <p v-if="gone" class="is-wide" role="status">Removed in the meantime. What you typed is still here.</p>
+    <p v-else-if="newer" class="is-wide" role="status">Changed in the meantime. It says now: {{ [newer.name, when(newer), at(newer), known(newer.cost) && money(newer.cost), newer.note].filter(Boolean).join(', ') }}</p>
     <label v-if="own" class="is-wide"><span>Work</span><input v-model="name" class="gx-field" type="text" autocomplete="off" :maxlength="2 * MAX_NAME" placeholder="Front brake pads"></label>
     <label><span>Day</span><input v-model="day" class="gx-field" type="date" :min="FIRST_DAY" :max="today"></label>
     <label><span>Miles</span><input v-model="miles" class="gx-field" type="text" inputmode="decimal" autocomplete="off" :placeholder="item?.about ? 'about ' + Math.round(item.odometer).toLocaleString('en-US') : 'from the drives'"></label>
     <label><span>Cost</span><input v-model="cost" class="gx-field" type="text" inputmode="decimal" autocomplete="off" placeholder="$, if you like"></label>
     <label class="is-wide"><span>Note</span><textarea v-model="note" class="gx-field" rows="2" :maxlength="2 * MAX_NOTE" placeholder="Brand, part number, who did it"></textarea></label>
-    <div class="gx-service__buttons is-wide"><button type="submit" class="gx-btn" :disabled="!ready">Save</button><button type="button" class="gx-btn gx-btn--tonal" @click="$emit('cancel')">Cancel</button><slot /></div></form>`,
+    <div class="gx-service__buttons is-wide"><button type="submit" class="gx-btn" :disabled="!ready">{{ gone ? 'Save as new' : 'Save' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="$emit('cancel')">Cancel</button><slot v-if="!gone" /></div></form>`,
 }
 
 export const IntervalForm = {
@@ -141,21 +143,35 @@ export const ServiceView = {
   props: { data: { type: Object, required: true }, now: { type: Number, default: null }, fresh: { type: Boolean, default: false }, far: { type: Boolean, default: false }, today: { type: String, required: true }, note: { type: String, default: "" } },
   emits: ["service"],
   // open: the job that is unfolded. form: an entry's number, "earlier", "interval" or "other". tapped: where the last change was made, it says there how it went. calm: until when a tap is still
-  // the second one on a form that has just closed, and not one on what has moved there.
-  data: () => ({ open: null, form: null, calm: 0, tapped: null, busy: false, removed: null, all: false, text: null }),
+  // the second one on a form that has just closed, and not one on what has moved there. held: the entry whose form is open, with its job, after another phone removed it.
+  data: () => ({ open: null, form: null, calm: 0, tapped: null, busy: false, removed: null, all: false, text: null, held: null }),
   computed: {
     body() { return this.data.service },
     asked() { return known(this.now) && (this.fresh || !(this.body.odometer > this.now)) },
     miles() { return this.asked ? this.now : this.body.odometer },
     stands() { return this.asked ? this.fresh ? "The odometer now" : "The odometer when the truck last answered" : known(this.body.asOf) ? "After the last drive, " + longDay(this.body.asOf) : "Not known yet. It shows here with the key on." },
     rows() { return this.body.jobs.map(job => { const items = this.body.entries.filter(item => item.job === job.id); return { ...job, items, last: items[0] ?? null, along: job.interval && items[0] ? along(items[0], job.interval, this.miles, this.today) : null, today: items.some(item => item.id !== null && item.day === this.today) } }) },
+    // What is drawn: with the form of an entry that is gone, where the entry was. Nothing is counted from it.
+    drawn() {
+      const { item, job } = this.held ?? {}
+      if (!item || this.form !== item.id || this.open !== job.id) return this.rows
+      const rows = this.rows.some(row => row.id === job.id) ? this.rows : [...this.rows, { ...job, items: [], last: null, along: null, today: false }]
+      return rows.map(row => { if (row.id !== job.id) return row; const later = row.items.filter(one => one.day > item.day).length; return { ...row, items: [...row.items.slice(0, later), item, ...row.items.slice(later)] } })
+    },
     names() { return Object.fromEntries(this.body.jobs.map(job => [job.id, job.name])) },
     listed() { return this.all ? this.body.entries : this.body.entries.slice(0, 12) },
     spent() { return this.body.entries.reduce((sum, item) => sum + (item.cost ?? 0), 0) },
     // What was tapped can be gone from the list by now: then it is said at the end.
-    place() { return this.rows.some(job => job.id === this.tapped) ? this.tapped : "other" },
+    place() { return this.drawn.some(job => job.id === this.tapped) ? this.tapped : "other" },
   },
+  watch: { data(now, before) { this.hold(now.service, before.service) } },
   methods: { known, number, money, longDay, when, at, every, percent,
+    // An open form stays until Cancel, also when its entry goes. If the other phone brings it back, it is that entry's form again.
+    hold({ entries }, before) {
+      const there = entries.some(item => item.id === this.form), item = before.entries.find(item => item.id === this.form)
+      if (typeof this.form !== "number" || there) this.held = null
+      else if (item) this.held = { item, job: before.jobs.find(job => job.id === item.job) }
+    },
     // How long ago in miles and in time. What was done today says at how many miles.
     ago(item) { const time = sinceItem(item, this.today), miles = milesSince(item, this.miles); return time === "today" ? ["Today", at(item)] : miles ? [miles, time] : [time, ""] },
     toggle(id) { if (Date.now() < this.calm) return; this.open = this.open === id ? null : id; this.form = null },
@@ -173,6 +189,7 @@ export const ServiceView = {
     add(job, value) { const close = () => { if (["earlier", "other"].includes(this.form)) this.close() }
       this.send(job?.id ?? "other", { action: "add", ...value, ...(job ? this.work(job) : { job: null }), today: this.today }, close) },
     edit(item, job, value) { this.send(job.id, { action: "edit", entry: item.id, ...value, today: this.today }, () => { if (this.form === item.id) this.close() }) },
+    again(item, job, { before, ...value }) { this.send(job.id, { action: "add", ...value, ...(job.id.startsWith("own ") ? { job: null } : this.work(job)), today: this.today }, () => { if (this.form === item.id) this.close() }) },
     keep(job, interval) { this.send(job.id, { action: "interval", ...this.work(job), ...interval }, () => { if (this.form === "interval") this.close() }) },
     remove(item, job) { this.send(job.id, { action: "remove", entry: item.id }, () => { this.removed = item.id; if (this.form === item.id) this.close() }) },
     restore() { this.send(this.tapped, { action: "restore", entry: this.removed }) },
@@ -185,7 +202,7 @@ export const ServiceView = {
   template: `<div class="gx-facts gx-trips gx-service">
     <section class="gx-card"><p class="gx-facts__hero"><strong>{{ number(miles) }}</strong> miles</p><small>{{ stands }}</small></section>
     <section v-if="far" class="gx-card"><p>Adding or changing something only works with a direct connection to the comma, like on the same Wi-Fi.</p></section>
-    <section class="gx-card gx-service__jobs"><article v-for="job in rows" :key="job.id"><div class="gx-service__row">
+    <section class="gx-card gx-service__jobs"><article v-for="job in drawn" :key="job.id"><div class="gx-service__row">
         <button type="button" :aria-expanded="open === job.id" @click="toggle(job.id)"><span>{{ job.name }}</span><template v-if="job.along"><strong>{{ job.along.parts[0][0] }}</strong><span class="gx-service__of">{{ job.along.parts[0][1] }}</span><small v-if="job.along.parts[1]">{{ job.along.parts[1].join(' ') }}</small>
           <small v-if="job.last.id === null" class="is-wide">since the truck's oil count was reset</small>
           <span class="gx-service__bar" aria-hidden="true"><i :style="{ width: percent(job.along.share) }"></i></span><small v-if="job.along.rest">{{ job.along.rest }}</small><small v-if="job.along.ends" class="is-end">{{ job.along.ends }}</small></template>
@@ -194,7 +211,7 @@ export const ServiceView = {
         <span v-if="job.today" class="gx-service__today"><i class="bi bi-check2" aria-hidden="true"></i> Done</span><button v-else-if="!far" type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="done(job)">Done today</button></div>
       <div v-if="open === job.id" class="gx-service__open">
         <p v-if="note && place === job.id" role="status">{{ note }}</p><p v-if="removed && place === job.id" role="status">Removed. <button type="button" class="gx-btn gx-btn--tonal" @click="restore">Bring it back</button></p>
-        <div v-for="item in job.items" :key="item.id ?? 'reset ' + item.day" class="gx-service__entry"><EntryForm v-if="form === item.id && item.id !== null" :item="item" :own="job.id.startsWith('own ')" :today="today" :busy="busy" @cancel="close" @save="value => edit(item, job, value)"><button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="remove(item, job)">Remove</button></EntryForm>
+        <div v-for="item in job.items" :key="item.id ?? 'reset ' + item.day" class="gx-service__entry"><EntryForm v-if="form === item.id && item.id !== null" :item="item" :own="job.id.startsWith('own ')" :gone="held?.item.id === item.id" :today="today" :busy="busy" @cancel="close" @save="value => held?.item.id === item.id ? again(item, job, value) : edit(item, job, value)"><button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="remove(item, job)">Remove</button></EntryForm>
           <template v-else><p><strong>{{ when(item) }}</strong><span>{{ at(item) }}</span><b v-if="known(item.cost)">{{ money(item.cost) }}</b></p><small v-if="item.note">{{ item.note }}</small><small v-if="item.reset">{{ item.id === null ? "The truck's own oil count was reset." : "The truck's oil count was reset, too." }}</small>
             <div v-if="item.id !== null && !far" class="gx-service__buttons"><button type="button" class="gx-btn gx-btn--tonal" @click="show(item.id)">{{ item.note || known(item.cost) ? 'Change' : 'Add note or cost' }}</button><button v-if="item.day === today" type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="remove(item, job)">Undo</button></div></template></div>
         <small v-if="job.id === 'oil' && body.oil">The truck counts {{ number(body.oil.miles) }} miles<template v-if="known(body.oil.hours)">, {{ number(body.oil.hours) }} engine hours</template> and {{ body.oil.life }}% oil life since its reset.</small>

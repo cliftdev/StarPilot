@@ -346,9 +346,11 @@ assert.deepEqual([...classes].filter(name => !styles.includes("." + name)), [])
   Date.now = now
 
   const says = pump => mount(FuelView, { data: answer("fuel", fuel({ pump })) }).pumped
-  assert.deepEqual([null, { count: 3, ratio: 1.056, mpg: 14.2 }, { count: 4, ratio: .95, mpg: 15.8 }, { count: 3, ratio: 1.021, mpg: 14.7 }, { count: 3, ratio: 1.06, mpg: null }].map(says), ["",
-    "By the pump at 3 fill-ups the engine counts about 6% too little: the real average is about 14.2 mpg.", "By the pump at 4 fill-ups the engine counts about 5% too much: the real average is about 15.8 mpg.",
-    "By the pump at 3 fill-ups the engine counts about right.", "By the pump at 3 fill-ups the engine counts about 6% too little."])
+  assert.deepEqual([null, { count: 3, ratio: 1.056, mpg: 14.2 }, { count: 4, ratio: .95, mpg: 15.8 }, { count: 3, ratio: 1.021, mpg: 14.7 }, { count: 3, ratio: 1.06, mpg: null }, { count: 3, ratio: 1.111, mpg: 13.5 }, { count: 3, ratio: 1.19, mpg: 12.6 }, { count: 3, ratio: .909, mpg: 16.5 }].map(says), ["",
+    "By the pump at 3 fill-ups the engine counts about 5% too little: the real average is about 14.2 mpg.", "By the pump at 4 fill-ups the engine counts about 5% too much: the real average is about 15.8 mpg.",
+    "By the pump at 3 fill-ups the engine counts about right.", "By the pump at 3 fill-ups the engine counts about 6% too little.",
+    // Of ten real gallons it counts nine: that is 10%, not 11.
+    "By the pump at 3 fill-ups the engine counts about 10% too little: the real average is about 13.5 mpg.", "By the pump at 3 fill-ups the engine counts about 16% too little: the real average is about 12.6 mpg.", "By the pump at 3 fill-ups the engine counts about 10% too much: the real average is about 16.5 mpg."])
   assert.equal(view.filled(second), "The gauge rose by about 14 gal. The engine had counted 14.1 gal since the fill-up before.")
   assert.match(view.filled({ ...second, pump: 24.6, compared: "off" }), /The pump's 24\.6 is too far from that and isn't used\.$/)
   assert.doesNotMatch(view.filled({ ...second, counted: null, compared: null }), /engine/)

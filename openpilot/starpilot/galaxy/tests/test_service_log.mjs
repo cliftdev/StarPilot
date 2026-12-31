@@ -127,6 +127,56 @@ assert.deepEqual(["", "$", "$128.5", "128.50", "$ 1,280", "100000", "100001", "1
   assert.deepEqual([fresh.name, fresh.newer], ["", null])
 }
 
+// Another phone removes the entry while its form is open here: the form and what was typed stay until Cancel, and it can be saved as a new entry.
+{
+  const all = body(), without = (id, some = all) => body({ entries: some.entries.filter(item => item.id !== id), jobs: some.jobs.filter(job => !job.id.startsWith("own ") || some.entries.some(item => item.id !== id && item.job === job.id)) })
+  const page = service => mount(ServiceView, { data: answer(service), now: null, fresh: false, far: false, today, note: "" })
+  const comes = (view, service) => { const before = view.data; view.data = answer(service); ServiceView.watch.data.call(view, view.data, before) }
+  const shown = view => view.drawn.map(job => [job.id, job.items.map(item => item.id)]), value = { name: null, day: "2026-11-14", odometer: null, cost: null, note: "Rear, EBC", before: { note: "Front" } }
+  // Oil three times, the middle one goes: its form stays where it was, and nothing is counted from it.
+  const oils = body({ entries: [entry(4, "tires", today), entry(9, "oil", "2026-12-30"), entry(8, "oil", "2026-12-20"), entry(7, "oil", "2026-12-10")] }), view = page(oils)
+  view.toggle("oil"); view.show(8)
+  comes(view, without(8, oils))
+  assert.deepEqual([shown(view), view.rows[0].items.map(item => item.id), view.held.item.id], [[["oil", [9, 8, 7]], ["tires", [4]]], [9, 7], 8])
+  comes(view, without(8, oils))  // the page is asked again
+  assert.deepEqual([view.held.item.id, view.form], [8, 8])
+  view.again(view.held.item, view.drawn[0], value); view.again(view.held.item, view.drawn[0], value)  // a second quick tap
+  const [, change, done] = view.events[0]
+  assert.deepEqual([view.events.length, change], [1, { action: "add", job: "oil", name: null, day: "2026-11-14", odometer: null, cost: null, note: "Rear, EBC", today }])
+  done(null)  // refused, or no connection: it is all still there
+  assert.deepEqual([view.form, view.drawn[0].items.length], [8, 3])
+  view.again(view.held.item, view.drawn[0], value); view.events[1][2]({ entry: 12 })
+  assert.deepEqual([view.form, shown(view)[0]], [null, ["oil", [9, 7]]])
+
+  // The last entry of the driver's own work: the work itself has left the list, and its form is still there with its name.
+  const own = page(all)
+  own.toggle("own 3"); own.show(3)
+  comes(own, without(3))
+  assert.deepEqual([shown(own).at(-1), own.drawn.at(-1).name, own.drawn.at(-1).last, own.place], [["own 3", [3]], "Brake pads", null, "other"])
+  own.again(own.held.item, own.drawn.at(-1), { ...value, name: "Brake shoes" })
+  assert.deepEqual([own.events[0][1].job, own.events[0][1].name, "before" in own.events[0][1], own.place], [null, "Brake shoes", false, "own 3"])
+  own.events[0][2](null)
+  own.close()
+  assert.deepEqual(shown(own).map(([id]) => id), ["oil", "tires"])
+
+  // It comes back while the form is open: it is that entry's form again. A form that isn't open holds nothing.
+  const back = page(all)
+  back.toggle("tires"); back.show(4)
+  comes(back, without(4)); comes(back, all)
+  assert.deepEqual([back.held, back.form, shown(back)[1]], [null, 4, ["tires", [4]]])
+  back.close(); comes(back, without(4))
+  assert.deepEqual([back.held, shown(back)[1]], [null, ["tires", []]])
+  for (const form of ["earlier", "interval", "other"]) { back.form = form; comes(back, all); comes(back, without(4)); assert.equal(back.held, null) }
+  // Folded, or another form opened: gone for good.
+  const folded = page(all)
+  folded.toggle("tires"); folded.show(4); comes(folded, without(4)); folded.toggle("tires"); folded.toggle("tires")
+  assert.deepEqual(shown(folded)[1], ["tires", []])
+  assert.match(EntryForm.template, /<p v-if="gone"[^>]*>Removed in the meantime\. What you typed is still here\.<\/p>/)
+  assert.match(ServiceView.template, /:gone="held\?\.item\.id === item\.id"[^>]*@save="value => held\?\.item\.id === item\.id \? again\(item, job, value\) : edit\(item, job, value\)"/)
+  assert.match(ServiceView.template, /v-for="job in drawn"/)
+  assert.match(EntryForm.template, /gone \? 'Save as new' : 'Save'.*<slot v-if="!gone" \/>/)  // nothing left to remove
+}
+
 // The page: one tap, and a second quick one does nothing.
 {
   const view = mount(ServiceView, { data: answer(body()), now: 149400, today, note: "" }), rows = () => view.rows, job = id => rows().find(item => item.id === id)

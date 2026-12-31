@@ -4,7 +4,7 @@ import { GxNotice } from "./notice.js"
 import { GxIconButton } from "./icon-button.js"
 import { GxDialog } from "./dialog.js"
 import { GalaxySelect } from "./galaxy-select.js"
-import { RecordingActions } from "./recording-actions.js"
+import { RecordingActions, keptNote } from "./recording-actions.js"
 import { CameraViewer } from "./camera-viewer.js"
 import { ReplayViewer, replayableSegment } from "./replay.js"
 import { requestJson } from "./startup.js"
@@ -19,7 +19,7 @@ export const RouteWorkspace = {
   data() { return { route: null, status: "loading", error: "", viewMode: this.initialMode, segmentNumber: null, camera: "fcamera",
     replayMounted: false, replayBusy: false, changingMode: false, infoMode: "files", generation: 0,
     details: null, detailsName: null, detailsStatus: "idle", detailsError: "", detailsGeneration: 0,
-    deleting: null, deleteSelection: null, deleteError: "" } },
+    deleting: null, deleteSelection: null, deleteError: "", kept: "" } },
   computed: {
     segment() { return this.route?.segments.find(segment => segment.number === this.segmentNumber) || this.route?.segments[0] || null },
     segmentIndex() { return this.route?.segments.indexOf(this.segment) ?? -1 },
@@ -101,7 +101,13 @@ export const RouteWorkspace = {
     confirmDeleteVideos(segment) {
       if (this.status !== "ready" || this.deleting !== null || !hasVideo(segment?.files)) return
       this.deleteSelection = segment
-      this.deleteError = ""
+      this.deleteError = this.kept = ""
+      return this.askKept(segment)
+    },
+    // The drive's clips, not only those of this minute: the comma counts them by drive.
+    async askKept(segment) {
+      const kept = keptNote(await requestJson("./api/truck/clip/kept").catch(() => null), this.routeId)
+      if (this.deleteSelection === segment) this.kept = kept
     },
     async deleteVideos() {
       const segment = this.deleteSelection
@@ -263,6 +269,6 @@ export const RouteWorkspace = {
       </section>
       </div>
     </template>
-    <GxDialog v-if="deleteSelection" :inert="deleting !== null" labelledby="gx-delete-videos-title" describedby="gx-delete-videos-body" alert @close="deleting === null && (deleteSelection=null)"><h3 id="gx-delete-videos-title">Delete segment videos?</h3><p id="gx-delete-videos-body">Delete the videos for segment {{ deleteSelection.number }}? Its logs stay on the device. This cannot be undone.</p><GxNotice v-if="deleteError" tone="danger">{{ deleteError }}</GxNotice><div class="gx-actions"><button class="gx-btn gx-btn--tonal" @click="deleteSelection=null">Cancel</button><button class="gx-btn gx-btn--danger" @click="deleteVideos">{{ deleting ? 'Deleting…' : 'Delete videos' }}</button></div></GxDialog>
+    <GxDialog v-if="deleteSelection" :inert="deleting !== null" labelledby="gx-delete-videos-title" describedby="gx-delete-videos-body" alert @close="deleting === null && (deleteSelection=null)"><h3 id="gx-delete-videos-title">Delete segment videos?</h3><p id="gx-delete-videos-body">Delete the videos for segment {{ deleteSelection.number }}? Its logs stay on the device. This cannot be undone.</p><p v-if="kept">{{ kept }}</p><GxNotice v-if="deleteError" tone="danger">{{ deleteError }}</GxNotice><div class="gx-actions"><button class="gx-btn gx-btn--tonal" @click="deleteSelection=null">Cancel</button><button class="gx-btn gx-btn--danger" @click="deleteVideos">{{ deleting ? 'Deleting…' : 'Delete videos' }}</button></div></GxDialog>
   </div>`,
 }

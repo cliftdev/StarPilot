@@ -109,7 +109,9 @@ class LeftTest(unittest.TestCase):
   def test_as_the_truck_is_now_and_the_other_case(self):
     alone = left(20.0, self.FOUND, False)
     self.assertEqual(self.miles(alone), [('alone', 270), ('tow', 180)])
-    self.assertEqual((alone['now']['low'], alone['now']['high'], alone['now']['quarter']), (230, 310, round((20 - FULL_GALLONS / 4) * 1.35) * 10))
+    self.assertEqual((alone['now']['low'], alone['now']['high'], alone['now']['quarter']), (220, 320, round((20 - FULL_GALLONS / 4) * 1.35) * 10))
+    full = left(28.0, self.FOUND, True)['now']
+    self.assertEqual((full['miles'], full['low'], full['high']), (250, 190, 320))  # with tow/haul it is wider: far fewer miles are known
     self.assertEqual(self.miles(left(20.0, self.FOUND, True)), [('tow', 180), ('alone', 270)])
     self.assertEqual(self.miles(left(20.0, self.FOUND)), [('alone', 270), ('tow', 180)])
     # The tap counts, whatever tow/haul says.

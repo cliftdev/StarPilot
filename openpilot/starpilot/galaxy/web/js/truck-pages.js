@@ -330,9 +330,9 @@ export const FuelView = {
       if (seen.every(item => !known(item.quarter))) words.push(`Below ${lowest} gal nothing was ever recorded.`)
       return words.join(" ")
     },
-    // Three fill-ups are right within 2 to 4%, so less than that is no difference.
+    // Three fill-ups are right within 2 to 4%, so less than that is no difference. ratio is the pump's gallons for each one counted: at 1.11 a tenth is missing.
     pumped() {
-      const { pump } = this.page, percents = pump && Math.round(Math.abs(pump.ratio - 1) * 100)
+      const { pump } = this.page, percents = pump && Math.round(Math.abs(1 / pump.ratio - 1) * 100)
       if (!pump) return ""
       return `By the pump at ${pump.count} fill-ups the engine ` + (percents <= 2 ? "counts about right." : `counts about ${percents}% too ${pump.ratio > 1 ? "little" : "much"}${known(pump.mpg) ? `: the real average is about ${number(pump.mpg, 1)} mpg` : ""}.`)
     },
