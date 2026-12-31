@@ -8,8 +8,9 @@ without a stop of more than two hours was 46. So the limits stay clear of ordina
 - long stretches and such days with less than four days from one to the next are one trip, with everything in between: the night in a hotel, the days
   there, the way back
 - it is a long trip when these make 100 miles together
-- it lasts 16 days at most: two weeks off with the weekends before and after. Somebody who drives 50 miles every few days for longer isn't on a trip. Such
-  a row is cut where the truck stood longest, and again until every part is short enough
+- it lasts 16 days at most: two weeks off with the weekends before and after. Somebody who drives 50 miles every few days for longer isn't on a trip. In
+  such a row the 16 days with the most miles are the trip, then the same with what is left. So 50 miles for an errand shortly before or after two weeks
+  away never cut the journey: in 2,500 made-up ones a cut at the longest stop did that to 4 of 100
 The comma knows no places, so it can't tell a hotel from home: two long trips within four days look like one. A stay of four days or more makes two.
 """
 
@@ -99,15 +100,24 @@ def find(trips: list[dict], stop_s=STRETCH_STOP_S, stretch=STRETCH_MILES, togeth
   parts = _parts(trips, stop_s, stretch, together)
   apart = [trips[after[0]]['when'] - ended(trips[before[1]]) for before, after in pairwise(parts)]
   borders = [0, *(index + 1 for index, seconds in enumerate(apart) if seconds >= apart_s), len(parts)]
-  rows, result = [row for row in pairwise(borders) if row[0] < row[1]][::-1], []
-  while rows:
-    first, end = rows.pop()
-    if end - first > 1 and ended(trips[parts[end - 1][1]]) - trips[parts[first][0]]['when'] > longest_s:
-      cut = max(range(first, end - 1), key=lambda index: apart[index]) + 1
-      rows += [(cut, end), (first, cut)]
-    elif sum(miles_between(trips[begin], trips[last], trips[begin:last + 1]) for begin, last in parts[first:end]) >= together:
-      result.append((parts[first][0], parts[end - 1][1]))
-  return result
+  miles = [miles_between(trips[first], trips[last], trips[first:last + 1]) for first, last in parts]
+  choices = []
+  for start, end in pairwise(borders):
+    for first in range(start, end):
+      total = 0.0
+      for index in range(first, end):
+        if index > first and ended(trips[parts[index][1]]) - trips[parts[first][0]]['when'] > longest_s:
+          break
+        total += miles[index]
+        choices.append((-total, first, -index))
+  taken: set[int] = set()
+  result = []
+  for total, first, last in sorted(choices):  # the most miles first, then the oldest, then the longest
+    own = range(first, 1 - last)
+    if -total >= together and taken.isdisjoint(own):
+      taken.update(own)
+      result.append((parts[first][0], parts[-last][1]))
+  return sorted(result)
 
 
 def longest_days(trips: list[dict], used: set[int]) -> list[tuple[int, int]]:

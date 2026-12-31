@@ -113,10 +113,21 @@ class RuleTest(unittest.TestCase):
     for first, last in found:
       self.assertLessEqual(every[last]['when'] + every[last]['seconds'] - every[first]['when'], LONGEST_S)
     self.assertTrue(all(before[1] < after[0] for before, after in pairwise(found)))
-    # It's cut where the truck stood longest, and what is found doesn't change with the next drive.
-    row = road(*((day_, 9, 60) for day_ in (0, 2, 4, 6, 9.5, 11, 13, 15, 17)))
-    self.assertEqual(spans(row), [(1, 4), (5, 9)])
+    # What is found doesn't change with the next drive.
+    row = road(*((day_, 9, 60) for day_ in (0, 2, 4, 6, 9.5, 11, 13, 15, 17, 19)))
+    self.assertEqual(spans(row[:-2]), [(1, 8)])
     self.assertEqual(spans(row[:-1]), [(1, 8)])
+    self.assertEqual(spans(row), [(1, 8), (9, 10)])
+
+  def test_an_errand_before_or_after_two_weeks_away_does_not_cut_them(self):
+    away = [(3, 8, 300), (3, 15, 200), (7, 9, 80), (7, 16, 60), (10, 9, 120), (13, 8, 150), (16, 8, 300), (16, 15, 200)]
+    before, after = (0, 17, 55), (19, 17, 55)
+    self.assertEqual(spans(road(*away)), [(1, 8)])
+    self.assertEqual(spans(road(*away, after)), [(1, 8)])
+    self.assertEqual(spans(road(before, *away)), [(2, 9)])
+    self.assertEqual(spans(road(before, *away, after)), [(2, 9)])
+    # Another journey three days later is one of its own.
+    self.assertEqual(spans(road(*away, (19, 8, 150), (20, 8, 150))), [(1, 8), (9, 10)])
 
   def test_without_a_clock_the_trucks_own_minutes_count(self):
     self.assertEqual(spans(road((0, 8, 60), (0, 9.5, 60), (1, 8, 5), untimed=(1,))), [(1, 2)])
