@@ -328,6 +328,7 @@ class ReaderProcess:
     self.failures, self.retry_at = 0, -math.inf
     self.at = None  # the older drive it is reading
     self.lost: dict[str, int] = {}  # drives it died with
+    self.live: str | None = None  # the newest drive it was asked to follow
 
   def _start(self):
     environment = os.environ | {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
@@ -355,6 +356,9 @@ class ReaderProcess:
     """Called a few times a second. pace: 'stop', 'slowly' or 'parked'. Its answers since the last time."""
     if self.child is not None and self.child.poll() is not None:
       self._gone()
+    if live is not None and live != self.live:  # A new drive has all its tries: with the comma on between two drives Galaxy isn't started again.
+      self.live, self.failures, self.retry_at = live, 0, -math.inf
+      self.lost.clear()
     if pace == 'stop' and self.child is not None and not self.held:
       if not self.ready:
         self._read()

@@ -585,6 +585,22 @@ class ProcessTest(FolderCase):
         self.assertEqual(other.turn('parked', ROUTE, [], {}), [])
       self.assertEqual((other.failures, other.child), (1, None))
 
+  def test_the_next_drive_has_all_its_tries_again(self):
+    """The comma keeps its power between two drives, so Galaxy and this go on."""
+    now = [100.0]
+    self.reader.monotonic = lambda: now[0]
+    with mock.patch.object(trip_reader.sys, 'executable', '/bin/false'):
+      for now[0] in range(100, 9100, 3):
+        self.reader.turn('parked', OTHER, [], {})
+        if self.reader.child is not None:
+          self.reader.child.wait()
+    self.assertEqual((self.reader.failures, self.reader.child), (ReaderProcess.TRIES, None))
+    self.reader.lost[OTHER] = 2
+    self.assertEqual(self.reader.turn('stop', None, [], {}), [])  # the key is off
+    self.assertEqual(self.reader.failures, ReaderProcess.TRIES)
+    self.wait(lambda: self.reader.turn('parked', ROUTE, [], {}) or self.reader.ready, 20)
+    self.assertEqual((self.reader.failures, self.reader.lost), (0, {}))
+
   def test_a_drive_it_dies_with_twice_does_not_keep_it_from_the_others(self):
     write_segment(self.root, 0, drive([(3, {})]), route=OTHER)
     for _ in range(2):
