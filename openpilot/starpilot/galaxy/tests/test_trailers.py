@@ -249,7 +249,7 @@ class ComparedTest(unittest.TestCase):
 
   def test_only_at_the_same_speeds_and_with_a_range(self):
     result = against_alone(ready(towed(1, burned=.52), towed(2, burned=.52)), self.alone)  # 16 miles on 1.04 gallons instead of .8
-    self.assertEqual(result, {'steadyMiles': 16.0, 'steadyDrives': 2, 'more': 30, 'low': 11, 'high': 49})
+    self.assertEqual(result, {'steadyMiles': 16.0, 'otherMiles': 8.0, 'more': 30, 'low': 10, 'high': 49})
     thrifty = [*self.alone[:3], [400.0, 16.0], *self.alone[4:]]  # 25 mpg alone at this speed
     self.assertEqual(against_alone(ready(towed(1, burned=.52), towed(2, burned=.52)), thrifty)['more'], 62)
     fast = [[miles, gallons] for miles, gallons in self.alone]
@@ -258,10 +258,10 @@ class ComparedTest(unittest.TestCase):
     self.assertEqual(against_alone(ready(towed(1), towed(2)), [[2.9, .1]] * 6)['more'], None)
 
   def test_nothing_for_a_few_miles_or_a_single_drive(self):
-    for each, miles, count, known in (((4.9, 5.0), 9.9, 2, False), ((5.0, 5.0), 10.0, 2, True), ((60.0,), 60.0, 1, False), ((60.0, .9), 60.9, 1, False),
-                                      ((), 0, 0, False)):
+    for each, miles, others, known in (((4.9, 5.0), 9.9, 4.9, False), ((5.0, 5.0), 10.0, 5.0, True), ((60.0,), 60.0, 0, False), ((60.0, 1.2), 61.2, 1.2, False),
+                                       ((60.0, 2.4, 2.5), 64.9, 4.9, False), ((2.5, 60.0, 2.5), 65.0, 5.0, True), ((), 0, 0, False)):
       result = against_alone(ready(*[towed(number, miles=own) for number, own in enumerate(each)]), self.alone)
-      self.assertEqual((result['steadyMiles'], result['steadyDrives']), (miles, count))
+      self.assertEqual((result['steadyMiles'], result['otherMiles']), (miles, others))
       self.assertEqual([result[key] is not None for key in ('more', 'low', 'high')], [known] * 3, miles)
 
   def test_a_drive_that_cleaned_the_filter_is_not_compared(self):
@@ -270,7 +270,7 @@ class ComparedTest(unittest.TestCase):
     self.assertEqual(against_alone(trips, self.alone)['more'], 100)
 
   def test_the_range_gets_narrower_and_never_jumps(self):
-    self.assertEqual([within(miles) for miles in (0, 10, 15, 40, 120, 160, 5000)], [15, 15, 14.5, 13, 9, 7, 7])
+    self.assertEqual([within(miles) for miles in (0, 10, 40, 60, 80, 120, 160, 5000)], [15, 15, 15, 13.5, 12, 10.5, 9, 9])
     steps = [within(miles / 10) for miles in range(100, 2000)]
     self.assertTrue(all(0 <= before - after < .02 for before, after in zip(steps, steps[1:], strict=False)))
 

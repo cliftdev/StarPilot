@@ -14,7 +14,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
-from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_STEADY_DRIVES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
+from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
 
 
@@ -582,7 +582,7 @@ def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str,
                  **_per_mile(own, prices, lambda trip: trip['tow']), 'first': own[0]['day'].isoformat() if own else None,
                  'last': own[-1]['day'].isoformat() if own else None, **side([trip['tow'] for trip in own if trip['tow'] is not None]),
                  **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone)})
-  return {'trailers': rows, 'drives': listed, 'needed': {'miles': MIN_STEADY_MILES, 'drives': MIN_STEADY_DRIVES, 'both': MIN_BOTH_MILES},
+  return {'trailers': rows, 'drives': listed, 'needed': {'miles': MIN_STEADY_MILES, 'others': MIN_OTHER_MILES, 'both': MIN_BOTH_MILES},
           'alone': {'count': len(plain), 'miles': round(_sum(plain, 'miles'), 1), **_per_mile(plain, prices, lambda trip: trip),
                     **side([trip['facts']['whole'] for trip in plain])}}
 

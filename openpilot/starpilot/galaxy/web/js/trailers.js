@@ -8,9 +8,9 @@ import { days, degrees, known, money, number, page, short, valid } from "./truck
 const USUAL = { coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", horsepowerMax: "number?" }
 const SIDE = { count: "number", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", cents: "number?", usual: USUAL, averageMph: "number?", brakingPer10: "number?" }
 const TRAILERS = {
-  needed: { miles: "number", drives: "number", both: "number" }, alone: SIDE,
+  needed: { miles: "number", others: "number", both: "number" }, alone: SIDE,
   trailers: [{ ...SIDE, id: "number", name: "text", seconds: "number?", brakingSeconds: "number?", coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?",
-    horsepowerMax: "number?", torqueMaxLbFt: "number?", first: "day?", last: "day?", steadyMiles: "number", steadyDrives: "number", more: "number?", low: "number?", high: "number?",
+    horsepowerMax: "number?", torqueMaxLbFt: "number?", first: "day?", last: "day?", steadyMiles: "number", otherMiles: "number", more: "number?", low: "number?", high: "number?",
     speeds: [{ from: "number", to: "number", miles: "number", mpg: "number?", alone: "number?" }] }],
   drives: [{ id: "text", trailer: "number", day: "day", time: "time?", miles: "number", mpg: "number?", cost: "number?" }],
 }
@@ -21,14 +21,16 @@ const range = item => `${signed(item.low)} to ${signed(item.high)}%`
 export const moreTitle = item => !known(item.more) ? "Fuel against the truck alone: too early" : item.low <= 0 && item.high >= 0 ? "About as much fuel as the truck alone" :
   `About ${Math.abs(item.more)}% ${item.more > 0 ? "more" : "less"} fuel than the truck alone`
 export const missing = (item, needed) => item.steadyMiles < needed.miles ? `A first number needs ${needed.miles} miles at a steady speed. So far there are ${number(item.steadyMiles, 1)}.` :
-  `A first number needs ${needed.drives} drives with some miles at a steady speed: one way can be all uphill.`
+  `One way can be all uphill. So a first number needs ${needed.others} steady miles besides the longest drive. So far there are ${number(item.otherMiles, 1)}.`
 // Two trailers are only called different when their ranges don't touch, with enough miles each.
 export function verdict(a, b, needed) {
   const few = [a, b].filter(item => item.steadyMiles < needed.both || !known(item.more))
   if (few.length) return ["Which one takes more fuel? Too early to say", `Each one needs ${needed.both} miles at a steady speed. ${few.map(item => `${item.name} has ${number(item.steadyMiles)}`).join(", ")}.`]
   if (a.low <= b.high && b.low <= a.high) return ["No clear difference in fuel", "What each one takes against the truck alone overlaps too much to tell them apart."]
   const [more, less] = a.more > b.more ? [a, b] : [b, a]
-  return [`${more.name} takes more fuel than ${less.name}`, `About ${Math.round(((100 + more.more) / (100 + less.more) - 1) * 100)}% more at the same steady speeds.`]
+  const times = (100 + more.more) / (100 + less.more), off = Math.hypot(...[more, less].map(item => (item.high - item.low) / 2 / (100 + item.more)))
+  const [about, low, high] = [times, Math.max(1, times * (1 - off)), times * (1 + off)].map(value => Math.round((value - 1) * 100))
+  return [`${more.name} takes more fuel than ${less.name}`, `About ${about}% more at the same steady speeds, most likely ${low} to ${high}%.`]
 }
 
 export const TrailerView = {

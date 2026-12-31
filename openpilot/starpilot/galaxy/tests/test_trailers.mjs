@@ -6,11 +6,11 @@ import { TowingPage, TowingView, validTowing } from "../web/js/truck-pages.js"
 
 const usual = { coolantMaxF: 203, oilMaxF: 206, transmissionMaxF: 180, horsepowerMax: 188 }
 const trailer = (id, name, changes = {}) => ({ id, name, count: 4, miles: 28.2, mpg: 12, gallons: 2.4, cost: 8.24, cents: 29, seconds: 4300, brakingSeconds: 209, coolantMaxF: 207, oilMaxF: 208, transmissionMaxF: 187, boostMaxPsi: 31,
-  horsepowerMax: 368, torqueMaxLbFt: 817, first: "2026-12-17", last: "2026-12-17", usual, averageMph: 23, brakingPer10: 74, steadyMiles: 50, steadyDrives: 3, more: 36, low: 17, high: 56,
+  horsepowerMax: 368, torqueMaxLbFt: 817, first: "2026-12-17", last: "2026-12-17", usual, averageMph: 23, brakingPer10: 74, steadyMiles: 50, otherMiles: 30, more: 36, low: 17, high: 56,
   speeds: [{ from: 25, to: 35, miles: 0, mpg: null, alone: 25.2 }, { from: 35, to: 45, miles: 1.2, mpg: null, alone: 22.4 }, { from: 65, to: 75, miles: 9, mpg: 13, alone: 20.2 }], ...changes })
-const empty = (id, name) => trailer(id, name, { count: 0, miles: 0, first: null, last: null, more: null, low: null, high: null, steadyMiles: 0, steadyDrives: 0, speeds: [], ...Object.fromEntries(["mpg", "gallons", "cost", "cents", "seconds",
+const empty = (id, name) => trailer(id, name, { count: 0, miles: 0, first: null, last: null, more: null, low: null, high: null, steadyMiles: 0, otherMiles: 0, speeds: [], ...Object.fromEntries(["mpg", "gallons", "cost", "cents", "seconds",
   "brakingSeconds", "coolantMaxF", "oilMaxF", "transmissionMaxF", "boostMaxPsi", "horsepowerMax", "torqueMaxLbFt", "averageMph", "brakingPer10"].map(key => [key, null])), usual: { coolantMaxF: null, oilMaxF: null, transmissionMaxF: null, horsepowerMax: null } })
-const needed = { miles: 10, drives: 2, both: 40 }
+const needed = { miles: 10, others: 5, both: 40 }
 const body = (changes = {}) => ({ needed, alone: { count: 76, miles: 749, mpg: 15.3, gallons: 49, cost: 171, cents: 23, usual, averageMph: 34, brakingPer10: 2 }, trailers: [trailer(1, "Boat"), trailer(2, "Flatbed", { miles: 18 }), empty(3, "Camper")],
   drives: [{ id: "a", trailer: 1, day: "2026-12-17", time: "20:22", miles: 9.6, mpg: 13.3, cost: 2.52 }, { id: "b", trailer: 2, day: "2026-12-09", time: null, miles: 7.8, mpg: null, cost: null }], ...changes })
 const answer = (name, value, changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, since: "2026-10-31", until: "2026-12-18", [name]: value, ...changes })
@@ -45,10 +45,10 @@ assert.deepEqual(["Boat", " Boat ", "x".repeat(24), "🚤".repeat(24), "", "   "
 assert.deepEqual([trailer(1, "a"), trailer(1, "a", { more: -12, low: -20, high: -3 }), trailer(1, "a", { more: 4, low: -5, high: 14 }), trailer(1, "a", { more: 9, low: 0, high: 18 }), empty(1, "a")].map(moreTitle),
   ["About 36% more fuel than the truck alone", "About 12% less fuel than the truck alone", "About as much fuel as the truck alone", "About as much fuel as the truck alone", "Fuel against the truck alone: too early"])
 assert.match(missing(trailer(1, "a", { steadyMiles: 9.4 }), needed), /needs 10 miles .* So far there are 9\.4\./)
-assert.match(missing(trailer(1, "a", { steadyMiles: 30, steadyDrives: 1 }), needed), /needs 2 drives/)
+assert.match(missing(trailer(1, "a", { steadyMiles: 30, otherMiles: 1.2 }), needed), /needs 5 steady miles besides the longest drive\. So far there are 1\.2\./)
 {
   const one = (name, more, low, high, steadyMiles = 40) => trailer(1, name, { more, low, high, steadyMiles })
-  assert.deepEqual(verdict(one("A", 30, 15, 45), one("B", 60, 46, 80), needed), ["B takes more fuel than A", "About 23% more at the same steady speeds."])
+  assert.deepEqual(verdict(one("A", 30, 15, 45), one("B", 60, 46, 80), needed), ["B takes more fuel than A", "About 23% more at the same steady speeds, most likely 4 to 42%."])
   assert.deepEqual(verdict(one("A", 60, 46, 80), one("B", 30, 15, 45), needed)[0], "A takes more fuel than B")
   assert.equal(verdict(one("A", 30, 15, 45), one("B", 60, 45, 80), needed)[0], "No clear difference in fuel")
   assert.deepEqual(verdict(one("A", 30, 15, 45), one("B", 160, 146, 180, 39.4), needed), ["Which one takes more fuel? Too early to say", "Each one needs 40 miles at a steady speed. B has 39."])

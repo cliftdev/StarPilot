@@ -114,9 +114,9 @@
 .gx-trailers__cards > button strong { display: block; color: var(--on-surface); font-size: 18px; line-height: 1.25; }
 .gx-trailers__cards > button b { color: var(--on-surface); font-size: 22px; }
 .gx-trailers__cards > button em { grid-column: 4; font-style: normal; font-size: 24px; }
-.gx-trailers__day { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gx-trailers__day { width: 0; min-width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .gx-trailers__day span { flex: none; }
-.gx-trailers__day button { min-height: 44px; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 14px; border: 1px solid var(--glass-border); border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container);
+.gx-trailers__day button { min-height: 44px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 14px; border: 1px solid var(--glass-border); border-radius: 22px; background: var(--primary-container); color: var(--on-primary-container);
   font: inherit; font-size: 14px; cursor: pointer; }
 .gx-trailers__day button.is-empty { background: none; color: var(--on-surface-variant); border-style: dashed; }
 .gx-trailers__pick { display: grid; gap: 8px; padding: 8px 0 12px; white-space: normal; font-weight: 400; }

@@ -29,9 +29,10 @@ BEFORE, DURING, AFTER = range(3)
 
 # Fuel against the truck alone, at the same steady speeds. Hills, wind and load aren't known: one way of a trip took half as much again as usual and the
 # way back a third less. So one drive gives no number. Random drives of the truck alone, taken for a trailer, should give zero: about seven of eight
-# were within this many percent. Two such trailers looked different in up to 14 of 100 tries with 10 or 20 steady miles, in 3 to 9 with 40 and more.
-CHANCE = ((10, 15.0), (20, 14.0), (40, 13.0), (80, 11.0), (160, 7.0))
-MIN_STEADY_MILES, MIN_STEADY_DRIVES, MIN_CLASS_MILES, MIN_BOTH_MILES = 10.0, 2, 3.0, 40.0
+# were within this many percent (around 40 miles two odd drives make it 18, more miles never make the range wider here).
+CHANCE = ((10, 15.0), (40, 15.0), (80, 12.0), (160, 9.0))
+# A second drive of a mile doesn't make up for a long one that was all uphill: some of the miles have to be outside the longest drive.
+MIN_STEADY_MILES, MIN_OTHER_MILES, MIN_CLASS_MILES, MIN_BOTH_MILES = 10.0, 5.0, 3.0, 40.0
 CLEANING_S = 60  # cleaning the exhaust filter takes about a fifth more fuel, so such a drive isn't compared
 USUAL = ('coolantMaxF', 'oilMaxF', 'transmissionMaxF', 'horsepowerMax')
 
@@ -226,9 +227,10 @@ def against_alone(trips: list[dict], alone: list[list[float]]) -> dict:
   both = [index for index, (miles, gallons) in enumerate(alone) if miles >= MIN_CLASS_MILES and gallons]
   miles = sum(own[index][0] for index in both)
   need = sum(own[index][0] * alone[index][1] / alone[index][0] for index in both)
-  drives = sum(sum(part[0] for part in steady([trip], 'steadyTow')) >= 1 for trip in trips)
-  result = {'steadyMiles': round(miles, 1), 'steadyDrives': drives, 'more': None, 'low': None, 'high': None}
-  if miles >= MIN_STEADY_MILES and drives >= MIN_STEADY_DRIVES and need:
+  each = [steady([trip], 'steadyTow') for trip in trips]
+  others = miles - max((sum(one[index][0] for index in both) for one in each), default=0.0)
+  result = {'steadyMiles': round(miles, 1), 'otherMiles': round(others, 1), 'more': None, 'low': None, 'high': None}
+  if miles >= MIN_STEADY_MILES and others >= MIN_OTHER_MILES and need:
     ratio, off = sum(own[index][1] for index in both) / need, within(miles) / 100
     result |= {key: round(100 * (ratio * factor - 1)) for key, factor in (('more', 1), ('low', 1 - off), ('high', 1 + off))}
   return result

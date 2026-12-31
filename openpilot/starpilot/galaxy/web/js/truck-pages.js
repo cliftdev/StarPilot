@@ -66,8 +66,10 @@ export const pageFeed = (name, check) => class extends SnapshotFeed {
   static valid = check
   static get endpoint() { return `./api/truck/${name}?timezone=${encodeURIComponent(zone())}` }
   static again = 5000  // after a lost answer it doesn't wait for the next look
+  // A tap can come while the numbers after the tap before are still on their way. They show the choice before, so it asks once more.
   async load() {
-    await super.load()
+    if (this.request !== null) { this.missed = true; return }
+    do { this.missed = false; await super.load() } while (this.missed && this.active)
     this.cancelTimer(this.retry)
     this.retry = this.active && this.status === "unavailable" ? this.later(() => this.load(), this.constructor.again) : null
   }

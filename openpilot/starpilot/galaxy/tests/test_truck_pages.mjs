@@ -193,6 +193,26 @@ const mount = (component, props) => {
   assert.deepEqual([asked, waits()], [4, []])
 }
 
+// Two quick taps: the numbers after the first one are still on their way when the second one is saved. They show the first choice, so the page asks once more.
+{
+  const waiting = [], shown = [], Feed = pageFeed("fuel", validFuel)
+  const feed = new Feed({ publish: update => { if (update.data) shown.push(update.data.fuel.count) }, later: () => 0, cancelTimer: () => {}, fetcher: () => new Promise(done => waiting.push(done)) })
+  const comes = async count => { waiting.shift()({ ok: true, status: 200, json: async () => answer("fuel", fuel({ count })) }); await new Promise(done => setTimeout(done)) }
+  const first = feed.start()
+  await comes(1); await first
+  const tap = feed.load()
+  await feed.load(); await feed.load()  // two more taps while it waits: one more look is enough
+  assert.equal(waiting.length, 1)
+  await comes(2)
+  assert.equal(waiting.length, 1)
+  await comes(3); await tap
+  assert.deepEqual([shown, waiting.length], [[1, 2, 3], 0])
+  const left = feed.load()
+  await feed.load(); feed.stop()
+  await comes(4); await left
+  assert.deepEqual([shown, waiting.length], [[1, 2, 3], 0])  // nobody looks any more
+}
+
 // A page that nobody sees asks for nothing, and one that is left stops looking at the truck.
 {
   const heard = {}, calls = []
