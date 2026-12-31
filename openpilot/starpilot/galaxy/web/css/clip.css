@@ -1,0 +1,45 @@
+/* The road video around a marked moment. The colors are the drive report's: openpilot, the truck's cruise, the driver neutral. */
+.gx-clip { --op: #00a888; --cruise: #338ced; --you: #c9c6d6; --lead: #d08a1e; --band: #3a3750; display: grid; gap: var(--sp-2); min-width: 0; }
+[data-theme="light"] .gx-clip { --cruise: #257de0; --you: #6d6a82; --lead: #c9821f; --band: #d3d4e2; }
+.gx-clip p, .gx-clip dl, .gx-clip dd { margin: 0; }
+.gx-clip video { display: block; width: 100%; aspect-ratio: 526 / 330; border-radius: 10px; background: #000; }
+.gx-clip small { color: var(--on-surface-variant); font-size: 13px; line-height: 1.35; }
+.gx-clip__now { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-3); }
+.gx-clip__now dt { color: var(--on-surface-variant); font-size: 13px; line-height: 1.2; }
+.gx-clip__now dd { color: var(--on-surface-variant); font-size: 13px; line-height: 1.25; }
+.gx-clip__now strong { color: var(--on-surface); font-size: 18px; font-variant-numeric: tabular-nums; }
+/* Always room for the longest note, so nothing below jumps while the video plays. */
+.gx-clip__now small { display: block; min-height: 1.35em; font-variant-numeric: tabular-nums; }
+.gx-clip__now div:nth-child(3) small { min-height: 2.7em; }
+.gx-clip i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; }
+.gx-clip i.is-openpilot { background: var(--op); }
+.gx-clip i.is-cruise { background: var(--cruise); }
+.gx-clip i.is-you { background: var(--you); }
+.gx-clip i.is-both { background: linear-gradient(var(--op) 50%, var(--you) 50%); }
+.gx-clip__picture { touch-action: pan-y; cursor: crosshair; }
+.gx-clip__picture svg { display: block; width: 100%; overflow: visible; }
+.gx-clip__picture text { fill: var(--on-surface-variant); font-family: inherit; font-size: 12px; }
+.gx-clip__picture text.is-marked { fill: var(--on-surface); font-weight: 600; }
+.gx-clip__picture rect.is-openpilot { fill: var(--op); }
+.gx-clip__picture rect.is-cruise { fill: var(--cruise); }
+.gx-clip__picture rect.is-you { fill: var(--you); }
+.gx-clip__picture rect.is-both { fill: url(#gx-clip-both); }
+.gx-clip__picture stop:first-child { stop-color: var(--op); }
+.gx-clip__picture stop:last-child { stop-color: var(--you); }
+/* Two classes: in the drive report the list colors every sign of a marked line. */
+.gx-clip .gx-clip__picture path { fill: none; stroke: var(--on-surface); stroke-width: 1.8; stroke-linejoin: round; }
+.gx-clip .gx-clip__picture path.is-set { stroke: var(--on-surface-variant); stroke-dasharray: 4 3; stroke-width: 1.4; }
+.gx-clip .gx-clip__picture path.is-ahead { stroke: var(--lead); }
+.gx-clip__picture .is-zero { stroke: var(--band); }
+.gx-clip__picture line.is-marked { stroke: var(--on-surface-variant); stroke-dasharray: 2 3; }
+.gx-clip__picture .is-cursor { stroke: var(--primary); stroke-width: 2; }
+.gx-clip__key { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; line-height: 1.4; }
+.gx-clip__key span { white-space: nowrap; }
+.gx-clip video { max-height: 78vh; }
+/* An unfolded phone or a tablet: the video over the whole width, below it the numbers beside the curves, all on one screen. */
+@media (min-width: 600px) {
+  .gx-clip { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); column-gap: var(--sp-4); align-items: start; }
+  .gx-clip > * { grid-column: 1 / -1; }
+  .gx-clip > .gx-clip__now, .gx-clip > .gx-clip__now ~ * { grid-column: 1; }
+  .gx-clip > .gx-clip__now ~ .gx-clip__picture { grid-column: 2; grid-row: span 3; }
+}

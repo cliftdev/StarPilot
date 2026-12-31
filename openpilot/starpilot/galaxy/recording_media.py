@@ -149,6 +149,29 @@ class VerifiedRoute:
     self.sources.clear()
 
 
+class VerifiedClip(VerifiedRoute):
+  """A few seconds out of one closed small road video, or out of two that follow each other. See trip_clip."""
+  def __init__(self, root: Path, clip):
+    self.name, self.camera, self.sources, self.clip = f'{clip.segments[0][0]} from {clip.start}', 'qcamera', [], clip
+    try:
+      for name, _ in clip.segments:
+        self.sources.append(VerifiedRecording(root, name))
+    except Exception:
+      self.close()
+      raise
+    self.identity = clip, tuple(source.identity for source in self.sources)
+
+  def playlist(self, files: list[str]) -> str:
+    """Says how far apart the first pictures are, so that nothing shifts where one minute ends and the next begins."""
+    starts = [taken for _, taken in self.clip.segments]
+    lengths = [f'duration {(after - before) / 1e9:.6f}\n' for before, after in zip(starts, starts[1:], strict=False)]
+    return ''.join(f"file '{file}'\n{length}" for file, length in zip(files, [*lengths, ''], strict=True))
+
+  def cut(self) -> list[str]:
+    """Half a picture early, so that rounding can't lose the first one."""
+    return ['-ss', f'{max(0.0, (self.clip.start - self.clip.segments[0][1]) / 1e9 - .025):.6f}', '-frames:v', str(self.clip.pictures)]
+
+
 class MediaSource(Protocol):
   def current(self) -> bool: ...
 
@@ -237,6 +260,9 @@ class RecordingMedia:
   def open_route(self, name: str, *, camera: str, prepare: bool = True) -> MediaLease:
     return self._open(VerifiedRoute(self.root, name, camera), prepare=prepare)
 
+  def open_source(self, source: VerifiedRecording | VerifiedRoute, *, prepare: bool = True) -> MediaLease:
+    return self._open(source, prepare=prepare)
+
   def _open(self, source: VerifiedRecording | VerifiedRoute, *, prepare: bool) -> MediaLease:
     try:
       key = (source.name, source.camera, source.identity)
@@ -269,7 +295,11 @@ class RecordingMedia:
     sources = source.sources if isinstance(source, VerifiedRoute) else [source]
     descriptors = tuple(item.source_fd for item in sources)
     playlist = Path(self._cache.name) / 'sources.txt'
-    if len(descriptors) > 1:
+    cut = []
+    if isinstance(source, VerifiedClip):
+      playlist.write_text(source.playlist([f'{descriptor_root}/{fd}' for fd in descriptors]))
+      input_path, input_options, cut = str(playlist), ['-f', 'concat', '-safe', '0'], source.cut()
+    elif len(descriptors) > 1:
       playlist.write_text(''.join(f"file '{descriptor_root}/{fd}'\n" for fd in descriptors))
       input_path = str(playlist)
       input_options = ['-f', 'concat', '-safe', '0', '-r', '20']
@@ -278,7 +308,7 @@ class RecordingMedia:
       input_options = ['-f', 'mpegts'] if source.camera == 'qcamera' else ['-f', 'hevc', '-r', '20']
     command = [str(self.ffmpeg_binary), '-nostdin', '-hide_banner', '-loglevel', 'error',
                '-protocol_whitelist', 'file,pipe', *input_options, '-i', input_path,
-               '-map', '0:v:0', '-an', '-c:v', 'copy', *(['-tag:v', 'hvc1'] if source.camera != 'qcamera' else []),
+               '-map', '0:v:0', '-an', '-c:v', 'copy', *cut, *(['-tag:v', 'hvc1'] if source.camera != 'qcamera' else []),
                '-avoid_negative_ts', 'make_zero', '-movflags', 'faststart',
                '-fs', str(MAX_MP4_BYTES), '-f', 'mp4', '-y', str(pending)]
     try:

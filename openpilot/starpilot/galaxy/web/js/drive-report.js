@@ -1,6 +1,8 @@
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
 import { TripFacts, headline, missed, shortDay, trip, tripName } from "./trips.js"
+import { TruckFeed } from "./truck.js"
+import { MarkClip, moving } from "./clip.js"
 
 // The report of one drive: how much openpilot drove, where the driver stepped in, how calm it was. Quiet: it is there when somebody looks.
 // Nothing on this page grades the driver, and what the recording doesn't say is said to be unknown.
@@ -28,7 +30,7 @@ const earlier = item => item && typeof item.id === "string" && /^\d{4}-\d{2}-\d{
 
 export const validReport = data => data?.schemaVersion === 1 && ["ready", "reading", "other-vehicle"].includes(data.state) && count(data.pending) &&
   typeof data.newest === "boolean" && report(data.report) && calm(data.calm) && list(data.before, 20, finite) && list(data.trend, 50, earlier) &&
-  list(data.marks, 500, mark => count(mark?.t) && typeof mark.word === "string") &&
+  list(data.marks, 500, mark => count(mark?.t) && typeof mark.id === "string" && typeof mark.word === "string") &&
   (data.drive === null ? data.report === null : Boolean(trip(data.drive)) && data.trend.length > 0 && (data.report === null) === (data.calm === null))
 
 export const reportFeed = drive => class extends SnapshotFeed {
@@ -99,7 +101,7 @@ export const SHAPES = { sway: "M1 8c2-6 4-6 7 0s5 6 7 0", you: "M8 3.2a4.8 4.8 0
   weak: "M3 13V8a5 5 0 0 1 10 0v5", mark: "M4 15V2h9l-2.5 3.5L13 9H4" }
 
 // The recorded places and the marks of this drive, in the order they happened.
-export const places = data => [...(data.report?.places ?? []), ...data.marks.map(mark => ({ kind: "mark", t: mark.t, until: mark.t, mph: null, n: 1, word: mark.word }))]
+export const places = data => [...(data.report?.places ?? []), ...data.marks.map(mark => ({ kind: "mark", id: mark.id, t: mark.t, until: mark.t, mph: null, n: 1, word: mark.word }))]
   .sort((a, b) => a.t - b.t).map((item, index) => ({ ...item, index, tone: tone(item), text: placeText(item), clock: clock(item.t),
     more: item.n === 1 ? "" : item.until - item.t > 45 ? `, ${item.n} times until ${clock(item.until)}` : `, ${item.n} times` }))
 
@@ -237,13 +239,14 @@ const LastDrives = {
     </section>`,
 }
 
-// The page itself, without any connection, so a recorded preview shows exactly the same thing.
+// The page itself, so a recorded preview shows exactly the same thing. Only a mark that is watched asks for something: its video.
 export const ReportView = {
   name: "ReportView",
-  components: { CalmBar, DriveLine, Glyph, LastDrives, TripFacts },
-  props: { data: { type: Object, required: true }, linked: { type: Boolean, default: true } }, // linked: other drives can be opened from here
-  emits: ["drive"],
-  data: () => ({ all: false }),
+  components: { CalmBar, DriveLine, Glyph, LastDrives, MarkClip, TripFacts },
+  // linked: other drives and the marks' videos can be opened from here
+  props: { data: { type: Object, required: true }, linked: { type: Boolean, default: true }, moving: { type: Boolean, default: false }, unauthorized: { type: Function, default: () => {} } },
+  emits: ["drive", "open"],
+  data: () => ({ all: false, watched: null }),
   computed: {
     report() { return this.data.report },
     drive() { return this.data.drive },
@@ -263,7 +266,7 @@ export const ReportView = {
     // Who drove is told above, in miles. The trip log's own count of takeovers is another one: the cruise ending while moving.
     truck() { return this.report ? { ...this.drive, steeringPercent: null, cruisePercent: null } : this.drive },
   },
-  methods: { miles },
+  methods: { miles, watch(id) { this.watched = this.watched === id ? null : id; this.$emit("open", this.watched !== null) } },
   template: `
     <div class="gx-report">
       <p v-if="!report" class="gx-card">No report for this drive. Reports are made from the comma's recordings, and it deletes the oldest ones.</p>
@@ -286,7 +289,9 @@ export const ReportView = {
       </template>
       <section v-if="places.length" class="gx-card gx-report__places" aria-label="Places"><h3>Where</h3><small>Minutes from the start of the drive.</small>
         <ol><li v-for="item in listed" :key="item.index" :class="{ 'is-mark': item.kind === 'mark' }"><time>{{ item.clock }}</time><Glyph :tone="item.tone" /><span>{{ item.text }}<small v-if="item.more">{{ item.more }}</small></span>
-          <small>{{ item.mph === null ? '' : item.mph + ' mph' }}</small></li></ol>
+          <button v-if="linked && item.id" type="button" class="gx-btn gx-btn--tonal" :aria-expanded="watched === item.id" @click="watch(item.id)">{{ watched === item.id ? 'Close' : 'Watch' }}</button>
+          <small v-else>{{ item.mph === null ? '' : item.mph + ' mph' }}</small>
+          <MarkClip v-if="linked && item.id && watched === item.id" :mark="item.id" :moving="moving" :unauthorized="unauthorized" /></li></ol>
         <button v-if="places.length > listed.length" type="button" class="gx-btn gx-btn--tonal" @click="all = true">Show {{ places.length - listed.length }} more</button></section>
       <LastDrives v-if="data.trend.length > 1" :trend="data.trend" :linked="linked" @drive="$emit('drive', $event)" />
       <section class="gx-card" aria-label="The truck"><h3>The truck</h3><p class="gx-report__key"><span v-for="item in headline" :key="item.id"><strong>{{ item.value }}</strong> {{ item.unit }}</span></p>
@@ -305,9 +310,10 @@ export const ReportPage = {
   name: "ReportPage",
   components: { GxState, ReportView },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true }, drive: { type: String, default: "" } },
-  data: () => ({ feed: { status: "loading", data: null, error: "" } }),
+  data: () => ({ feed: { status: "loading", data: null, error: "" }, truck: { state: "waiting", values: null } }),
   created() {
     this.source = new (reportFeed(this.drive))({ publish: update => { this.feed = update.data || !this.feed.data ? update : { ...this.feed, error: update.error } }, unauthorized: this.unauthorized })
+    this.live = new TruckFeed({ publish: update => { this.truck = update }, unauthorized: this.unauthorized })  // only while a mark is watched: does the truck still stand?
   },
   mounted() {
     if (this.mode !== "local") return
@@ -318,14 +324,19 @@ export const ReportPage = {
   beforeUnmount() {
     if (this.visibility) document.removeEventListener("visibilitychange", this.visibility)
     this.source.stop()
+    this.live.stop()
   },
   computed: {
+    moving() { return moving(this.truck) },
     name() { return reportName(this.feed.data?.drive) },
     length() { return reportLength(this.feed.data?.drive) },
     // Only on the newest drive: an even newer one may still be waiting.
     pending() { const { newest, state, pending } = this.feed.data ?? {}; return newest && state === "reading" && pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "" },
   },
-  methods: { open(id) { this.go("/truck/drive/" + id) } },
+  methods: {
+    open(id) { this.go("/truck/drive/" + id) },
+    watched(open) { if (open !== this.live.active) open ? this.live.start() : this.live.stop() },
+  },
   template: `
     <div class="gx-view">
       <header class="gx-settings__header gx-report__head"><h2>{{ name }}</h2><p>{{ length }}</p></header>
@@ -334,6 +345,6 @@ export const ReportPage = {
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the report…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="!feed.data.drive" title="No drives yet">The first one shows up here once it has been read.</GxState>
-      <ReportView v-else :data="feed.data" @drive="open" />
+      <ReportView v-else :data="feed.data" :moving="moving" :unauthorized="unauthorized" @drive="open" @open="watched" />
     </div>`,
 }

@@ -1,4 +1,7 @@
-"""Starts trip_reader. First of all, before anything large is loaded, it ties its life to Galaxy's and steps back behind everything else."""
+"""Starts trip_reader, or trip_clip for the numbers of one marked moment.
+
+First of all, before anything large is loaded, it ties its life to Galaxy's and steps back behind everything else.
+"""
 
 import ctypes
 import os
@@ -33,6 +36,10 @@ def main():
   if ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
     return
   settle_down()
+  if sys.argv[2] == 'clip':  # only while parked, see trip_clip
+    give_way(True)
+    from openpilot.starpilot.galaxy.trip_clip import tell
+    return tell(sys.argv[3:])
   os.write(1, b'{"kind":"ready","route":null}\n')  # from here on Galaxy may hold it: also held it dies with Galaxy
   from openpilot.starpilot.galaxy.trip_reader import run
   run(Path(sys.argv[2]), Path(sys.argv[3]))

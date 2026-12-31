@@ -2,6 +2,7 @@ import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
 import { TruckFeed } from "./truck.js"
+import { MarkClip, moving } from "./clip.js"
 
 // The Ram's trip log: weeks, months, single drives and marked moments, read after the fact. Quiet: no alerts, no reminders.
 // Only one thing can be changed, and only while parked: the word for a marked moment.
@@ -153,7 +154,9 @@ export const TripFacts = {
 }
 
 const TripMarks = {
-  props: { marks: { type: Array, required: true }, parked: { type: Boolean, required: true }, note: { type: String, required: true } },
+  components: { MarkClip },
+  props: { marks: { type: Array, required: true }, parked: { type: Boolean, required: true }, moving: { type: Boolean, required: true }, note: { type: String, required: true },
+    unauthorized: { type: Function, required: true } },
   emits: ["open", "word"],
   data: () => ({ opened: null, own: "" }),
   methods: {
@@ -174,6 +177,7 @@ const TripMarks = {
         <span v-if="mark.speedMph !== null"><strong>{{ mark.speedMph }}</strong> mph</span>
         <span class="gx-trips__who"><q v-if="mark.word">{{ mark.word }}</q><small>{{ driving(mark) }}</small></span></summary>
         <div v-if="opened === mark.id" class="gx-trips__word">
+          <MarkClip :mark="mark.id" :moving="moving" :unauthorized="unauthorized" />
           <template v-if="parked"><div class="gx-actions"><button v-for="word in words" :key="word" type="button" class="gx-btn gx-btn--tonal" :aria-pressed="mark.word === word"
             @click="save(mark, mark.word === word ? '' : word)">{{ word }}</button></div>
             <form @submit.prevent="save(mark, own)"><input v-model="own" class="gx-field" type="text" :maxlength="longest" aria-label="Your own words" placeholder="Your own words"><button type="submit" class="gx-btn gx-btn--tonal">Save</button></form></template>
@@ -184,11 +188,12 @@ const TripMarks = {
     </section>`,
 }
 
-// The page itself, without any connection, so the recorded preview shows exactly the same thing.
+// The page itself, so the recorded preview shows exactly the same thing. Only an opened mark asks for something: its video.
 export const TripsView = {
   name: "TripsView",
   components: { TripChart, TripFacts, TripMarks },
-  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, note: { type: String, default: "" } },
+  props: { data: { type: Object, required: true }, parked: { type: Boolean, default: false }, moving: { type: Boolean, default: false }, note: { type: String, default: "" },
+    unauthorized: { type: Function, default: () => {} } },
   emits: ["open", "word", "drive"],
   data: () => ({ unit: "weeks", chosen: null, all: false }),
   computed: {
@@ -242,7 +247,7 @@ export const TripsView = {
         <TripFacts v-if="known(period.miles)" :item="period" />
         <small v-if="missed">{{ missed }}</small>
       </section>
-      <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :parked="parked" :note="note" @open="$emit('open', $event)" @word="$emit('word', $event)" />
+      <TripMarks v-if="marks.length" :key="period.start + unit" :marks="marks" :parked="parked" :moving="moving" :note="note" :unauthorized="unauthorized" @open="$emit('open', $event)" @word="$emit('word', $event)" />
       <section class="gx-card gx-trips__drives" aria-label="Drives">
         <h3>{{ drives.length }} {{ drives.length === 1 ? 'drive' : 'drives' }}</h3>
         <button v-for="drive in listed" :key="drive.id" type="button" class="gx-trips__drive" @click="$emit('drive', drive.id)"><span><strong>{{ tripName(drive).day }}</strong><small>{{ tripName(drive).time }}</small></span>
@@ -300,6 +305,7 @@ export const TripsPage = {
       return pending ? `Reading ${pending} ${pending === 1 ? "drive" : "drives"}…` : "Drives are added in Park, or when the truck is off and the comma has power."
     },
     parked() { return this.truck.state === "off" || this.truck.values?.gear === "P" },
+    moving() { return moving(this.truck) },
     empty() { return !this.feed.data?.marks.length && !this.feed.data?.weeks.some(item => known(item.miles)) && !this.feed.data?.months.some(item => known(item.miles)) },
   },
   template: `
@@ -309,6 +315,6 @@ export const TripsPage = {
       <GxState v-else-if="!feed.data" :loading="feed.status === 'loading'">{{ feed.error || 'Loading the trip log…' }}</GxState>
       <GxState v-else-if="feed.data.state === 'other-vehicle'" title="Not available for this vehicle">This page reads the Ram 2500 HD with the Cummins engine.</GxState>
       <GxState v-else-if="empty" title="No drives yet">The first ones show up after a few minutes in Park, or when the comma has power with the truck off.</GxState>
-      <TripsView v-else :data="feed.data" :parked="parked" :note="saved" @open="opened" @word="word" @drive="id => go('/truck/drive/' + id)" />
+      <TripsView v-else :data="feed.data" :parked="parked" :moving="moving" :note="saved" :unauthorized="unauthorized" @open="opened" @word="word" @drive="id => go('/truck/drive/' + id)" />
     </div>`,
 }

@@ -7,6 +7,36 @@ from openpilot.starpilot.galaxy.recording_media import (RecordingMediaBusy, Reco
                                                       RecordingMediaUnsupported, byte_range)
 
 
+def open_recording(self, lease):
+  """The recording that lease() opens, or None after the browser was told why there is none."""
+  try:
+    return lease()
+  except ValueError:
+    if self.require_session():
+      self.json(400, {'error': 'Invalid recording identity'})
+    return None
+  except RecordingMediaMissing:
+    if self.require_session():
+      self.json(404, {'error': 'Closed camera recording unavailable'})
+    return None
+  except RecordingMediaNotPrepared:
+    if self.require_session():
+      self.json(202, {'status': 'Camera video not prepared; use GET to prepare it'})
+    return None
+  except RecordingMediaChanged:
+    if self.require_session():
+      self.json(409, {'error': 'Recording changed; refresh the inventory'})
+    return None
+  except RecordingMediaUnsupported:
+    if self.require_session():
+      self.json(415, {'error': 'Camera recording format is unsupported'})
+    return None
+  except (RecordingMediaBusy, RecordingMediaUnavailable, OSError):
+    if self.require_session():
+      self.json(503, {'error': 'Camera video unavailable'})
+    return None
+
+
 def camera_video(self, encoded_name: str, *, media, combined=False):
   if not self.require_session():
     return
@@ -15,34 +45,11 @@ def camera_video(self, encoded_name: str, *, media, combined=False):
   if not name or '/' in camera or '?' in name or camera not in {"qcamera", "fcamera", "dcamera", "ecamera"}:
     self.json(400, {'error': 'Invalid recording identity'})
     return
-  try:
-    lease = media().open_route(name, camera=camera, prepare=self.command != 'HEAD') if combined else \
+  def lease():
+    return media().open_route(name, camera=camera, prepare=self.command != 'HEAD') if combined else \
       media().open(name, prepare=self.command != 'HEAD', **({'camera': camera} if camera != 'qcamera' else {}))
-  except ValueError:
-    if self.require_session():
-      self.json(400, {'error': 'Invalid recording identity'})
-    return
-  except RecordingMediaMissing:
-    if self.require_session():
-      self.json(404, {'error': 'Closed camera recording unavailable'})
-    return
-  except RecordingMediaNotPrepared:
-    if self.require_session():
-      self.json(202, {'status': 'Camera video not prepared; use GET to prepare it'})
-    return
-  except RecordingMediaChanged:
-    if self.require_session():
-      self.json(409, {'error': 'Recording changed; refresh the inventory'})
-    return
-  except RecordingMediaUnsupported:
-    if self.require_session():
-      self.json(415, {'error': 'Camera recording format is unsupported'})
-    return
-  except (RecordingMediaBusy, RecordingMediaUnavailable, OSError):
-    if self.require_session():
-      self.json(503, {'error': 'Camera video unavailable'})
-    return
-  self.send_recording(lease)
+  if (opened := open_recording(self, lease)) is not None:
+    self.send_recording(opened)
 
 
 def send_recording(self, lease, content_type='video/mp4', filename=None):

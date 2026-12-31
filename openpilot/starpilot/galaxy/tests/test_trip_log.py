@@ -596,7 +596,8 @@ class ReportViewTest(unittest.TestCase):
   def test_the_marks_of_this_drive_with_their_words(self):
     mark = {'monoNs': 7, 'source': 'phone', 'wallTime': WALL, 'speedMph': 60, 'driving': None, 'before': None, 'beforeSeconds': None, 'atSeconds': 61.7}
     records = self.records({'marks': [mark, mark | {'monoNs': 8, 'atSeconds': 90}]}, 1)
-    self.assertEqual(self.show(records, 1, {f'{name(1)}:7': {'word': 'jerky'}})['marks'], [{'t': 61, 'word': 'jerky'}, {'t': 90, 'word': ''}])
+    self.assertEqual(self.show(records, 1, {f'{name(1)}:7': {'word': 'jerky'}})['marks'],
+                     [{'id': f'{name(1)}:7', 't': 61, 'word': 'jerky'}, {'id': f'{name(1)}:8', 't': 90, 'word': ''}])
     self.assertEqual(self.show(records)['marks'], [])
 
   def test_the_answer_is_small_and_keeps_the_measurements_to_itself(self):

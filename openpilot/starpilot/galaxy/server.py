@@ -277,6 +277,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   trips_source = trips
   truck_pages_source = truck_pages
   parked_doors_source = parked_doors
+  clips_source = None
   trips_lock = threading.Lock()
   bluetooth_lock = threading.Lock()
   bluetooth_source = bluetooth
@@ -553,6 +554,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.storage import galaxy_storage_root
         truck_pages_source = TruckPages(trips, galaxy_storage_root() / 'fuel-prices.jsonl')
       return truck_pages_source
+
+  def clips_owner():
+    """What there is to see around a marked moment."""
+    nonlocal clips_source
+    trips = trips_owner()
+    with trips_lock:
+      if clips_source is None:
+        from openpilot.starpilot.galaxy.trip_clip import TripClips
+        clips_source = TripClips(Path(history.root), lambda mark: mark in trips.marks.records() or trips.marked_on_screen(mark))
+        server.clips_source = clips_source
+      return clips_source
+
+  def in_park():
+    """Out of Park is a no, also if the comma was put offroad by hand. Without a gear the truck is off, or nobody knows."""
+    gear = (truck_now()['values'] or {}).get('gear')
+    return gear == 'P' or gear is None and trips_owner().permitted()
 
   def parked_doors_owner():
     nonlocal parked_doors_source
@@ -866,7 +883,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if not self.local_request():
         return
       path = urlsplit(self.path).path
-      if path.startswith(('/api/replay/', '/api/recordings/')) and not self.direct_local():
+      if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
       if path.startswith('/api/replay/'):
@@ -1707,6 +1724,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           if self.require_session():
             self.json(200, result)
+      elif path in ('/api/truck/clip', '/api/truck/clip/numbers', '/api/truck/clip/video'):
+        if not self.require_session():
+          return
+        from openpilot.starpilot.galaxy.trip_clip import answer
+        answer(self, path, clips_owner(), local_media, in_park)
       elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers'):
         if not self.require_session():
           return

@@ -328,7 +328,8 @@ def report_view(records: Iterable[dict], zone: ZoneInfo, identifier: str | None 
     trend.append({key: drive[key] for key in ('id', 'day', 'time', 'miles')} |
                  {'steeringMiles': seen['miles']['steering'] if seen is not None else None, 'calm': word(index),
                   'newSoftware': software is not None and previous is not None and software != previous})
-  marks = [{'t': int(mark['atSeconds']), 'word': (notes or {}).get(f"{chosen['routeId']}:{mark['monoNs']}", {}).get('word', '')} for mark in chosen['marks']]
+  marks = [{'id': f"{chosen['routeId']}:{mark['monoNs']}", 't': int(mark['atSeconds'])} for mark in chosen['marks']]
+  marks = [mark | {'word': (notes or {}).get(mark['id'], {}).get('word', '')} for mark in marks]
   result = report(place)
   return {'drive': _drive(chosen, zone), 'newest': chosen is newest, 'calm': word(place), 'before': before, 'trend': trend, 'marks': marks,
           'report': {key: value for key, value in result.items() if key not in ('windows', 'software')} if result is not None else None}

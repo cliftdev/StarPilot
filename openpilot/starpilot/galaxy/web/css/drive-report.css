@@ -59,6 +59,8 @@
 .gx-report__places li { display: grid; grid-template-columns: 46px 20px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--glass-border); }
 .gx-report__places li:first-child { border-top: 0; }
 .gx-report__places li.is-mark { margin: 0 calc(-1 * var(--sp-2)); padding: 9px var(--sp-2); border-radius: 8px; background: var(--primary-container); }
+.gx-report__places li.is-mark { align-items: center; }
+.gx-report__places li > .gx-clip { grid-column: 1 / -1; }
 .gx-report__places time { font-weight: 600; font-variant-numeric: tabular-nums; }
 .gx-report__places li > small { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gx-report__places span { overflow-wrap: anywhere; }

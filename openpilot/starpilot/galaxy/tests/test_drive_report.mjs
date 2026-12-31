@@ -17,11 +17,11 @@ const trend = [earlier(1), earlier(2, { newSoftware: true, calm: judged("more", 
 const answer = (changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, newest: true, drive, report: report(), calm: judged(), before: [.9, 1, 1.2], trend, marks: [], ...changes })
 
 // Only a complete, plausible answer reaches the page.
-for (const right of [answer(), answer({ report: null, calm: null }), answer({ drive: null, report: null, calm: null, trend: [], before: [] }), answer({ marks: [{ t: 5, word: "" }] }),
+for (const right of [answer(), answer({ report: null, calm: null }), answer({ drive: null, report: null, calm: null, trend: [], before: [] }), answer({ marks: [{ id: "a:5", t: 5, word: "" }] }),
   answer({ calm: judged("short", null, 1.2) }), answer({ report: report({ places: [] }) })]) assert.ok(validReport(right))
 for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?" }), answer({ pending: -1 }), answer({ newest: 1 }), answer({ drive: { ...drive, day: "Dec 17" } }), answer({ drive: undefined }),
   answer({ drive: null }), answer({ report: undefined }), answer({ report: null }), answer({ calm: null }), answer({ calm: judged("great") }), answer({ calm: judged("same", 0) }), answer({ before: ["1"] }),
-  answer({ trend: [] }), answer({ trend: [earlier(1, { newSoftware: undefined })] }), answer({ trend: [earlier(1, { steeringMiles: "5" })] }), answer({ marks: [{ t: 1.5, word: "" }] }), answer({ marks: [{ t: 1 }] }),
+  answer({ trend: [] }), answer({ trend: [earlier(1, { newSoftware: undefined })] }), answer({ trend: [earlier(1, { steeringMiles: "5" })] }), answer({ marks: [{ id: "a:1", t: 1.5, word: "" }] }), answer({ marks: [{ id: "a:1", t: 1 }] }), answer({ marks: [{ t: 1, word: "" }] }),
   ...[{ hands: -1 }, { gas: "1" }, { step: 0 }, { miles: { steering: 1 } }, { why: null }, { why: { swing: 1.5 } }, { strip: [] }, { strip: [[4, 0, 1]] }, { strip: [[0, 0, 0]] }, { strip: [[0, 0]] }, { speed: [] },
     { speed: [null] }, { places: [spot("crash", 1)] }, { places: [spot("swing", -1)] }, { places: [spot("end", 1, { how: "magic" })] }, { places: null }].map(changes => answer({ report: report(changes) }))]) {
   assert.ok(!validReport(wrong), JSON.stringify(wrong)?.slice(0, 200))
@@ -147,10 +147,11 @@ assert.deepEqual(went, ["/truck/drive/d3"])
   listeners.get("visibilitychange")()
   document.hidden = false
   listeners.get("visibilitychange")()
+  local.live = { stop: () => calls.push("truck off") }
   ReportPage.beforeUnmount.call(local)
-  assert.deepEqual([calls, listeners.size], [["on", "off", "on", "off"], 0])
+  assert.deepEqual([calls, listeners.size], [["on", "off", "on", "off", "truck off"], 0])
   ReportPage.mounted.call({ mode: "offline-preview", source: { start: () => calls.push("on") } })
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 5)
   delete globalThis.document
 }
 
