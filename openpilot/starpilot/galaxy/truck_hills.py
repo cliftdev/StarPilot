@@ -2,25 +2,32 @@
 
 Fed by truck_facts. No position is read or kept, and nothing says where a hill is: only how large it is and when it was driven.
 
-The line is the pitch of truck_course with its lean taken out, and only where that has a grade. GPS height alone makes hills that aren't there. Tried on 90
-recorded drives with 821 miles, 753 of them with a grade, against other drives of the same roads:
+A hill is found with the pitch of truck_course, its lean taken out, and only where that has a grade. Then GPS has to see it too. Each of them alone makes
+hills that aren't there, and whoever looks for the largest finds exactly those: the pitch made 127 feet out of 33. Tried on 90 recorded drives with 821
+miles, 753 of them with a grade:
 - A climb is the stretch that gains the most over one foot in a hundred. It ends where it has lost 30 feet or 15% of its gain against that. With 20 feet
   one hill was one in two drives and two in the third.
-- From 120 feet on. The roads driven each day have hills of 50 to 90 feet and then nothing until 139. With 100 feet two of 13 were really under 80.
-- Of 82 hills from 60 feet on nine out of ten were within 26 feet, 58 at worst, and the steepest half mile within 0.64%, 1.06 at worst. A road over a mountain
-  was 2,727 feet up on one day and 2,740 down on another.
+- Its feet are the pitch's, moved by as much as GPS's height differs between both ends. Both have to make it 120 feet or more. Without a height of GPS near
+  both ends nobody can say, and it is none. Of nine hills under 220 feet that the pitch alone found GPS didn't see three, and one it couldn't see.
+- The truth were the GPS heights of all other drives that passed both ends, where there were three or more: 81 hills from 50 feet on, most of them on the
+  roads driven each day. Nine out of ten had their feet within 22, three out of four within 15, and 6 too much in the middle. The worst was 75 off: there the
+  drive's own GPS was wrong like its pitch. The steepest half mile was within 0.8% for nine out of ten, 2.4% at worst. By the pitch alone nine out of ten
+  were within 37 feet.
+- From 120 feet on there are 15. Eight of them are on roads that other drives took, all within 30 feet.
 What slowed the truck comes from its own messages. The brakes are in the message of the speed: the pedal (never there without the brake switch in another
 message) and the pressure, which the cruise also makes without a foot. The engine burns nothing while the truck pushes it.
 """
 
 from array import array
 import math
+from statistics import median
 
 from openpilot.starpilot.galaxy.truck_course import CELL_MILES, FEET, GRADE_CELLS, Course
 
 
 LEAST_FEET = 120
 FLAT, BACK_FEET, BACK_SHARE = .01, 30.0, .15
+ENDS = 1, 2, 5, 10  # cells to each side of an end: where GPS's height is looked for, the nearest first
 MOST = 3  # climbs of a drive, and descents: those with the most feet, the longest and the steepest always
 STEPS = 12  # of the line along a hill
 PEDAL, PRESSURE = 5, 10  # out of 4095
@@ -80,6 +87,24 @@ class Hills:
         self.temperatures[index] = self.open[LAST + index] = value
         self.open[HOTTEST + index] = max(value, self.open[HOTTEST + index]) if self.open[HOTTEST + index] == self.open[HOTTEST + index] else value
 
+  @staticmethod
+  def _heights(course, way) -> list[float | None]:
+    """How much higher GPS is than the line, in the middle of every cell. Not where its height jumps."""
+    leans = [0.0, *(cell[1] - feet for cell, feet in zip(course.cells, way[1:], strict=False))]  # what was taken off the pitch until there
+    heights = [None if cell[2] is None else cell[2] + (leans[index] + leans[index + 1]) / 2 for index, cell in enumerate(course.cells)]
+    trusted = set(course._trusted([(None, None, height) for height in heights]))
+    return [height if index in trusted else None for index, height in enumerate(heights)]
+
+  @staticmethod
+  def _drift(heights, first, last) -> float | None:
+    """How much more GPS goes up from one end of a hill to the other than the line does. None: it has no height near one of them."""
+    for cells in ENDS:
+      if 2 * cells <= last - first:  # else both would look at the same places
+        foot, top = ([height for height in heights[max(0, end - cells):end + cells] if height is not None] for end in (first, last))
+        if foot and top:
+          return median(top) - median(foot)
+    return None
+
   def result(self, course: Course, found) -> dict:
     """found: what course._way() says. Without a known grade there is no hill, and miles says how much of the drive could be looked at."""
     way, _, good = found
@@ -91,14 +116,21 @@ class Hills:
           known[index:index + GRADE_CELLS + 1] = [True] * (GRADE_CELLS + 1)
     line = [way[index] if known[index] else None for index in range(last + 1)]
     seen = [known[index] and known[index + 1] for index in range(last)]
-    hills = []
+    hills, heights = [], self._heights(course, way)
     for sign in (1, -1):
-      hills += largest([self._hill(course, line, good, sign, *ends) for ends in find(line, sign)])
+      checked = []
+      for first, last in find(line, sign):
+        # The line picks its own faults: what it makes too high is more often a hill. So GPS has to see one of that size too.
+        if (drift := self._drift(heights, first, last)) is not None and \
+           sign * (line[last] - line[first] + drift) >= max(LEAST_FEET, (last - first) * FLAT * CELL_MILES * FEET):
+          checked.append(self._hill(course, line, good, sign, first, last, drift))
+      hills += largest(checked)
     towed = sum(one and cell[5] for one, cell in zip(seen, course.cells, strict=False))
     return {'miles': round(sum(seen) * CELL_MILES, 1), 'towMiles': round(towed * CELL_MILES, 1),
             'hills': sorted(hills, key=lambda hill: hill['at'])}
 
-  def _hill(self, course, line, good, sign, first, last) -> dict:
+  def _hill(self, course, line, good, sign, first, last, drift) -> dict:
+    """drift, see _drift, is spread over the whole way, so the steepest half mile gets its share."""
     cells = [self.cells[index * SIZE:(index + 1) * SIZE] for index in range(first, last)]
     column = lambda index: [cell[index] for cell in cells]  # noqa: E731
     total = lambda index: None if math.isnan(value := sum(column(index))) else round(value)  # noqa: E731
@@ -109,20 +141,21 @@ class Hills:
     inside, touching = range(min(first, last - GRADE_CELLS), max(first, last - GRADE_CELLS) + 1), range(first - GRADE_CELLS, last + 1)
     grades = next(own for places in (inside, touching) if (own := [(line[index + GRADE_CELLS] - line[index]) * sign for index in places
                                                                    if 0 <= index < len(line) - GRADE_CELLS and good[index]]))
+    steepest = max(grades) + sign * drift * min(1.0, GRADE_CELLS / (last - first))
     borders = [first + round(part * (last - first) / min(STEPS, last - first)) for part in range(min(STEPS, last - first) + 1)]
     steps = [cells[low - first:high - first] for low, high in zip(borders, borders[1:], strict=False)]
     seconds = [sum(cell[SECONDS] for cell in step) for step in steps]
     gears = [round(sum(column(GEAR + index))) for index in range(GEARS)]
     return {
-      'feet': round(line[last] - line[first]), 'miles': round((last - first) * CELL_MILES, 1),
-      'steepest': round(max(grades) / (GRADE_CELLS * CELL_MILES * FEET) * 100, 1),
+      'feet': round(line[last] - line[first] + drift), 'miles': round((last - first) * CELL_MILES, 1),
+      'steepest': round(steepest / (GRADE_CELLS * CELL_MILES * FEET) * 100, 1),
       'at': round(course.cells[first - 1][0]) if first else 0, 'seconds': round(sum(column(SECONDS))), 'standing': total(STANDING),
       'mph': [pick(LOWEST, min), pick(HIGHEST, max)], 'rpm': pick(RPM, max), 'gears': gears if any(gears) else None,
       **{name: [pick(0, min, [before[LAST + index] if before[LAST + index] == before[LAST + index] else cells[0][LAST + index]]), pick(HOTTEST + index, max)]
          for index, name in enumerate(TEMPERATURES)},
       'tow': int(sum(course.cells[index][5] for index in range(first, last)) * 2 > last - first),
       'slowed': [total(SLOW + index) for index in range(len(SLOWED))],
-      'line': [[round(line[high] - line[first]) for high in borders[1:]],
+      'line': [[round(line[high] - line[first] + drift * (high - first) / (last - first)) for high in borders[1:]],
                [round(len(step) * CELL_MILES / second * 3600) if second else None for step, second in zip(steps, seconds, strict=True)],
                [pick(0, max, [cell[HOTTEST + 2] for cell in step]) for step in steps]],
     }

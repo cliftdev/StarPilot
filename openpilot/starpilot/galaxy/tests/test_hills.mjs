@@ -104,6 +104,14 @@ assert.deepEqual([view().changes, view(body([bare("a", 130)])).changes ?? false,
   assert.equal(page.shown(page.lists[0]).length, 30)
 }
 
+// The words: only what was measured. Two roads can be of one size.
+{
+  const words = HillsView.template.replaceAll(/\s+/g, " ")
+  assert.match(words, /\{\{ hill\.times \}\} \{\{ word \}\}s of about the same size/)
+  assert.doesNotMatch(words, /times a|same hill|the same road<|right within about 30/)
+  for (const part of ["Without GPS near both ends it isn't listed", "nine out of ten were within 22 feet, and within 1% on the steepest half mile", "The worst was 75 feet off", "They can be on different roads"]) assert.ok(words.includes(part), part)
+}
+
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8"), source = read("../web/js/hills.js")
 for (const loud of [/new Audio|\.play\(/, /Notification/, /vibrate/, /\balert\(/, /confirm\(/, /role="alert"/, /gx-badge/, /method: "POST"/, /latitude|longitude/, /should|warning|too hot|careful/i]) assert.doesNotMatch(source, loud)
 for (const part of ["'/truck/hills'", "HillsPage, "]) assert.ok(read("../web/js/app.js").includes(part), part)

@@ -71,8 +71,8 @@ for (const values of [[900, 1020, 1146], [900, 900, 900], [1], Array.from({ leng
 
 // The words under the routes
 const view = (changes = {}, props = {}) => mount(RoutesView, { data: answer(body(changes)), parked: true, direct: true, note: "", ...props })
-assert.equal(view().others, "3 of 50 drives of 2 miles and more were on it. 3 more ways were driven twice and show up here with trip number 3. 12 drives are left out: the beginning or the direction is missing in their recordings.")
-assert.equal(view({ twice: 1, without: 1, cards: [[route(), route({ id: "b" })]] }).others, "3 of 50 drives of 2 miles and more were on them. One more way was driven twice and shows up here with trip number 3. 1 drive is left out: the beginning or the direction is missing in its recording.")
+assert.equal(view().others, "3 of 50 drives of 2 miles and more were on it. 3 more ways were driven twice and show up here with trip number 3. 12 drives are left out: the beginning, a piece or the direction is missing in their recordings.")
+assert.equal(view({ twice: 1, without: 1, cards: [[route(), route({ id: "b" })]] }).others, "3 of 50 drives of 2 miles and more were on them. One more way was driven twice and shows up here with trip number 3. 1 drive is left out: the beginning, a piece or the direction is missing in its recording.")
 assert.equal(view({ twice: 0, without: 0 }).others, "3 of 50 drives of 2 miles and more were on it.")
 
 // A name: opened by a tap, sent once, and the page itself says whether the comma has it.

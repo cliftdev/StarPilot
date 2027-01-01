@@ -14,20 +14,7 @@ import json
 from pathlib import Path
 import sys
 
-from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, TripStore, WayStore, joined, parse_json, parse_record, written
-
-
-# What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
-LATER = ('warming', 'hills')
-
-
-def added(mine: str | None, theirs: str | None) -> str | None:
-  """What the truck says as it stands here, and only the later values out of the other line where they are missing."""
-  facts, more = (json.loads(text) if text else None for text in (mine, theirs))
-  if facts is None or more is None:
-    return mine
-  new = {key: more[key] for key in LATER if facts.get(key) is None and more.get(key) is not None}
-  return json.dumps(facts | new, separators=(',', ':')) if new else mine
+from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, TripStore, WayStore, added, joined, parse_json, parse_record, written
 
 
 def combine(mine: dict | None, theirs: dict) -> dict | None:

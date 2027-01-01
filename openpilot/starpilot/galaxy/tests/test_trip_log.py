@@ -855,6 +855,24 @@ class LogTest(unittest.TestCase):
       record = TripStore(log.store.path).records[name(1)]
       self.assertEqual((record['seconds'], record['truck'] and json.loads(record['truck'])), (seconds, facts))
 
+  def test_an_older_version_of_the_same_lines_costs_none_of_the_later_values(self):
+    """After the way back the last drive is read once more at the next start, by a program that doesn't know them."""
+    hills, warming = {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, {'oil': [59, 640, 1], 'transmission': None}
+    mine = {'routeId': name(1), 'miles': 29.0, 'seconds': 1740.0, 'version': TRIP_VERSION, 'segments': 29,
+            'truck': {'oilLife': 75, 'hills': hills, 'warming': warming}}
+    own = {'miles': 1.0}
+    for changes, facts in (({'seconds': 1800.0, 'segments': 30}, {'oilLife': 74, 'hills': hills, 'warming': warming}),
+                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'warming': None}}, {'oilLife': 74, 'hills': hills, 'warming': warming}),
+                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'hills': own}}, {'oilLife': 74, 'hills': own, 'warming': warming}),
+                           ({'seconds': 2400.0}, {'oilLife': 74}), ({'seconds': 900.0}, {'oilLife': 74}), ({'truck': None}, mine['truck'])):
+      with self.subTest(changes), tempfile.TemporaryDirectory() as folder:
+        store = TripStore(Path(folder) / 'trip-log.jsonl')
+        store.append(mine)
+        store.append(mine | {'truck': {'oilLife': 74}} | changes)
+        again = TripStore(store.path).records[name(1)]
+        self.assertEqual((json.loads(again['truck']), again), (facts, store.records[name(1)]))
+        self.assertEqual(again['seconds'], changes.get('seconds', 1740.0))
+
   def test_drives_the_version_before_has_read_get_their_report(self):
     self.recorded(1)
     log = self.log()

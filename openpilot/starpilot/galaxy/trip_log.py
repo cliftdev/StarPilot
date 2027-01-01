@@ -51,6 +51,8 @@ SAME_SECONDS = 2.0  # two looks at the same logs can differ by a moment at the e
 ODOMETER_VERSION, STARTED_OVER_BELOW, STARTS_OVER_AT = 5, 50_000, 100_000
 JUMP_MILES, JUMP_MILES_A_DAY = 1000, 500  # more than this between two drives is another instrument cluster and nobody's driving
 TEXTS = ('report', 'truck')  # kept as text: a few kilobytes per drive that only some pages need, see parse_report and truck_pages.parse_facts
+# What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
+LATER = ('warming', 'hills')
 STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
 
 
@@ -71,6 +73,15 @@ def joined(best: dict, other: dict) -> dict:
   same = abs((best['seconds'] or 0) - (other['seconds'] or 0)) <= SAME_SECONDS
   return {key: other[key] if value is None and (same or key == 'report') else value for key, value in best.items()} | {
     'marks': [marks[stamp] for stamp in sorted(marks)]}
+
+
+def added(mine: str | None, theirs: str | None) -> str | None:
+  """What the truck says as it stands here, and only the later values out of the other line where they are missing."""
+  facts, more = (json.loads(text) if text else None for text in (mine, theirs))
+  if facts is None or more is None:
+    return mine
+  new = {key: more[key] for key in LATER if facts.get(key) is None and more.get(key) is not None}
+  return json.dumps(facts | new, separators=(',', ':')) if new else mine
 
 
 def written(record: dict) -> dict:
@@ -106,9 +117,13 @@ class TripStore:
 
   @staticmethod
   def follow(before: dict | None, record: dict) -> dict:
-    """The newest line counts. But an older version of this program leaves out what it doesn't know when it writes a drive once more."""
-    if before is not None and record['truck'] is None and (before['seconds'] or 0) >= .9 * (record['seconds'] or 0):
-      return record | {'truck': before['truck']}
+    """The newest line counts. But an older version of this program leaves out what it doesn't know when it writes a drive once more: the last drive is
+    read again at every start, because its last log was still open in Park, and after the way back an older version does that."""
+    if before is not None and (before['seconds'] or 0) >= .9 * (record['seconds'] or 0):
+      if record['truck'] is None:
+        return record | {'truck': before['truck']}
+      if (record['seconds'] or 0) >= .9 * (before['seconds'] or 0) and (truck := added(record['truck'], before['truck'])) != record['truck']:
+        return record | {'truck': truck}
     return record
 
   def append(self, record: dict):

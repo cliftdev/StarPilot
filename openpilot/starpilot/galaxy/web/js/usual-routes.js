@@ -109,7 +109,7 @@ export const RoutesView = {
       const { on, drives, least, twice, without, needed } = this.page
       return [`${number(on)} of ${counted(drives, "drive")} of ${number(least)} miles and more were on ${this.routes.length === 1 ? "it" : "them"}.`,
         twice ? `${twice === 1 ? "One more way was" : `${twice} more ways were`} driven twice and ${twice === 1 ? "shows" : "show"} up here with trip number ${needed}.` : "",
-        without ? `${counted(without, "drive")} ${without === 1 ? "is" : "are"} left out: the beginning or the direction is missing in ${without === 1 ? "its recording" : "their recordings"}.` : ""].filter(Boolean).join(" ")
+        without ? `${counted(without, "drive")} ${without === 1 ? "is" : "are"} left out: the beginning, a piece or the direction is missing in ${without === 1 ? "its recording" : "their recordings"}.` : ""].filter(Boolean).join(" ")
     },
   },
   beforeUnmount() { this.$emit("editing", false) },

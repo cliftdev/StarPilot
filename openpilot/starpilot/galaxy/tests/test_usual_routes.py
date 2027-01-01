@@ -202,7 +202,38 @@ class GroupTest(unittest.TestCase):
   def test_of_two_that_fit_the_nearer_one(self):
     bent = [form(((6, 0), (aside, 90), (6 - aside, 0)) if aside else ((12, 0),)) for aside in (0, .45, .3)]
     self.assertIsNone(apart(bent[0], bent[1]))
-    self.assertEqual([usual_routes._nearest(bent[2], examples) for examples in ([bent[0], bent[1]], [bent[1], bent[0]], [bent[0]], [])], [1, 0, 0, None])
+    self.assertEqual([usual_routes._Examples(examples).nearest(bent[2]) for examples in ([bent[0], bent[1]], [bent[1], bent[0]], [bent[0]], [])],
+                     [1, 0, 0, None])
+
+  def test_only_ways_of_about_the_same_miles_are_compared_and_the_answer_stays(self):
+    chance = random.Random(7)
+    ways = [form([(chance.uniform(.5, 6), chance.choice((0, 90))) for _ in range(chance.randint(1, 4))], step=1.0) for _ in range(160)]
+    ways += [way | {'miles': round(way['miles'] + change, 2)} for way in ways[:30] for change in (.4, -.4, .39, -.41, 0)]
+    ways = [way for way in ways if parse_way(way) is not None]
+    chance.shuffle(ways)
+    examples, asked = usual_routes._Examples(ways), []
+    for way in ways:  # as if every one were compared, also of two that are as near the first
+      found = [(far, index) for index, example in enumerate(ways) if (far := apart(example, way)) is not None]
+      self.assertEqual(examples.nearest(way), min(found)[1])
+    with mock.patch.object(usual_routes, 'apart', side_effect=lambda one, other: asked.append(1) or apart(one, other)):
+      grouped(ways)
+    self.assertLess(len(asked), len(ways) ** 2 / 8)
+
+  def test_the_first_look_at_the_starts_never_says_no_where_the_whole_look_says_yes(self):
+    """Ways moved about as far as two may be: the shortcut in apart only saves time."""
+    chance, yes = random.Random(11), 0
+    for _ in range(4000):
+      one = form(((4, 90), (1.5, 0), (5, 90)))
+      pull = [[chance.randint(-2, 2) for _ in range(2)]] * len(one['points'])
+      other = one | {'start': [value + chance.randint(-8, 8) for value in one['start']],
+                     'points': [[value + more for value, more in zip(point, by, strict=True)] for point, by in zip(one['points'], pull, strict=True)]}
+      moved = [(0, 0), *((here[0] - there[0], here[1] - there[1]) for here, there in zip(one['points'], other['points'], strict=True))]
+      middle = [sum(move[axis] for move in moved) / len(moved) for axis in (0, 1)]
+      start = math.hypot(*(one['start'][axis] - other['start'][axis] - middle[axis] for axis in (0, 1)))
+      fits = max(math.dist(move, middle) for move in moved) <= 2.5 and start <= 5
+      self.assertEqual(apart(one, other) is not None, fits)
+      yes += fits
+    self.assertGreater(yes, 100)
 
   def test_an_odd_first_trip_does_not_decide(self):
     """It began a third of a mile late. By itself it is too far from the longest ones."""
@@ -363,8 +394,15 @@ class OverviewTest(unittest.TestCase):
       [[route]] = page['cards']
       self.assertEqual((route['count'], page['once']), (counted, 0 if counted == 4 else 2), waits)
       if counted == 4:
+        self.assertEqual((page['on'], page['drives']), (5, 5))
         self.assertEqual({key: route['trips'][0][key] for key in ('id', 'seconds', 'miles', 'mpg', 'stops')},
                          {'id': name(3), 'seconds': 1020, 'miles': 12.5, 'mpg': 13.9, 'stops': 1})
+    short = Days()  # the second half is too short to be one of the page's drives
+    for day in range(3):
+      short.add(WORK, day)
+    short.add(((4, 90), (1.5, 0), (5, 90), (1, 180)), 7)
+    short.add(((1, 180),), 7, wait=300)
+    self.assertEqual([short.page()[key] for key in ('on', 'drives')], [4, 4])
     gone = Days()  # the odometer says it was somewhere else in between
     for day in range(3):
       gone.add(WORK, day)
@@ -389,7 +427,8 @@ class OverviewTest(unittest.TestCase):
     for number, legs in enumerate((first, second, third)):  # the one in the middle would fit both ways
       days.add(legs, 7, minutes=5, wait=200 if number else None)
     page = days.page()
-    self.assertEqual((sorted(route['count'] for card in page['cards'] for route in card), page['on'], page['once']), ([3, 4], 7, 1))
+    self.assertEqual((sorted(route['count'] for card in page['cards'] for route in card), page['on'], page['once']), ([3, 4], 8, 1))  # one in two drives
+    self.assertEqual(page['on'] + page['once'], page['drives'])
 
   def test_stops_alone_make_no_route_and_end_none(self):
     first, second = ((4, 90), (1.5, 0), (1, 90)), ((4, 90), (2, 180))
@@ -602,6 +641,18 @@ class RecordedTest(unittest.TestCase):
       for item in recorded(((1, 0),), 40.0, -100.0):
         gone.take(item.which(), item.to_bytes())
       self.assertTrue(gone.form()['late'])
+
+  def test_a_hole_in_the_middle_is_no_fast_trip(self):
+    """A log that is gone or damaged takes its minute out of the time. By the odometer nothing is missing, so the page can't see it."""
+    items = list(recorded(self.LEGS, 40.0, -100.0))
+    first = items[0].logMonoTime
+    for holes, known in (((), True), (((60, 69),), True), (((60, 75),), False), (((60, 120),), False), (((30, 36), (90, 96)), False)):
+      trip = TripSummary()
+      for item in items:
+        if not any(low <= (item.logMonoTime - first) / 1e9 < high for low, high in holes):
+          trip.take(item.which(), item.to_bytes())
+      self.assertEqual((trip.form() is not None, trip.way is not None), (known, True), holes)
+      self.assertGreater(trip.result()['miles'], 2)
 
   def test_only_a_good_direction_counts(self):
     good = {'hasFix': True, 'speed': 20.0, 'bearingAccuracyDeg': 2.0, 'bearingDeg': 90.0}

@@ -38,7 +38,7 @@ def profile(*parts):
   return result
 
 
-def road(*parts, gps=True):
+def road(*parts, gps=True, lean=0.0):
   """One drive, as the log has it: (miles, percent, changes). In changes what frames() knows, slow: the slow messages, pressure and pedal: the brakes."""
   trip, feet, at = TripSummary(), 4000.0, 0
   moments, percents = [], []
@@ -55,7 +55,7 @@ def road(*parts, gps=True):
     if kind == 'carControl':
       percent, mph = percents[at]
       feet += percent / 100 * mph / 36000 * FEET
-      item.carControl.orientationNED = [0.0, math.asin(percent / 100 + TOO_STEEP), 0.0]
+      item.carControl.orientationNED = [0.0, math.asin((percent + lean) / 100 + TOO_STEEP), 0.0]
       if gps and at % 10 == 0:
         fix = event('gpsLocationExternal', 100 + at / 10)
         fix.gpsLocationExternal.altitude, fix.gpsLocationExternal.verticalAccuracy, fix.gpsLocationExternal.hasFix = feet / 3.28084, 4.0, True
@@ -219,6 +219,71 @@ class DriveTest(unittest.TestCase):
     place = next(index for index in range(len(line) // SIZE) if round(facts.course.cells[index - 1][0]) == second['at'])
     line[(place - 1) * SIZE + truck_hills.LAST] = 111  # what the coolant had at the end of the tenth before it
     self.assertEqual(facts.hills.result(facts.course, way)['hills'][1]['coolantF'][0], 111)
+
+  def against(self, facts, *changes, last=None):
+    """The same drive, but GPS says other heights: changes are (from cell, to cell, feet more, None for no height at all)."""
+    course = facts.course
+    way, keep = course._way(), course.cells
+    course.cells = [(*cell[:2], None if any(more is None and low <= index < high for low, high, more in changes) else
+                     cell[2] + sum(more for low, high, more in changes if more is not None and low <= index < high), *cell[3:])
+                    for index, cell in enumerate(keep)]
+    result = facts.hills.result(course, way)['hills']
+    course.cells = keep
+    return result
+
+  def test_the_feet_are_those_gps_sees_between_both_ends(self):
+    """The line alone picks its own faults: a real one of 33 feet was 127."""
+    facts = road((2, 0), (1, 5), (2, 0)).facts  # 264 feet, from cell 20 to 30
+    [plain] = self.against(facts)
+    self.assertAlmostEqual(plain['feet'], 264, delta=3)
+    [less] = self.against(facts, (25, 60, -60))
+    self.assertAlmostEqual(less['feet'], plain['feet'] - 60, delta=3)
+    self.assertAlmostEqual(less['steepest'], plain['steepest'] - 60 / 52.8, delta=.11)  # the steepest half mile has its share, half of it
+    self.assertEqual(less['line'][0][-1], less['feet'])
+    self.assertAlmostEqual(less['line'][0][4], plain['line'][0][4] - 30, delta=6)
+    self.assertEqual([less[key] for key in ('miles', 'at', 'seconds', 'gears')], [plain[key] for key in ('miles', 'at', 'seconds', 'gears')])
+    [more] = self.against(facts, (25, 60, 40))
+    self.assertAlmostEqual(more['feet'], plain['feet'] + 40, delta=3)
+    self.assertEqual([len(self.against(facts, (25, 60, feet))) for feet in (-130, -140, -156, -300)], [1, 1, 0, 0])
+    self.assertEqual(len(self.against(facts, (0, 60, -300))), 1)  # all of it lower is the same hill
+    down = road((2, 0), (1, -5), (2, 0)).facts
+    [flatter] = self.against(down, (25, 60, 60))
+    self.assertEqual(round(flatter['feet'], -1), -200)
+    self.assertAlmostEqual(flatter['steepest'], self.against(down)[0]['steepest'] - 60 / 52.8, delta=.11)
+    self.assertEqual(self.against(down, (25, 60, 156)), [])
+
+  def test_a_comma_that_leans_says_the_same_feet(self):
+    for lean in (1.5, -1):
+      [hill] = road((3, 0), (1, 5), (3, 0), lean=lean).result()['truck']['hills']['hills']
+      self.assertAlmostEqual(hill['feet'], 264, delta=8, msg=str(lean))
+
+  def test_one_that_the_line_does_not_see_stays_out_too(self):
+    facts = road((2, 0), (1, 2), (2, 0)).facts  # 106 feet
+    self.assertEqual(self.against(facts, (25, 60, 60)), [])
+
+  def test_a_long_gentle_one_has_to_stay_above_one_in_a_hundred(self):
+    facts = road((1, 0), (4, 1.4), (1, 0)).facts
+    self.assertEqual([len(self.against(facts, (30, 70, feet))) for feet in (0, -70, -100)], [1, 1, 0])  # 296, 226 and 196 feet of 211
+
+  def test_without_gps_near_an_end_it_is_looked_for_a_mile_around_but_never_past_the_middle(self):
+    long, short = road((2, 0), (2.4, 4), (2, 0)).facts, road((2, 0), (.8, 5), (2, 0)).facts
+    for low, high, number in ((19, 21, 1), (17, 23, 1), (11, 29, 1), (10, 30, 0)):
+      self.assertEqual(len(self.against(long, (low, high, None))), number, (low, high))
+    for low, high, number in ((19, 21, 1), (17, 23, 0)):
+      self.assertEqual(len(self.against(short, (low, high, None))), number, (low, high))
+    self.assertAlmostEqual(self.against(long, (40, 90, -50), (41, 47, None))[0]['feet'], 507 - 50, delta=6)
+    mountain = road((3, 0), (5, 4), (2, 0)).facts
+    self.assertEqual([len(self.against(mountain, (low, high, None))) for low, high in ((21, 39), (19, 41))], [1, 0])  # and never farther, however long
+
+  def test_a_height_that_jumps_is_not_believed(self):
+    facts = road((2, 0), (1, 5), (2, 0)).facts
+    self.assertAlmostEqual(self.against(facts, (29, 31, 900))[0]['feet'], 264, delta=6)
+
+  def test_what_a_short_hill_loses_its_half_mile_loses_too_and_no_more(self):
+    facts = road((2, 0), (.3, 10), (2, 0)).facts
+    [plain], [less] = self.against(facts), self.against(facts, (22, 60, -30))
+    self.assertAlmostEqual((plain['steepest'] - less['steepest']) * 26.4, plain['feet'] - less['feet'], delta=3)
+    self.assertLess(less['feet'], plain['feet'] - 20)
 
   def test_a_drive_whose_slope_was_often_unseen_has_no_hills(self):
     own = road((2, 0), (1, 5), (2, 0)).facts
@@ -399,7 +464,7 @@ for (const answer of JSON.parse(readFileSync(0, 'utf8'))) if (!validHills(answer
 
   def test_no_place_no_sound_and_nothing_written(self):
     for module, allowed in ((hills, {'bisect', 'datetime', 'zoneinfo', 'openpilot.starpilot.galaxy.truck_course', 'openpilot.starpilot.galaxy.truck_hills'}),
-                            (truck_hills, {'array', 'openpilot.starpilot.galaxy.truck_course'})):
+                            (truck_hills, {'array', 'statistics', 'openpilot.starpilot.galaxy.truck_course'})):
       source = Path(module.__file__).read_text()
       self.assertEqual({node.module for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom)}, allowed)
       for word_ in ('open(', 'latitude', 'longitude', 'bearing', 'startFeet', 'height('):

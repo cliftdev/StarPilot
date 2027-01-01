@@ -4,7 +4,8 @@ Two drives are the same way when their forms fit, see way_form: nothing here kno
 more, 30 trips, and by the GPS tracks each of them is one: the same roads, and ends within 0.06 miles of each other. The limits of it:
 - Two straight roads of the same length and direction in two places look alike. Among 194 pairs of drives of the same miles with other ends none did.
 - Streets closer together than some 0.2 miles are one way.
-- A drive that GPS never saw or whose first minutes are gone isn't in it, nor one that an older version of this program read. The page says how many.
+- A drive that GPS never saw, whose first minutes are gone or that has a hole in the middle isn't in it, nor one that an older version of this program
+  read. The page says how many.
 
 A trip is one time with the key on, as in the trip log. With stops of ten minutes at most in between several of them count as one, but only when together
 they are a way that is a usual route without them. Gluing everything together took three of six trips away from one route there, because most short stops are
@@ -14,6 +15,7 @@ goes to another route.
 Time is that out of Park, so warming up and a wait in Park don't count. MPG is that of the whole drive, as on every other page.
 """
 
+from bisect import bisect_left, insort
 from collections import Counter
 from pathlib import Path
 from statistics import median
@@ -21,7 +23,7 @@ from statistics import median
 from openpilot.starpilot.galaxy.long_trips import stand
 from openpilot.starpilot.galaxy.trailers import DRIVE, valid_name
 from openpilot.starpilot.galaxy.trip_log import TripStore, parse_json
-from openpilot.starpilot.galaxy.way_form import apart, goes_back, joined, toward
+from openpilot.starpilot.galaxy.way_form import SAME_MILES, apart, goes_back, joined, toward
 
 
 LEAST_MILES = 2.0  # shorter ways are too much alike
@@ -73,17 +75,35 @@ class RouteNames:
 
 # ---- Which drives belong together
 
-def _nearest(way: dict, examples: list[dict]) -> int | None:
-  found = [(far, index) for index, example in enumerate(examples) if (far := apart(example, way)) is not None]
-  return min(found)[1] if found else None
+class _Examples:
+  """Ways to compare others with. Only those of about the same miles can fit, so they are kept in the order of their miles: after years there are hundreds."""
+
+  def __init__(self, ways: list[dict]):
+    self.ways: list[dict] = []
+    self.miles: list[tuple[float, int]] = []
+    for way in ways:
+      self.add(way)
+
+  def add(self, way: dict):
+    insort(self.miles, (way['miles'], len(self.ways)))
+    self.ways.append(way)
+
+  def nearest(self, way: dict) -> int | None:
+    found = []
+    for miles, index in self.miles[bisect_left(self.miles, (way['miles'] - SAME_MILES - .01, 0)):]:  # a bit wider: way_form.apart decides
+      if miles > way['miles'] + SAME_MILES + .01:
+        break
+      if (far := apart(self.ways[index], way)) is not None:
+        found.append((far, index))
+    return min(found)[1] if found else None
 
 
-def _sorted(ways: list[dict], examples: list[dict]) -> list[list[int]]:
+def _sorted(ways: list[dict], ready: list[dict]) -> list[list[int]]:
   """Each way to the nearest example. One that fits none becomes an example itself."""
-  examples, groups = list(examples), [[] for _ in examples]
+  examples, groups = _Examples(ready), [[] for _ in ready]
   for index, way in enumerate(ways):
-    if (place := _nearest(way, examples)) is None:
-      examples.append(way)
+    if (place := examples.nearest(way)) is None:
+      examples.add(way)
       groups.append([index])
     else:
       groups[place].append(index)
@@ -97,11 +117,11 @@ def _example(ways: list[dict]) -> dict:
 
 def grouped(ways: list[dict]) -> list[list[int]]:
   """The same ways together, by their place in the list. The one driven most comes first."""
-  examples: list[dict] = []
+  examples = _Examples([])
   for group in sorted(_sorted(ways, []), key=len, reverse=True):
-    if _nearest(example := _example([ways[index] for index in group]), examples) is None:
-      examples.append(example)
-  return sorted(_sorted(ways, examples), key=lambda group: (-len(group), group))
+    if examples.nearest(example := _example([ways[index] for index in group])) is None:
+      examples.add(example)
+  return sorted(_sorted(ways, examples.ways), key=lambda group: (-len(group), group))
 
 
 def _follows(before: dict, after: dict, tenths: int = SAME_ODOMETER) -> bool:
@@ -183,8 +203,9 @@ def find(trips: list[dict], ways: dict[str, dict], mpg) -> dict:
   for group in grouped(forms):
     routes.append({'example': _example([forms[place] for place in group]), 'drives': {known[place]: (known[place],) for place in group}})
   usual, together, end = [route for route in routes if len(route['drives']) >= MIN_TRIPS], {}, -1
+  examples = _Examples([route['example'] for route in usual])
   for parts, form in _with_stops(trips, ways):
-    if (place := _nearest(form, [route['example'] for route in usual])) is not None:
+    if (place := examples.nearest(form)) is not None:
       together[parts[0]] = tuple(parts), usual[place]  # of two that begin alike the longer one
   for first, (parts, route) in sorted(together.items()):
     if first > end:
@@ -225,11 +246,11 @@ def overview(trips: list[dict], ways: dict[str, dict], names: list[dict], mpg) -
   found = find(trips, ways, mpg)
   sides = lambda route: [[trip for trip in route['trips'] if trip['tow'] is tow] for tow in (False, True)]  # noqa: E731
   usual = [route for route in found['routes'] if any(len(side) >= MIN_TRIPS for side in sides(route))]
-  named = {}
+  named, examples = {}, _Examples([route['example'] for route in usual])
   for record in names:  # a name goes by its drive's way, also when that drive is no longer among those of the page
     place = next((place for place, route in enumerate(usual) if any(trips[index]['id'] == record['drive'] for index in route['drives'])), None)
     if place is None and record['drive'] in ways:
-      place = _nearest(ways[record['drive']], [route['example'] for route in usual])
+      place = examples.nearest(ways[record['drive']])
     if place is not None:
       named.setdefault(id(usual[place]), record['name'])
   cards = []
@@ -244,5 +265,7 @@ def overview(trips: list[dict], ways: dict[str, dict], names: list[dict], mpg) -
                    'trips': [trip | {'day': trip['day'].isoformat()} for trip in reversed(route['trips'][-LISTED:])]})
     cards.append(card)
   others = [len(route['trips']) for route in found['routes'] if route not in usual]
+  on = {index for route in usual for parts in route['drives'].values() for index in parts}  # a trip with a stop is two drives
   return {'needed': MIN_TRIPS, 'least': LEAST_MILES, 'drives': found['drives'], 'without': found['without'], 'cards': cards,
-          'on': sum(len(route['trips']) for route in usual), 'twice': sum(count > 1 for count in others), 'once': sum(count == 1 for count in others)}
+          'on': sum(trips[index]['miles'] >= LEAST_MILES for index in on),
+          'twice': sum(count > 1 for count in others), 'once': sum(count == 1 for count in others)}

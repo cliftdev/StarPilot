@@ -341,6 +341,8 @@ class TripSummary:
     step = (stamp - self.last) / 1e9
     self.last = stamp
     if step > MAX_STEP_S:
+      if self.way is not None:
+        self.way.lost += step
       step = 0.0
       self.power.clear()
       self.cruise_on = False

@@ -21,6 +21,7 @@ MOST_POINTS, FIRST_STEP = 16, .25
 LEAST_MILES = .2  # the trip log's shortest drive
 # A step of the heading in a tenth of a second that no truck makes: openpilot began anew somewhere else. Three of 93 drives have one.
 MOST_TURN = .2
+MOST_LOST_S = 10  # of the drive's time. With more of it in no log its time and its miles are too small. None of 93 drives has such a hole
 NEAR_CELLS = 5  # GPS's direction of half a mile to each side
 SAME_MILES, START_MILES = .4, .5  # parked somewhere else, or the comma woke up later
 WIDEST, NARROW, WIDER = .25, .05, .05  # so far apart at most, and for short ways .05 miles and 5% of them
@@ -33,6 +34,7 @@ class Way:
   def __init__(self):
     self.miles = self.seconds = self.heading = 0.0
     self.yaw = self.before = None  # openpilot's heading now, and the one before
+    self.lost = 0.0  # seconds in the middle that no log has
     self.late = False  # its first logs are gone, so nobody knows whether it began earlier
     self.cells: list[tuple[float, float, float, float]] = []  # so far ahead and aside by openpilot's heading, and how much GPS turns it, as a sum of arrows
     self.open = [0.0] * 4
@@ -79,7 +81,7 @@ class Way:
 
   def result(self) -> dict | None:
     miles = round(self.miles, 2)
-    if miles < LEAST_MILES or len(self.cells) >= MAX_CELLS or (places := self._places()) is None:
+    if miles < LEAST_MILES or len(self.cells) >= MAX_CELLS or self.lost > MOST_LOST_S or (places := self._places()) is None:
       return None
     marks = [*(index * CELL_MILES for index in range(len(places) - 1)), self.miles]
     return _stored(miles, self.seconds, marks, places) | {'late': self.late}
@@ -128,6 +130,9 @@ def parse_way(value) -> dict | None:
 def apart(one: dict, other: dict) -> float | None:
   """How far two forms are apart where they are farthest, in miles, with one laid on top of the other. None: they can't be the same way."""
   if abs(one['miles'] - other['miles']) > SAME_MILES:
+    return None
+  # The ends lie on each other but for the shift, and that is WIDEST at most. So starts farther apart than this can't fit, and most are: no need to look.
+  if math.hypot(*(one['start'][axis] - other['start'][axis] for axis in (0, 1))) > (START_MILES + WIDEST) * TENTHS + .01:
     return None
   step = max(one['step'], other['step'])
   first, second = (way['points'][(every := round(step / way['step'])) - 1::every] for way in (one, other))

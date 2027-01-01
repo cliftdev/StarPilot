@@ -1,10 +1,10 @@
 """The page Hills: the steepest and longest climbs and descents of all drives, worked out from what truck_hills has put into the trip log.
 Only for looking: nothing here ever alerts, and nothing says where a hill is.
 
-One hill driven often must not fill the list. So hills of about the same size and shape count as one, and its newest drive stands for it. On 90 recorded
-drives that put exactly those together that other drives prove to be one road: one hill three times up (feet within 4%, miles within 11%, the shape within
-13% of the climb) and three times down. Nothing else came that near: two climbs of 129 and 127 feet were 26% apart in their shape. Two different hills can
-still look like one, so the page says "about the same size" and never "the same place".
+One hill driven often must not fill the list. So hills of about the same size and shape share one line, and the newest drive stands for them. That is not the
+same as one hill: nothing here knows a place. On 90 recorded drives it put two groups of three together. The three descents are one road, by their GPS
+tracks. Of the three climbs one came up another road to the same top, and narrower limits would not tell it apart (feet 7%, miles 10%). So the page says
+"of about the same size", and that they can be on different roads.
 
 Tow/haul is the only thing the truck says about a trailer. Hills with it on have a list of their own.
 """
