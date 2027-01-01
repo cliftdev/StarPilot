@@ -176,6 +176,7 @@ class OnroadAppearance:
   hide_personality_alerts: bool = False
   wheel_pedal_feedback: bool = False
   calm_notices: bool = False
+  gauge_look: bool = False
 
 
 def onroad_appearance(params: Any) -> OnroadAppearance:

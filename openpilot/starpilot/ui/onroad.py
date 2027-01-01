@@ -17,7 +17,7 @@ from typing import Protocol
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
-from openpilot.starpilot.ui import clip
+from openpilot.starpilot.ui import clip, gauge_look
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
@@ -245,9 +245,12 @@ class OnroadView:
     if slc_action_occludes(profile, state, (x, y, x + width, y + height)):
       return
     size = 40 if profile == Profile.LARGE else 18
-    role = FontRole.SEMI_BOLD
+    description = driving_mode_description(state)
+    role = gauge_look.role(self.fonts, state.appearance.gauge_look and profile == Profile.COMPACT, FontRole.SEMI_BOLD, description)
+    if role != FontRole.SEMI_BOLD and self.fonts.measure(description, role, gauge_look.MODE_SIZE).width <= width - 4:
+      size = gauge_look.MODE_SIZE
     lines = [""]
-    for word in driving_mode_description(state).split():
+    for word in description.split():
       candidate = f"{lines[-1]} {word}".strip()
       if lines[-1] and self.fonts.measure(candidate, role, size).width > width - 4:
         lines.append(word)

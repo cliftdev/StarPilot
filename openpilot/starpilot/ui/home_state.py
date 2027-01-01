@@ -80,6 +80,7 @@ class HomeState:
   temperature_metric: bool = False
   temperature_high: bool = False
   jetlink: str = "off"
+  gauge_look: bool = False
 
 
 @dataclass(frozen=True)

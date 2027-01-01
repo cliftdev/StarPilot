@@ -18,6 +18,7 @@ from openpilot.starpilot.galaxy.setting_descriptions import description
 # Display preferences edited with the layout but saved in their own params. Groups order the editor.
 DISPLAY_GROUPS = {
   "DeveloperSidebar": "Big layout",
+  "GaugeLook": "Look (Small layout)",
   "ShowBrakeStatus": "widget", "StockConfidenceBallWidget": "widget",
   "HideLeadMarker": "Lead car", "LeadInfo": "Lead car",
   "CameraView": "Camera (Small layout)", "DriverCamera": "Camera (Small layout)",

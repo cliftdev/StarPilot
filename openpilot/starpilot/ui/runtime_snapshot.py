@@ -33,6 +33,7 @@ from openpilot.starpilot.ui.drive_mode_notice import DriveModeNotice
 from openpilot.starpilot.controllers.mode_actions import SwitchbackStatusOwner
 from openpilot.starpilot.ui.wheel_feedback import observe_wheel_acceleration
 from openpilot.starpilot.ui.wheel_rotation import observe_wheel_rotation, read_rotation
+from openpilot.starpilot.ui import gauge_look
 from openpilot.starpilot.ui.calm_notices import current_choice
 from openpilot.starpilot.ui.torque_feedback import observe_torque_feedback
 from openpilot.starpilot.ui.live_developer_sidebar import DeveloperMetrics
@@ -448,7 +449,9 @@ class RuntimeSnapshotAdapter:
       self._customization_value['layouts']['large']['steering_wheel'].pop('rotate', None)
       if rotation_readable and rotation_raw == b'1':
         self._customization_value['layouts']['large']['steering_wheel']['rotate'] = True
-      self._appearance_value = replace(onroad_appearance(self.ui_state.params),
+      gauge = gauge_look.current_choice(self.ui_state.params)
+      self._customization_value = gauge_look.apply(self._customization_value, gauge)
+      self._appearance_value = replace(onroad_appearance(self.ui_state.params), gauge_look=gauge,
                                        calm_notices=current_choice(self.ui_state.params, getattr(self.ui_state, "CP", None)))
       self._navigation_enabled = _flag(self.ui_state.params, "NavigationEnabled")
       self._show_curve_status = _flag(self.ui_state.params, "ShowCSCStatus")
@@ -888,7 +891,7 @@ class RuntimeSnapshotAdapter:
                      recording_audio=bool(ui.recording_audio), bluetooth=bluetooth,
                      gpu_present=gpu_present, gpu_active=gpu_active, branch=_text(params, "GitBranch"),
                      gpu_state=getattr(getattr(ui, "chestnut_state", None), "value", "disconnected"),
-                     jetlink=jetlink)
+                     jetlink=jetlink, gauge_look=self._appearance_value.gauge_look)
 
     settings_pages = (Destination.STAR, Destination.DEVICE, Destination.NETWORK, Destination.SOFTWARE, Destination.TOGGLES,
                       Destination.DRIVING_CONTROLS, Destination.SOUNDS, Destination.APPEARANCE,

@@ -9,6 +9,7 @@ import json
 
 import numpy as np
 from PIL import Image
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.system.ui.lib.multilang import TRANSLATIONS_DIR, multilang, tr_display as tr
@@ -39,6 +40,10 @@ class FontRole(StrEnum):
   SPEED = "speed"
   SET_SPEED = "set_speed"
   FALLBACK = "fallback"
+  GAUGE = "gauge"  # the letters of the gauge look (gauge_look.py), loaded only when it draws them
+
+
+USUAL_ROLES = tuple(role for role in FontRole if role != FontRole.GAUGE)
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,7 @@ def font_filename(profile: Profile, role: FontRole) -> str:
     FontRole.SET_SPEED: "DINish-Speed.fnt",
     FontRole.SPEED: "DINish-Speed.fnt" if profile == Profile.LARGE else "Inter-Bold.fnt",
     FontRole.FALLBACK: "unifont.fnt",
+    FontRole.GAUGE: "DINish-Letters.fnt",
   }[role]
 
 
@@ -71,7 +77,7 @@ def default_font_directory() -> Path:
 def font_path(directory: Path, filename: str) -> Path:
   # Keep the supplied Sora wordmark pinned to its bundled asset. The other
   # fonts use the bundled directory by default or a validated caller override.
-  return default_font_directory() / filename if filename in ("Sora-800.fnt", "DINish-Speed.fnt") else directory / filename
+  return default_font_directory() / filename if filename in ("Sora-800.fnt", "DINish-Speed.fnt", "DINish-Letters.fnt") else directory / filename
 
 
 def validate_bitmap_font(path: Path) -> None:
@@ -81,7 +87,8 @@ def validate_bitmap_font(path: Path) -> None:
   requires an explicit asset review; accepting a partial descriptor grammar is
   insufficient to protect the native parser from malformed input.
   """
-  manifest_name = {"Sora-800.fnt": "sora-brand-font.json", "DINish-Speed.fnt": "dinish-speed-font.json"}.get(path.name, "bitmap-fonts.json")
+  manifest_name = {"Sora-800.fnt": "sora-brand-font.json", "DINish-Speed.fnt": "dinish-speed-font.json",
+                   "DINish-Letters.fnt": "dinish-letters-font.json"}.get(path.name, "bitmap-fonts.json")
   manifest = json.loads(Path(__file__).with_name(manifest_name).read_text())
   expected = {entry["file"]: entry for entry in manifest["files"]}
   try:
@@ -119,25 +126,41 @@ class BitmapFonts:
     self._horizontal_ink: dict[tuple, tuple[float, float]] = {}
     self._glyph_ink: dict[str, dict[int, tuple[int, int] | None]] = {}
     self._codepoints: dict[str, frozenset[int]] = {}
-    default_texture_id = rl.get_font_default().texture.id
+    self._gauge_failed = False
     try:
-      for filename in dict.fromkeys(font_filename(self.profile, role) for role in FontRole):
-        path = font_path(directory, filename)
-        if not path.is_file():
-          raise FileNotFoundError(path)
-        validate_bitmap_font(path)
-        font = rl.load_font(str(path))
-        # Failed font/atlas loads may return Raylib's shared default resource.
-        # Never accept it as a requested bitmap or take ownership of its texture.
-        if font.texture.id in (0, default_texture_id) or font.glyphCount == 0:
-          raise RuntimeError(f"Unable to load bitmap font {filename}")
-        self._fonts[filename] = font
-        if filename != "unifont.fnt":
-          rl.gen_texture_mipmaps(font.texture)
-          rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+      for filename in dict.fromkeys(font_filename(self.profile, role) for role in USUAL_ROLES):
+        self._load(filename)
     except Exception:
       self.close()
       raise
+
+  def _load(self, filename: str) -> None:
+    path = font_path(self._directory, filename)
+    if not path.is_file():
+      raise FileNotFoundError(path)
+    validate_bitmap_font(path)
+    font = rl.load_font(str(path))
+    # Failed font/atlas loads may return Raylib's shared default resource.
+    # Never accept it as a requested bitmap or take ownership of its texture.
+    if font.texture.id in (0, rl.get_font_default().texture.id) or font.glyphCount == 0:
+      raise RuntimeError(f"Unable to load bitmap font {filename}")
+    self._fonts[filename] = font
+    if filename != "unifont.fnt":
+      rl.gen_texture_mipmaps(font.texture)
+      rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+
+  def gauge_role(self, standard: FontRole, text: str) -> FontRole:
+    """The gauge look's letters for a whole text, or the usual ones: for a letter they don't have, and for good after any error with them."""
+    if self._gauge_failed:
+      return standard
+    try:
+      if font_filename(self.profile, FontRole.GAUGE) not in self._fonts:
+        self._load(font_filename(self.profile, FontRole.GAUGE))
+      return FontRole.GAUGE if self.covers(native_text(tr(text)), FontRole.GAUGE) else standard
+    except Exception:
+      self._gauge_failed = True
+      cloudlog.exception("the gauge look's letters can't be used, going on with the usual ones")
+      return standard
 
   def font(self, role: FontRole, *, fallback: bool = False) -> rl.Font:
     if not self._fonts:
@@ -147,7 +170,7 @@ class BitmapFonts:
     return self._fonts[font_filename(self.profile, role)]
 
   def _text_font(self, text: str, role: FontRole, fallback: bool = False) -> rl.Font:
-    if text.isascii() or role == FontRole.BRAND:
+    if text.isascii() or role in (FontRole.BRAND, FontRole.GAUGE):
       return self.font(role, fallback=fallback)
     language = multilang.language
     fonts = self._language_fonts

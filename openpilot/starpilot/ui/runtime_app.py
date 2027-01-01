@@ -29,6 +29,7 @@ from openpilot.selfdrive.ui.ui_state import device as native_device, ui_state
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
 from openpilot.starpilot.ui.vehicle_large import SELECTION_PAGE, VehicleLarge
 from openpilot.starpilot.ui.clip import placed_at
+from openpilot.starpilot.ui import gauge_look
 from openpilot.starpilot.ui.device_state import DeviceAction, DeviceRequest
 from openpilot.starpilot.drive_state.owner import DriveStateOwner, Rejected as DriveStateRejected
 from openpilot.starpilot.drive_state.evidence import PhysicalSource
@@ -188,7 +189,9 @@ class StarShellSession(TeslaSpeedActions):
                                                  lead_info_mode=state.appearance.lead_info_mode,
                                                  lead_info_metric=state.appearance.lead_info_metric,
                                                  lateral_active=state.lateral_active,
-                                                 road_style=state.customization["roadColors"]["compact"], paint=self.camera_paint)
+                                                 road_style=gauge_look.road_style(state.customization["roadColors"]["compact"],
+                                                                                  state.alert.size != AlertSize.NONE, native_device.night_level),
+                                                 paint=self.camera_paint)
         else:
           camera_owner.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                                  reverse_driver=state.reverse_driver_camera,

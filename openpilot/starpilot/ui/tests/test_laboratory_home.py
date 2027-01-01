@@ -22,11 +22,12 @@ def test_home_pair_is_names_only_before_during_and_after_startup():
 
 def test_compact_keeps_both_names_inside_the_model_row():
   view = HomeView.__new__(HomeView)
+  view.fonts = None  # the usual look asks nothing of them
   view._text = Mock()
   view._icon = Mock()
   measure = Mock(side_effect=lambda text, role, size: SimpleNamespace(width=len(text) * size * .6))
   state = SimpleNamespace(version="7", branch="Dom", commit_date="", model_label="A" * 60 + "/" + "B" * 60,
-                          network="none", network_strength=0)
+                          network="none", network_strength=0, gauge_look=False)
   # Stop after rendering the header; later sections need unrelated home state.
   class EndHeader(Exception):
     pass

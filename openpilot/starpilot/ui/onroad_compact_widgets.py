@@ -11,6 +11,7 @@ from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
+from openpilot.starpilot.ui import gauge_look
 from openpilot.starpilot.ui.onroad_customization import offset as widget_offset, placement, rgba, widget_size
 from openpilot.starpilot.ui.onroad_state import AlertSize, ObservationKind, OnroadState, is_lane_change_notice, manual_slc_confirmation
 from openpilot.starpilot.ui.onroad_curve import controlling as curve_controlling
@@ -149,7 +150,7 @@ class CompactHudRenderer:
       while speed_size > 72 and self.fonts.measure(cruise, FontRole.SET_SPEED, speed_size).width > 128:
         speed_size -= 1
       self.fonts.draw(cruise, FontRole.SET_SPEED, speed_size, 17 + mx, -4 + my, color)
-      self.fonts.draw("MAX", FontRole.SEMI_BOLD, 36, 25 + mx, 109 + my, color)
+      self.fonts.draw("MAX", gauge_look.role(self.fonts, state.appearance.gauge_look, FontRole.SEMI_BOLD, "MAX"), 36, 25 + mx, 109 + my, color)
 
   def render_steering_wheel(self, state: OnroadState) -> None:
     color = self._feedback.update(state.wheel_acceleration, state.appearance.wheel_pedal_feedback, state.observed_ns, state.drive_frame)
@@ -265,17 +266,17 @@ class MiciSidebarWidgets:
       elif icon == 'speed':
         self._speed_icon(center, state)
       elif family == 'CEM':
-        self._chill_icon(center)
+        self._chill_icon(center, state.appearance.gauge_look)
       else:
         self._active_icon(center, color)
     else:
       if (state.conditional_configured == ModeChoice.CEM or
           state.conditional_effective is not None and state.conditional_effective.choice == ModeChoice.CEM):
-        self._chill_icon(center)
+        self._chill_icon(center, state.appearance.gauge_look)
       elif state.experimental_enabled:
         self._active_icon(center, rl.Color(112, 192, 216, 255))
       else:
-        self._chill_icon(center)
+        self._chill_icon(center, state.appearance.gauge_look)
 
   def _confidence_ball(self, rect: rl.Rectangle, state: OnroadState) -> None:
     radius = 18
@@ -301,8 +302,8 @@ class MiciSidebarWidgets:
     outer = math.ceil(radius * math.sqrt(2)) + 1
     rl.draw_ring(rl.Vector2(int(center_x), int(center_y)), radius, outer, 0, 360, 20, rl.BLACK)
 
-  def _chill_icon(self, rect: rl.Rectangle) -> None:
-    draw_moon(rl.Rectangle(rect.x + rect.width / 2 - 21, rect.y + rect.height / 2 - 21, 42, 42))
+  def _chill_icon(self, rect: rl.Rectangle, silver: bool = False) -> None:
+    draw_moon(rl.Rectangle(rect.x + rect.width / 2 - 21, rect.y + rect.height / 2 - 21, 42, 42), rl.Color(*gauge_look.MOON) if silver else None)
 
   def _curve_icon(self, rect: rl.Rectangle) -> None:
     draw_curve_road_icon(rect)

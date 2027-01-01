@@ -623,6 +623,11 @@ class Device:
       self._brightness_event.clear()
       HARDWARE.set_screen_brightness(self._brightness_target)
 
+  @property
+  def night_level(self) -> float | None:
+    """Where the Ram's night curve stands, in % brightness; None while the screen doesn't follow it."""
+    return self._night_screen.level if self._night_screen is not None and not self._night_failed else None
+
   def set_offroad_brightness(self, brightness: int | None):
     if brightness is None:
       brightness = BACKLIGHT_OFFROAD

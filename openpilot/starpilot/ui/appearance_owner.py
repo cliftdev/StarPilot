@@ -12,6 +12,7 @@ from openpilot.starpilot.ui.appearance_preferences import (CAMERA_LABELS, DEFAUL
                                                           RETIRED_DISPLAY_KEYS, read_camera_view, read_lead_info, read_visibility)
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest, FeatureSettingsState
 from openpilot.starpilot.ui.presentation import Profile
+from openpilot.starpilot.ui import gauge_look
 from openpilot.starpilot.ui.calm_notices import calm_notices_on, read_choice, write_choice
 
 
@@ -26,6 +27,7 @@ LABELS = {
   "LeadInfo": "Lead Info",
   "SignalMetrics": "C4 amber signal border",
   "BlindSpotMetrics": "C4 red blind-spot border",
+  gauge_look.KEY: "Gauge look",
 }
 
 
@@ -106,6 +108,15 @@ class AppearanceOwner:
                           default_value="On" if calm_notices_on(None, True, self.car_params()) else "Off",
                           reason="Lane changes, reverse and start-up as a small sign; warnings stay full size" if readable else
                                  "Saved choice cannot be read"),)
+    # The same for the comma's own page and the phone; the usage statistics don't show it.
+    if profile == Profile.COMPACT and (self.car_params is not None or include_large):
+      choice, readable = gauge_look.read_choice(self.params)
+      valid = readable and choice in (None, b"0", b"1")
+      rows += (FeatureRow(gauge_look.KEY, LABELS[gauge_look.KEY], ("On" if choice == b"1" else "Off") if valid else "Invalid saved choice",
+                          source=choice, choices=("Off", "On"), available=parked and readable, default_value="Off",
+                          reason="Silver path and road-sign letters" if valid else
+                                 "Saved choice cannot be read" if not readable else "Choose Off to repair",
+                          repair_value="Off" if readable and not valid else ""),)
     if profile == Profile.LARGE:
       rows += (FeatureRow('ReduceMotion', 'Reduce Quick Select motion',
                           ('On' if document.get('reduceMotion') else 'Off') if document is not None else 'Unavailable', source=raw,
@@ -159,6 +170,8 @@ class AppearanceOwner:
       return result.committed and result.verified
     if request.key == "CalmNotices":
       return request.value in ("Off", "On") and write_choice(self.params, request.value == "On", request.expected, self.parked)
+    if request.key == gauge_look.KEY:
+      return request.value in ("Off", "On") and gauge_look.write_choice(self.params, request.value == "On", request.expected, self.parked)
     if request.key == 'ReduceMotion':
       raw, document = self._motion_source()
       if document is None or request.expected != raw or request.value not in ('Off', 'On'):

@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from openpilot.starpilot.ui.presentation import FontRole, Profile, default_font_directory, font_filename, font_path, validate_bitmap_font
+from openpilot.starpilot.ui.presentation import USUAL_ROLES, Profile, default_font_directory, font_filename, font_path, validate_bitmap_font
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,7 @@ class UiSelection:
 
 def validate_fonts(profile: Profile, font_dir: str | None) -> None:
   directory = Path(font_dir) if font_dir else default_font_directory()
-  for filename in {font_filename(profile, role) for role in FontRole}:
+  for filename in {font_filename(profile, role) for role in USUAL_ROLES}:
     validate_bitmap_font(font_path(directory, filename))
 
 

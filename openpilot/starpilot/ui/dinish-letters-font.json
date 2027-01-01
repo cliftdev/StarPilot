@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "source": {
+    "file": "DINish-Medium.ttf",
+    "bytes": 70068,
+    "sha256": "38f559a314c89acf900e390a57c653e079b9e50fb0b184aa819c478fd26652dc",
+    "url": "https://github.com/playbeing/dinish",
+    "notice": "fonts/notices/DINish-OFL-1.1.txt"
+  },
+  "generation": {
+    "font_pixels": 112,
+    "heavier": 1.5,
+    "bitmap_base": 128,
+    "baseline": 102,
+    "atlas": [
+      1024,
+      1024
+    ]
+  },
+  "files": [
+    {
+      "file": "DINish-Letters.fnt",
+      "bytes": 9667,
+      "sha256": "2169e9ec858a3f4e66c0fad7821d138317c55e1fad6f0f8229cbfeff2f079f0d"
+    },
+    {
+      "file": "DINish-Letters.png",
+      "bytes": 65949,
+      "sha256": "64a5a2e16388c967b5788fd53457e778656e2858a29e678c602dc8922e0671b5"
+    }
+  ]
+}

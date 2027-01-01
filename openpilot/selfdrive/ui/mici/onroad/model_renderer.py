@@ -6,7 +6,7 @@ from opendbc.car.structs import car
 from types import SimpleNamespace
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.starpilot.ui import followed_car
+from openpilot.starpilot.ui import followed_car, gauge_look
 from openpilot.starpilot.ui.appearance_preferences import format_lead_info
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.road_colors import lane_color, lead_marker_color, path_mode, solid_gradient
@@ -502,12 +502,14 @@ class ModelRenderer(ModelGeometry, Widget):
         draw_polygon(self._rect, path_pts, rl.Color(255, 255, 255, 30))
     else:
       # Blend throttle/no throttle colors based on transition
-      blend_factor = round(self._blend_filter.x * 100) / 100
+      silver = style.get(gauge_look.STYLE, 0)  # the gauge look: how strong
+      blend_factor = round(self._blend_filter.x * 100) / 100, silver
       if blend_factor != getattr(self, "_default_path_blend_factor", None):
         self._default_path_gradient = Gradient(
           start=(0.0, 1.0),  # Bottom of path
           end=(0.0, 0.0),  # Top of path
-          colors=self._blend_colors(NO_THROTTLE_COLORS, THROTTLE_COLORS, blend_factor),
+          colors=self._blend_colors(NO_THROTTLE_COLORS, [rl.Color(*color) for color in gauge_look.path(silver)] if silver else THROTTLE_COLORS,
+                                    blend_factor[0]),
           stops=[0.0, 0.5, 1.0],
         )
         self._default_path_blend_factor = blend_factor

@@ -69,3 +69,8 @@ Open confirmations use 180 × 128 logical touch areas on large UI and 150 × 112
 on compact UI. The `Now:` header carries the current controller target once;
 the proposed target and unit are inside Accept. The same dimensions drive
 rendering, touch handling, layout validation, and native editor artwork.
+
+`DINish-Letters` are the letters of the comma four's gauge look (`gauge_look.py`),
+loaded only when it is on. `generate_dinish_letters.py` bakes them from the pinned
+DINish Medium; `dinish-letters-font.json` records hashes, source and notice. DINish
+is under the SIL Open Font License 1.1 and reserves no font name.

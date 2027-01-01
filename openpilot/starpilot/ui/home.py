@@ -12,7 +12,7 @@ from pathlib import Path
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.temperature import format_temperature
 
-from openpilot.starpilot.ui import clip
+from openpilot.starpilot.ui import clip, gauge_look
 
 from openpilot.starpilot.ui.home_colors import draw_mode_banner_gradient, mode_atom_color
 from openpilot.starpilot.ui.home_geometry import outside_rounded_border
@@ -228,30 +228,37 @@ class HomeView:
     rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, texture.height), rl.Rectangle(x, y, 48, 48), rl.Vector2(0, 0), 0, rl.WHITE)
 
   def _compact(self, state: HomeState):
-    white = rl.Color(255, 255, 255, 229)
-    self._text("StarPilot", FontRole.BRAND, 64, 6, 8, white)
+    white, gray, title = rl.Color(255, 255, 255, 229), rl.GRAY, rl.Color(255, 255, 255, 229)
+    if state.gauge_look:
+      white, gray, title = (rl.Color(*color) for color in (gauge_look.TEXT, gauge_look.QUIET, gauge_look.TITLE))
+    brand = gauge_look.role(self.fonts, state.gauge_look, FontRole.BRAND, "StarPilot")
+    if brand == FontRole.BRAND:
+      self._text("StarPilot", brand, 64, 6, 8, title)
+    else:
+      self._text("StarPilot", brand, 76, 6, 1, title)
     branch_label = "Stable" if state.branch in ("StarPilot", "stable") else state.branch
     version_branch = f"{state.version}  {branch_label}".strip()
-    date_width = self._measure(state.commit_date, FontRole.ROMAN, 30).width if state.commit_date else 0
+    date_role = gauge_look.role(self.fonts, state.gauge_look, FontRole.ROMAN, state.commit_date)
+    date_width = self._measure(state.commit_date, date_role, 30).width if state.commit_date else 0
     version_width = 520 - date_width - 16 if state.commit_date else 520
-    for text, y, color, width in ((version_branch, 98, rl.GRAY, version_width), (state.model_label, 140, white, 520)):
-      size = 30
-      while size > 22 and self._measure(text, FontRole.ROMAN, size).width > width:
+    for text, y, color, width in ((version_branch, 98, gray, version_width), (state.model_label, 140, white, 520)):
+      size, role = 30, gauge_look.role(self.fonts, state.gauge_look, FontRole.ROMAN, text)
+      while size > 22 and self._measure(text, role, size).width > width:
         size -= 1
       if y == 140 and "/" in text:
         parts = text.split("/", 1)
-        budget = (width - self._measure("/", FontRole.ROMAN, size).width) / 2
+        budget = (width - self._measure("/", role, size).width) / 2
         for i, part in enumerate(parts):
-          while part and self._measure(part, FontRole.ROMAN, size).width > budget:
+          while part and self._measure(part, role, size).width > budget:
             part = part[:-2].rstrip('…') + '…'
           parts[i] = part
         text = "/".join(parts)
-      while text and self._measure(text, FontRole.ROMAN, size).width > width:
+      while text and self._measure(text, role, size).width > width:
         text = text[:-2].rstrip('…') + '…'
-      self._text(text, FontRole.ROMAN, size, 6, y, color)
+      self._text(text, role, size, 6, y, color)
       if y == 98 and state.commit_date:
-        date_x = 6 + self._measure(text, FontRole.ROMAN, size).width + 16
-        self._text(state.commit_date, FontRole.ROMAN, 30, date_x, y, rl.GRAY)
+        date_x = 6 + self._measure(text, role, size).width + 16
+        self._text(state.commit_date, date_role, 30, date_x, y, gray)
     self._icon("icons_mici/settings.png", 48, 48, 8, 192, 0.9)
     if state.network == "wifi":
       suffix = "none" if state.network_strength == 0 else "medium" if state.network_strength == 3 else "full" if state.network_strength >= 4 else "low"
@@ -266,7 +273,7 @@ class HomeView:
       self._bluetooth(state.bluetooth, x, 197)
       x += 56
     if state.mode == HomeMode.CHILL:
-      draw_moon(rl.Rectangle(x + 5, 197, 38, 38))
+      draw_moon(rl.Rectangle(x + 5, 197, 38, 38), rl.Color(*gauge_look.MOON) if state.gauge_look else None)
     else:
       self._mode_atom(state.mode, x, 192)
     x += 66
