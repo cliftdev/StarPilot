@@ -35,7 +35,7 @@ assert.equal(calm([]), null)
 assert.deepEqual([-3, .4, 12, null].map(closingMph => closing({ closingMph })), ["Pulling away 3 mph", "Same speed", "Closing 12 mph", "—"])
 assert.deepEqual([[80, 60], [60, 80], [70, 69], [null, 70]].map(([laneLeftIn, laneRightIn]) => lane({ laneLeftIn, laneRightIn })?.text),
   ["10 in right of center", "10 in left of center", "Centered in the lane", undefined])
-assert.deepEqual([OLD_MS, GONE_MS, ASK_MS, PAGES.map(([id]) => id)], [2000, 4000, 500, ["drive", "charts", "truck"]])
+assert.deepEqual([OLD_MS, GONE_MS, ASK_MS, PAGES.map(([id]) => id)], [2000, 4000, 500, ["drive", "charts", "truck", "engine"]])
 
 // What the page computes, without a browser.
 const view = (props, data = {}) => {
@@ -123,8 +123,8 @@ const full = Array.from({ length: 10 }, (_, index) => ({ ...row, ...values, t: i
 {
   const self = { page: "drive", start: null, ...DashboardView.methods }
   const swipe = (x, y, ms) => { self.press({ clientX: 300, clientY: 200, timeStamp: 0, pointerId: 1 }); self.release({ clientX: 300 + x, clientY: 200 + y, timeStamp: ms, pointerId: 1 }); return self.page }
-  assert.deepEqual([swipe(60, 0, 200), swipe(-60, 10, 200), swipe(-60, 0, 700), swipe(-60, 80, 200), swipe(-49, 0, 200), swipe(-80, 0, 200), swipe(-80, 0, 200), swipe(80, 0, 200)],
-    ["drive", "charts", "charts", "charts", "charts", "truck", "truck", "charts"])
+  assert.deepEqual([swipe(60, 0, 200), swipe(-60, 10, 200), swipe(-60, 0, 700), swipe(-60, 80, 200), swipe(-49, 0, 200), swipe(-80, 0, 200), swipe(-80, 0, 200), swipe(-80, 0, 200), swipe(80, 0, 200)],
+    ["drive", "charts", "charts", "charts", "charts", "truck", "engine", "engine", "truck"])
 }
 
 // The feed.

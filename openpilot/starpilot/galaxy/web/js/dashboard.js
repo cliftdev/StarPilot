@@ -3,6 +3,7 @@ import { MarkButton, markable } from "./mark.js"
 import { ReportView, reportLength, reportName } from "./drive-report.js"
 import { ParkReport } from "./park-report.js"
 import { TIRES_PROVEN, TIRE_PLACES, validateTruck } from "./truck.js"
+import { EngineLive, validEngineLive } from "./engine-live.js"
 
 // Full-screen dashboard of the Ram 2500 HD: for a phone in a holder, sideways or upright, and for a tablet.
 // No sounds, no pop-ups, nothing blinks. Colour always means who or what: openpilot, the truck's cruise, the car ahead.
@@ -106,7 +107,7 @@ export function calm(rows) {
   return result
 }
 
-export const PAGES = [["drive", "Drive"], ["charts", "Charts"], ["truck", "Truck"]]
+export const PAGES = [["drive", "Drive"], ["charts", "Charts"], ["truck", "Truck"], ["engine", "Engine"]]
 // Also an open foldable phone, about 690 by 830: the tablet's layout needs 1,090 px in height and cuts off its first panel there.
 export const PHONE = "(orientation: portrait) and (max-width: 740px), (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 940px)"
 const SWIPE_PX = 50, SWIPE_MS = 600
@@ -220,12 +221,13 @@ const MORE = `<p class="dash-truck__more"><span>Fuel <strong>{{ truck.fuel }}</s
 
 export const DashboardView = {
   name: "DashboardView",
+  components: { EngineLive },
   // history: rows of the last minute, oldest first, each with t in seconds. age: milliseconds since the last row arrived.
   // note: why there are no values. look: "day" or "night" instead of what the phone is set to. The Mark button comes from outside, as slot "mark".
   props: { history: { type: Array, required: true }, age: { type: Number, default: 0 }, tick: { type: Number, default: 0 }, note: { type: String, default: "No connection" },
-    look: { type: String, default: "" }, closable: { type: Boolean, default: false }, tiresProven: { type: Boolean, default: TIRES_PROVEN } },
-  // truck: whether its panel is in sight. Only then the comma is asked for the exhaust filter.
-  emits: ["close", "truck"],
+    look: { type: String, default: "" }, closable: { type: Boolean, default: false }, tiresProven: { type: Boolean, default: TIRES_PROVEN }, engineLive: { type: Object, default: null } },
+  // truck: whether its panel is in sight. Only then the comma is asked for the exhaust filter. engineSeen: the same for the gauge's values, which come as engineLive.
+  emits: ["close", "truck", "engineSeen"],
   data: () => ({ cursor: null, phone: false, page: "drive", bright: false }),
   computed: {
     pages: () => PAGES,
@@ -335,6 +337,7 @@ export const DashboardView = {
         <section class="dash-panel dash-charts" aria-label="Last 60 seconds"><canvas ref="charts" role="img" aria-label="Last 60 seconds: gas and brake, gear, engine speed, boost, speed"
         @pointerdown="point" @pointermove="point" @pointerleave="cursor = null" @pointercancel="cursor = null"></canvas></section>
       </main>
+      <main v-if="page === 'engine'" class="dp-engine"><EngineLive :engine="gone ? null : engineLive" :note="gone ? note : old ? 'Old values' : ''" @seen="$emit('engineSeen', $event)" /></main>
       <main v-if="page === 'truck'" class="dp-truck">
         <section class="dash-panel dash-steering" :class="{ 'is-limit': steering.limit }"><h2>Steering torque <small>{{ steering.note }}</small></h2>
         <div class="dash-torque" aria-hidden="true"><i :style="{ left: Math.min(50, 50 + steering.given) + '%', width: Math.abs(steering.given) + '%' }"></i><b v-if="steering.on" :style="{ left: 50 + steering.asked + '%' }"></b><em></em></div>
@@ -428,9 +431,9 @@ export function validateDashboard(data) {
     last = row?.ms
     return next
   })) throw new Error("Invalid dashboard rows")
-  const { report = null, range = null, filter = null } = data
+  const { report = null, range = null, filter = null, engine = null } = data
   if (report && !(typeof report.drive === "string" && Number.isSafeInteger(report.made) && Number.isFinite(report.miles))) throw new Error("Invalid report")
-  return { ...data, range: validRange(range) ? range : null, filter: validFilter(filter) ? filter : null }  // the other values don't go with them
+  return { ...data, range: validRange(range) ? range : null, filter: validFilter(filter) ? filter : null, engine: validEngineLive(engine) ? engine : null }  // the other values don't go with them
 }
 
 export class DashboardFeed {
@@ -438,12 +441,13 @@ export class DashboardFeed {
     later = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id) }) {
     Object.assign(this, { publish, unauthorized, heard, fetcher, now, later, cancel })
     this.history = [] // the last minute, shown already. Kept while the phone is locked.
-    this.active = this.truck = false
+    this.active = this.truck = this.engineSeen = false
     this.generation = this.tick = 0
     this.pause()
   }
   pause() {
     this.waiting = []
+    this.engine = null
     this.state = "waiting"
     this.receivedAt = -Infinity
     this.shown = ""
@@ -481,8 +485,9 @@ export class DashboardFeed {
     this.shown = shown
     this.publish({ tick: this.tick, age, state: this.state })
   }
-  received({ state, values, rows, range = null, filter = null }) {
+  received({ state, values, rows, range = null, filter = null, engine = null }) {
     this.state = state
+    this.engine = engine
     if (state !== "current") this.waiting = []
     if (state === "off" || state === "other-vehicle") this.receivedAt = -Infinity
     if (!rows.length) return
@@ -508,7 +513,7 @@ export class DashboardFeed {
     }, 3000)
     const options = { signal: request.signal, cache: "no-store", credentials: "same-origin" }
     try {
-      const response = await this.fetcher(`./api/truck/dashboard?after=${this.newest}${this.truck ? "&filter=1" : ""}`, options)
+      const response = await this.fetcher(`./api/truck/dashboard?after=${this.newest}${this.truck ? "&filter=1" : ""}${this.engineSeen ? "&engine=1" : ""}`, options)
       if (generation !== this.generation) return
       if (response.status === 401) {
         // The session on this comma ends every half hour. Next to it a new one needs no password, and the values can stay.
@@ -583,7 +588,7 @@ export const DashboardPage = {
           <button type="button" class="gx-btn gx-btn--tonal" @click="park.close()"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button></header>
         <ReportView :data="report" :linked="false" />
       </main>
-      <DashboardView v-else :history="feed.history" :tick="live.tick" :age="live.age" :note="note" closable @close="go('/truck')" @truck="feed.truck = $event">
+      <DashboardView v-else :history="feed.history" :tick="live.tick" :age="live.age" :note="note" :engine-live="feed.engine" closable @close="go('/truck')" @truck="feed.truck = $event" @engine-seen="feed.engineSeen = $event">
         <template #mark><MarkButton v-if="marking" /></template>
       </DashboardView>
     </div></Teleport>`,

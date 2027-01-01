@@ -523,8 +523,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     nonlocal truck_source
     with plots_lock:
       if truck_source is None:
-        from openpilot.starpilot.galaxy.filter_live import FilterTruckLive
-        truck_source = FilterTruckLive(truck_fingerprint())
+        from openpilot.starpilot.galaxy.engine_live import EngineTruckLive
+        truck_source = EngineTruckLive(truck_fingerprint())
         server.truck_source = truck_source
     return truck_source.snapshot() if after is None else truck_source.snapshot(after)
 
@@ -625,6 +625,13 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         params = Params()
         cleaning_time = server.cleaning_time = CleaningTime(Path(history.root), lambda: params.get('CurrentRoute'))
       return truck_pages_owner().filter_now(load, state, cleaning_time.ask(state), values['odometerMiles'])
+    except Exception:
+      return None
+
+  def engine_now():
+    """What the gauge in the OBD port asks the engine, only when the Dashboard shows its page Engine."""
+    try:
+      return truck_source.engine()
     except Exception:
       return None
 
@@ -1708,7 +1715,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         after = None
         if path == '/api/truck/dashboard':
-          query = re.fullmatch('after=([0-9]{1,15})(&filter=1)?', urlsplit(self.path).query)
+          query = re.fullmatch('after=([0-9]{1,15})(&filter=1)?(&engine=1)?', urlsplit(self.path).query)
           if query is None:
             self.json(400, {'error': 'Invalid time'})
             return
@@ -1720,6 +1727,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             result['range'] = miles_left(result['values']) if result['values'] else None
             if query[2]:
               result['filter'] = exhaust_filter(result['values']) if result['values'] else None
+            if query[3]:
+              result['engine'] = engine_now() if result['values'] else None
         except (OSError, ValueError, RuntimeError):
           if self.require_session():
             self.json(503, {'error': 'Truck values are unavailable'})
