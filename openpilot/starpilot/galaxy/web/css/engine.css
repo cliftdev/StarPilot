@@ -1,0 +1,21 @@
+/* Engine: one line for each system with its drives as small dots. It opens in place. */
+.gx-facts .is-usual-band { fill: var(--band); opacity: .55; }
+.gx-facts.gx-trips > .gx-engine__systems { gap: 0; }
+.gx-engine__systems > header { padding-bottom: 8px; }
+.gx-engine__systems > button { display: grid; grid-template-columns: minmax(0, 1fr) 84px 82px; align-items: center; gap: 10px; min-height: 58px; padding: 7px 0; border: 0; border-top: 1px solid var(--glass-border);
+  background: none; color: var(--on-surface-variant); font: inherit; text-align: left; cursor: pointer; }
+.gx-engine__systems > button strong { display: block; color: var(--on-surface); font-size: 16px; line-height: 1.25; }
+.gx-engine__systems > button small { display: block; }
+.gx-engine__systems > button .is-value { text-align: right; font-variant-numeric: tabular-nums; }
+.gx-engine__systems > button .is-value strong { font-size: 24px; line-height: 1.1; }
+.gx-engine__systems > small { padding-top: 10px; border-top: 1px solid var(--glass-border); }
+.gx-engine__systems circle.is-dot { fill: var(--trip-1); opacity: .6; }
+.gx-engine__systems circle.is-other { fill: var(--high); opacity: .45; }
+.gx-engine__systems circle.is-last { fill: var(--on-surface); }
+.gx-engine__more { display: grid; gap: 10px; padding: 4px 0 16px; }
+.gx-engine__pull tbody th small { margin-left: 6px; }
+.gx-engine__pull tbody th { white-space: normal; padding-right: 8px; }
+.gx-facts__table.gx-engine__pull td { padding: 6px 0 6px 10px; }
+.gx-facts__table.gx-engine__pull thead th { padding-left: 10px; }
+@media (min-width: 600px) { .gx-engine__systems > button { grid-template-columns: minmax(0, 1fr) 84px 110px; } }
+@media (max-width: 345px) { .gx-engine__systems > button { grid-template-columns: minmax(0, 1fr) 60px 78px; gap: 8px; } }

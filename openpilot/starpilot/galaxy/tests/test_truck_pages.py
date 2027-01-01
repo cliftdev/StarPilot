@@ -807,6 +807,7 @@ import { validLongTrips } from './web/js/long-trip.js'
 import { validColdStarts } from './web/js/cold-starts.js'
 import { validYear } from './web/js/truck-year.js'
 import { validHills } from './web/js/hills.js'
+import { validEngine } from './web/js/engine.js'
 import { validChecklist } from './web/js/checklist.js'
 import { validRoutes } from './web/js/usual-routes.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
@@ -815,6 +816,7 @@ check.year = validYear
 check.coldstarts = validColdStarts
 check.hills = validHills
 check.routes = validRoutes
+check.engine = validEngine
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,

@@ -24,6 +24,7 @@ What the slow messages mean was checked on 97 recorded drives:
 from collections import deque
 
 from openpilot.starpilot.galaxy.truck_course import Course
+from openpilot.starpilot.galaxy.truck_engine import Engine
 from openpilot.starpilot.galaxy.truck_hills import Hills
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON, OUTSIDE, TEMPERATURES, TIRES, TRUCK_BUS,
                                                    _fahrenheit, _word)
@@ -213,6 +214,7 @@ class TruckFacts:
     self.gauge_low = self.gauge_start = self.fill = None
     self.course, self.hills = Course(), Hills()
     self.warming = {name: _Warming(warm_f) for name, warm_f in WARM_AT.items()}
+    self.engine = Engine()
 
   def unseen(self):
     """Some of the drive isn't there: a hole in the log, or its first minutes. How long something took from the start isn't known after that."""
@@ -378,6 +380,7 @@ class TruckFacts:
       'cold': economy(self.cold), 'hot': economy(self.hot),
       'gaugeStart': None if self.gauge_start is None else round(self.gauge_start, 1), 'gaugeEnd': None if gauge is None else round(gauge, 1), 'fill': self.fill,
       'course': self.course.result(way), 'hills': self.hills.result(self.course, way), 'warming': {name: part.result() for name, part in self.warming.items()},
+      'engine': self.engine.result(),
     }
 
 

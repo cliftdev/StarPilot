@@ -490,7 +490,7 @@ class PlaceTest(unittest.TestCase):
   def test_no_program_around_the_trip_log_knows_a_place(self):
     folder = Path(__file__).resolve().parents[1]
     for file in ('trip_summary', 'truck_course', 'truck_facts', 'drive_report', 'drive_shares', 'trip_reader', 'trip_reader_start', 'log_follow', 'trip_log',
-                 'trip_merge', 'long_trips', 'truck_pages', 'truck_hills', 'hills', 'way_form', 'usual_routes', 'server'):
+                 'trip_merge', 'long_trips', 'truck_pages', 'truck_hills', 'hills', 'truck_engine', 'engine', 'way_form', 'usual_routes', 'server'):
       names = {part for node in ast.walk(ast.parse((folder / f'{file}.py').read_text()))
                for part in (getattr(node, 'attr', None), getattr(node, 'id', None), getattr(node, 'arg', None),
                             node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and '\n' not in node.value else None) if part}

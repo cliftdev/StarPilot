@@ -18,6 +18,7 @@ from openpilot.starpilot.galaxy.drive_report import BUTTONS, KINDS, LANE_BUTTON,
 from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
 from openpilot.starpilot.galaxy.log_follow import can_frames
+from openpilot.starpilot.galaxy.truck_engine import ANSWERS
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
                                                    MAX_ODOMETER_MILES, OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS,
@@ -57,6 +58,7 @@ SIGNALS = {
   (TRUCK_BUS, FLUIDS): ('exhaust cleaning, steps of its filter and DEF in percent, bytes 0, 1 and 5', 'see truck_facts'),
   (TRUCK_BUS, SERVICE): ('kilometers, percent of oil life and engine hours since the oil change, bytes 0-4', 'see truck_facts'),
   (TRUCK_BUS, PARKED): ('minutes the truck stood before this start, bytes 6-7', "the comma's clock, see truck_facts"),
+  ANSWERS: ('what a gauge in the OBD port asked the engine computer, never asked by the comma', 'see truck_engine'),
 }
 # The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).
 DASH_FITS = ((301, 7.78), (93, 7.84), (75, 7.91))
@@ -66,7 +68,7 @@ DASH_TOLERANCE = .02
 GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
-  (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7}
+  (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7, ANSWERS: 3}
 ADDRESSES = np.isin(np.arange(0x800), [address for _, address in WANTED])
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -298,6 +300,8 @@ class TripSummary:
       self.segment = None
     for key, data in frames:
       self.latest[key] = stamp, data
+      if key == ANSWERS and self.facts is not None:
+        self.facts.engine.answer(stamp, data)
       if key[1] in (BUTTONS, LANE_BUTTON) and len(data) >= WANTED[key]:
         self._report(lambda report, key=key, data=data: report.button(stamp, key[1], data))
     if (camera := self._frame(stamp, (CAMERA_BUS, CRUISE), Pedals.MAX_AGE_S)) is not None:
@@ -425,6 +429,7 @@ class TripSummary:
       try:
         self.facts.hills.brakes(self._frame(stamp, (TRUCK_BUS, SPEED)))
         self.facts.add(step, speed, gallons, values, power)
+        self.facts.engine.truck(stamp, step, gallons, values, power, self._frame(stamp, (TRUCK_BUS, FLUIDS), VALUE_MAX_AGE_S))
         if self.facts.due():
           self.facts.second(speed, values, {key: data for key in SLOW_KEYS if (data := self._frame(stamp, key, VALUE_MAX_AGE_S)) is not None})
       except Exception:
