@@ -228,6 +228,7 @@ class SafetyTest(unittest.TestCase):
   def test_a_message_that_never_comes_costs_only_its_own_values(self):
     complete = facts(moment(400, tow=True))
     way = complete.pop('course')
+    self.assertEqual(complete['hills'], {'miles': 0, 'towMiles': 0, 'hills': []})  # without a height there is no grade
     unknown = lambda *keys: dict.fromkeys(keys)  # noqa: E731
     for address, missing in ((GEARBOX, unknown('transmissionF') | {'warming': complete['warming'] | {'transmission': None}}),
                              (FLUIDS, unknown('defStart', 'defEnd', 'filterStart', 'filterEnd', 'cleaningSeconds', 'cleaningMiles',
@@ -264,6 +265,7 @@ class SafetyTest(unittest.TestCase):
                          moment(30, mph=40, tow=True, exhaust_brake=True, liters_per_hour=0, torque_nm=-300, cruise=False),
                          moment(40, {'tank': 28, 'fluid': 59}, **STANDING, counter=1050)], bookmarks=(100,))
     self.assertEqual(summary['truck'].pop('warming'), {'oil': [194, None, 1], 'transmission': [158, None, 1]})  # added later: a line without it is no older one
+    self.assertEqual(summary['truck'].pop('hills'), {'miles': 0, 'towMiles': 0, 'hills': []})  # the same
     digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()[:16]
     self.assertEqual(digest, FINGERPRINTS.get(TRIP_VERSION), self._testMethodDoc)
 

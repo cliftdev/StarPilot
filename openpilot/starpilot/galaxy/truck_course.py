@@ -204,8 +204,8 @@ class Course:
     """Of the start and of the end of every cell, in feet above the sea."""
     return self._way()[1]
 
-  def result(self) -> dict:
-    way, heights, good = self._way()
+  def result(self, found=None) -> dict:
+    way, heights, good = found or self._way()
     last = len(self.cells)
     way = way[:last + 1]
     grades = [None] * max(0, last + 1 - GRADE_CELLS) if self.missing > .1 * self.miles else [

@@ -18,7 +18,7 @@ from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, T
 
 
 # What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
-LATER = ('warming',)
+LATER = ('warming', 'hills')
 
 
 def added(mine: str | None, theirs: str | None) -> str | None:

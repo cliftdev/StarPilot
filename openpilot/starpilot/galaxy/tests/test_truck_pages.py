@@ -806,12 +806,14 @@ import { validService } from './web/js/service-log.js'
 import { validLongTrips } from './web/js/long-trip.js'
 import { validColdStarts } from './web/js/cold-starts.js'
 import { validYear } from './web/js/truck-year.js'
+import { validHills } from './web/js/hills.js'
 import { validChecklist } from './web/js/checklist.js'
 import { validRoutes } from './web/js/usual-routes.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 check.checklist = validChecklist
 check.year = validYear
 check.coldstarts = validColdStarts
+check.hills = validHills
 check.routes = validRoutes
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
@@ -896,21 +898,21 @@ class MergeTest(unittest.TestCase):
     self.assertEqual(('course' in json.loads(record['truck']), record['version']), (True, TRIP_VERSION - 1))
 
   def test_a_value_that_came_later_without_another_version_is_added_and_nothing_else(self):
-    warming = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}
+    warming, later = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}, {'hills': {'miles': 9.0, 'towMiles': 0.0, 'hills': []}}
     mine = line(1, marks=[self.mark], miles=10.1, truck=truck(course={'step': .3}, oilLife=None)) | {'version': TRIP_VERSION, 'report': report()}
-    theirs = line(1, miles=9.9, truck=truck(course={'step': .5}, oilLife=3, warming=warming), cruiseSeconds=1.0) | {'version': TRIP_VERSION}
+    theirs = line(1, miles=9.9, truck=truck(course={'step': .5}, oilLife=3, warming=warming, **later), cruiseSeconds=1.0) | {'version': TRIP_VERSION}
     for version in (TRIP_VERSION - 1, TRIP_VERSION):  # a file without the driver's steering has the version before
       self.path.unlink(missing_ok=True)
       TripStore(self.path).append(mine)
       before = TripStore(self.path).records[name(1)]
       self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | {'version': version}))['completed'], 1)
       after = TripStore(self.path).records[name(1)]
-      self.assertEqual(json.loads(after['truck']), json.loads(before['truck']) | {'warming': warming})
+      self.assertEqual(json.loads(after['truck']), json.loads(before['truck']) | {'warming': warming} | later)
       self.assertEqual(after | {'truck': None}, before | {'truck': None})
       size = self.path.stat().st_size
       self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | {'version': version}))['there'], 1)
       # One that the comma read itself stays.
-      again = self.text(theirs | {'truck': truck(warming={'oil': [1, 2, 1], 'transmission': None})})
+      again = self.text(theirs | {'truck': truck(warming={'oil': [1, 2, 1], 'transmission': None}, hills={'miles': 1.0, 'towMiles': 0.0, 'hills': []})})
       self.assertEqual(trip_merge.merge(TripStore(self.path), again)['there'], 1)
       self.assertEqual(self.path.stat().st_size, size)
     # Not out of a look at half the drive, not without anything in it, and not where the comma knows nothing of the truck but the version.

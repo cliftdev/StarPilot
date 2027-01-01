@@ -224,7 +224,7 @@ export const TruckPage = {
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, go: { type: Function, required: true } },
   data: () => ({ live: { state: "waiting", values: null, old: false }, last: null, marking: false }),
   created() {
-    this.more = [["/truck/health", "bi-heart-pulse", "Truck health"], ["/truck/towing", "bi-truck", "Towing log"], ["/truck/fuel", "bi-fuel-pump", "Fuel"], ["/truck/longtrips", "bi-signpost-split", "Long trips"], ["/truck/parked", "bi-p-circle", "Parked"], ["/truck/service", "bi-wrench", "Service log"], ["/truck/checklist", "bi-card-checklist", "Checklist"], ["/truck/coldstarts", "bi-thermometer-snow", "Cold starts"], ["/truck/year", "bi-calendar3", "Your year"], ["/truck/routes", "bi-repeat", "Usual routes"]]
+    this.more = [["/truck/health", "bi-heart-pulse", "Truck health"], ["/truck/towing", "bi-truck", "Towing log"], ["/truck/fuel", "bi-fuel-pump", "Fuel"], ["/truck/longtrips", "bi-signpost-split", "Long trips"], ["/truck/parked", "bi-p-circle", "Parked"], ["/truck/service", "bi-wrench", "Service log"], ["/truck/checklist", "bi-card-checklist", "Checklist"], ["/truck/coldstarts", "bi-thermometer-snow", "Cold starts"], ["/truck/year", "bi-calendar3", "Your year"], ["/truck/hills", "bi-graph-up", "Hills"], ["/truck/routes", "bi-repeat", "Usual routes"]]
     this.feed = new TruckFeed({ publish: live => { this.live = live; this.marking = markable(live.state, this.marking) }, unauthorized: this.unauthorized })
     this.history = new LastDrivesFeed({ publish: update => { this.last = update.data ?? this.last }, unauthorized: this.unauthorized })
   },

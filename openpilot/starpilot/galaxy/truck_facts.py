@@ -24,6 +24,7 @@ What the slow messages mean was checked on 97 recorded drives:
 from collections import deque
 
 from openpilot.starpilot.galaxy.truck_course import Course
+from openpilot.starpilot.galaxy.truck_hills import Hills
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON, OUTSIDE, TEMPERATURES, TIRES, TRUCK_BUS,
                                                    _fahrenheit, _word)
 
@@ -210,7 +211,7 @@ class TruckFacts:
     self.charging_at = None
     self.gauge: deque[float] = deque(maxlen=GAUGE_S)
     self.gauge_low = self.gauge_start = self.fill = None
-    self.course = Course()
+    self.course, self.hills = Course(), Hills()
     self.warming = {name: _Warming(warm_f) for name, warm_f in WARM_AT.items()}
 
   def unseen(self):
@@ -240,6 +241,7 @@ class TruckFacts:
     if values['towHaul']:
       self.tow.fast(step, miles, gallons or 0.0, values, power, braking)
     self.course.fast(step, miles, values['gear'], bool(values['towHaul']))
+    self.hills.fast(step, speed, gallons, values, braking, len(self.course.cells))
 
   def due(self) -> bool:
     return self.piece[0] >= SECOND_S
@@ -258,7 +260,9 @@ class TruckFacts:
       self.tow.slow(seconds, speed, values, slow, outside)
     for name, part in self.warming.items():
       part.add(self.at, slow[f'{name}F'])
-    self.course.slow({'coolantF': coolant, 'oilF': slow['oilF'], 'transmissionF': slow['transmissionF']})
+    temperatures = {'coolantF': coolant, 'oilF': slow['oilF'], 'transmissionF': slow['transmissionF']}
+    self.course.slow(temperatures)
+    self.hills.slow(seconds, speed, slow['gear'], (values['gear'] or '')[:1] == 'D', temperatures)
     running = rpm is not None and rpm >= RUNNING_RPM
     self.running += seconds * running
     self.warm |= coolant is not None and coolant >= WARM_ENGINE_F
@@ -354,6 +358,7 @@ class TruckFacts:
     amounts = lambda pairs: [[round(miles, 2), round(gallons, 3)] for miles, gallons in pairs]  # noqa: E731
     economy = lambda part: [round(part[0]), round(part[1], 2), round(part[2], 3)] if part[0] else None  # noqa: E731
     gauge = sorted(self.gauge)[len(self.gauge) // 2] if len(self.gauge) == GAUGE_S else None
+    way = self.course._way()
     return {
       'whole': self.whole.result(), 'tow': self.tow.result() if self.tow.seconds else None,
       'coolantF': self.coolant.result(at_least=120), 'warmSeconds': round(self.coolant.seconds), 'oilF': self.oil.result(at_least=120),
@@ -372,7 +377,7 @@ class TruckFacts:
       'steady': amounts(self.steady[False]), 'steadyTow': amounts(self.steady[True]) if self.tow.seconds else None,
       'cold': economy(self.cold), 'hot': economy(self.hot),
       'gaugeStart': None if self.gauge_start is None else round(self.gauge_start, 1), 'gaugeEnd': None if gauge is None else round(gauge, 1), 'fill': self.fill,
-      'course': self.course.result(), 'warming': {name: part.result() for name, part in self.warming.items()},
+      'course': self.course.result(way), 'hills': self.hills.result(self.course, way), 'warming': {name: part.result() for name, part in self.warming.items()},
     }
 
 

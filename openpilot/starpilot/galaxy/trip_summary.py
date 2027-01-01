@@ -421,6 +421,7 @@ class TripSummary:
     """Like the report: an extra that can fail without costing the trip log anything."""
     if self.facts is not None:
       try:
+        self.facts.hills.brakes(self._frame(stamp, (TRUCK_BUS, SPEED)))
         self.facts.add(step, speed, gallons, values, power)
         if self.facts.due():
           self.facts.second(speed, values, {key: data for key in SLOW_KEYS if (data := self._frame(stamp, key, VALUE_MAX_AGE_S)) is not None})

@@ -54,6 +54,7 @@ const ChecklistPage = page(() => import("./checklist.js").then((module) => modul
 const FuelPage = page(() => import("./truck-pages.js").then((module) => module.FuelPage))
 const LongTripPage = page(() => import("./long-trip.js").then((module) => module.LongTripPage))
 const ColdStartsPage = page(() => import("./cold-starts.js").then((module) => module.ColdStartsPage))
+const HillsPage = page(() => import("./hills.js").then((module) => module.HillsPage))
 const YearPage = page(() => import("./truck-year.js").then((module) => module.YearPage))
 const RoutesPage = page(() => import("./usual-routes.js").then((module) => module.RoutesPage))
 const SpotifyPage = page(() => import("./spotify.js").then((module) => module.SpotifyPage))
@@ -108,7 +109,7 @@ const auth = new LocalAuth({ publish: (update) => {
 
 
 createApp({
-  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, ChecklistPage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, ColdStartsPage, YearPage, RoutesPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
+  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, ChecklistPage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, ColdStartsPage, HillsPage, YearPage, RoutesPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
   data: () => ({ state, authState, authForm, route, NAV, routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
@@ -300,6 +301,7 @@ createApp({
         <FuelPage v-else-if="route.path === '/truck/fuel'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <LongTripPage v-else-if="route.path === '/truck/longtrips' || route.path.startsWith('/truck/longtrips/')" :key="'long trip ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :trip="route.path.slice('/truck/longtrips/'.length)" />
         <ColdStartsPage v-else-if="route.path === '/truck/coldstarts'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
+        <HillsPage v-else-if="route.path === '/truck/hills'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <YearPage v-else-if="route.path === '/truck/year' || route.path.startsWith('/truck/year/')" :key="'year ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :year="route.path.slice('/truck/year/'.length)" />
         <RoutesPage v-else-if="route.path === '/truck/routes'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <ReportPage v-else-if="route.path === '/truck/drive' || route.path.startsWith('/truck/drive/')" :key="'report ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :drive="route.path.slice('/truck/drive/'.length)" />

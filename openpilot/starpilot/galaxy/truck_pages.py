@@ -17,6 +17,7 @@ from openpilot.starpilot.galaxy.checklist import Checklist
 from openpilot.starpilot.galaxy.cold_starts import overview as cold_overview, parse_warming
 from openpilot.starpilot.galaxy.filter_live import NONE, filter_cleanings
 from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per_gallon, left
+from openpilot.starpilot.galaxy.hills import overview as hills_overview, parse_hills
 from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
 from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
@@ -124,7 +125,7 @@ def _facts(value: dict) -> dict:
     'tiresFilled': [item is True for item in filled] if isinstance(filled, list) and len(filled) == 4 else [False] * 4,
     'steady': _list(value.get('steady'), len(SPEEDS) - 1, pair), 'steadyTow': _list(value.get('steadyTow'), len(SPEEDS) - 1, pair),
     'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
-    'warming': parse_warming(value.get('warming')),
+    'warming': parse_warming(value.get('warming')), 'hills': parse_hills(value.get('hills')),
     'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
   }
 
@@ -756,7 +757,7 @@ ONLY_HERE = {'onlyOnTheComma': True}  # the copy of these pages elsewhere leaves
 
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year', 'routes')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year', 'hills', 'routes')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -806,7 +807,8 @@ class TruckPages:
           body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
                   self._year(records, year, zone, today) if name == 'year' else self._routes(trips) if name == 'routes' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else
-                  cold_overview(trips, _weeks(trips, today), COLD_COOLANT_F) if name == 'coldstarts' else self._trailers(trips))
+                  cold_overview(trips, _weeks(trips, today), COLD_COOLANT_F) if name == 'coldstarts' else
+                  self._hills(trips, zone) if name == 'hills' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key] | (ONLY_HERE if name == 'routes' else {})
 
@@ -855,6 +857,10 @@ class TruckPages:
     names, behind, prices = self.trailers.names(), self.trailers.behind(with_tow_haul(trips)), self._prices()
     return overview(trips, chosen, zone, mpg=_mpg, money=lambda drives: _money(drives, prices), split=_split,
                     trailer=lambda trip: names.get(behind.get(trip['id'])))
+
+  def _hills(self, trips, zone) -> dict:
+    names, behind = self.trailers.names(), self.trailers.behind(with_tow_haul(trips))
+    return hills_overview(trips, zone, lambda trip: names.get(behind.get(trip['id'])))
 
   def _year(self, records, chosen, zone, today) -> dict | None:
     prices = self._prices()
@@ -909,7 +915,7 @@ class TruckPages:
           # The comma's clock can be weeks behind until GPS sets it.
           newest = max((trip['when'] + (trip['seconds'] or 0) for trip in _dated(records)), default=0)
           self.trailers.choose(payload['trailer'], max(self.clock(), newest), odometer)
-      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips', 'fuel', 'checklist')}
+      self.made = {key: value for key, value in self.made.items() if key[0].split()[0] not in ('towing', 'trailers', 'longtrips', 'fuel', 'checklist', 'hills')}
       self.averages = None
     return result
 

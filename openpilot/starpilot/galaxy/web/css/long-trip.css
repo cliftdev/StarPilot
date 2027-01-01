@@ -31,3 +31,5 @@
 .gx-long__list strong { font-size: 20px; white-space: nowrap; text-align: right; }
 .gx-long__list small { text-align: right; }
 .gx-long__more { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Hills: a tap in the list brings the hill to the top, below the bar that floats there. */
+.gx-hills > .gx-card { scroll-margin-top: calc(96px + env(safe-area-inset-top, 0px)); }
