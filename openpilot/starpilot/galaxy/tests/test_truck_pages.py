@@ -636,6 +636,17 @@ class PagesTest(unittest.TestCase):
     with self.assertRaises(KeyError):
       pages.page('trips')
 
+  def test_an_entry_in_the_service_log_shows_on_the_page_engine_at_once(self):
+    self.add(line(1, changes={'engine': {'seconds': 60, 'systems': {'cooler': [89.0, 50]}}}))
+    pages = self.pages()
+    anew = lambda: {item['id']: item['anew'] for item in pages.page('engine', 'America/Boise')['engine']['systems'] if item['anew']}  # noqa: E731
+    self.assertEqual(anew(), {})
+    own = {'job': None, 'name': 'Charge cooler', 'day': '2026-10-20', 'odometer': None, 'note': '', 'cost': None, 'today': '2026-10-25'}
+    entry = pages.service({'action': 'add'} | own)['entry']
+    self.assertEqual(anew(), {'cooler': '2026-10-20'})
+    pages.service({'action': 'remove', 'entry': entry})
+    self.assertEqual(anew(), {})
+
   def test_the_numbers_are_worked_out_once_per_new_drive(self):
     self.add(*lines(5))
     pages = self.pages()

@@ -317,7 +317,7 @@ class SafetyTest(unittest.TestCase):
 
   def test_it_is_small_and_knows_no_place(self):
     result = facts(moment(600, tow=True), moment(60, **STANDING))
-    self.assertLess(len(json.dumps(result)), 2700)
+    self.assertLess(len(json.dumps(result)), 2900)
     keys = {key.lower() for part in (result, result['whole'], result['tow']) for key in part}
     self.assertFalse([key for key in keys for place in ('latitude', 'longitude', 'position', 'gps', 'place', 'road', 'altitude') if place in key])
 

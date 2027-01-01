@@ -23,6 +23,7 @@ STRONG = {'air': 16200, 'outsidePsi': 84, 'timing': 27904, 'rpm': 19200, 'mph': 
 CRUISE = STRONG | {'air': 12000, 'rpm': 12800, 'boost': 2624, 'turbo': 7040, 'vanes': 9856, 'beforeTurbo': 3260, 'compressedF': 65, 'cooledF': 1280,
                    'exhaustF': 360, 'filter': 96, 'line': 90,
                    'asked': 140000, 'rail': 138000}
+ALL = {'turbo', 'compressor', 'vanes', 'air', 'cooler', 'exhaust', 'filter', 'fluid', 'rail', 'line', 'converter'}
 KEYS = {kind[0]: (key, kind[1]) for key, kind in VALUES.items()}
 ORDER = list(KEYS)
 
@@ -103,37 +104,75 @@ class SystemTest(unittest.TestCase):
     self.assertAlmostEqual(found['compressor'], 98.60 / (433.15 - 308.04) * 100, delta=.1)
     self.assertAlmostEqual(found['cooler'], (320 - 95) / (320 - 50) * 100, delta=.1)  # F: 160 C, 35 C, outside 50
     self.assertAlmostEqual(found['rail'], 2000 / 128 * 14.503774, delta=.6)
-    self.assertEqual((found['line'], found['fluid']), (158, 72.5))  # 584 - 84 kPa
-    self.assertEqual(set(found), {'turbo', 'compressor', 'cooler', 'rail', 'line', 'fluid'})
+    self.assertEqual((found['line'], found['converter']), (158, 4))  # -4 rpm of slip
+    self.assertEqual(set(found), ALL - {'vanes', 'exhaust', 'air', 'filter', 'fluid'})
     found = systems((30, CRUISE))
     self.assertEqual(found['vanes'], 77)
     self.assertAlmostEqual(found['exhaust'], (163 - 84) / 41, delta=.001)
     # 125 kPa at 313.15 K in 6.69 liters, 800 times a minute: 1.3906 * .00669 * 13.333 = 124.04 g/s
     self.assertAlmostEqual(found['air'], 12000 / 124.04, delta=.1)
     self.assertAlmostEqual(found['filter'], 3 / 6.894757 / 120 * 20 * 453.59237 / 60, delta=.001)
-    self.assertEqual(set(found), {'vanes', 'exhaust', 'air', 'filter', 'rail', 'fluid'} | ({'line'} & set(found)))
+    self.assertEqual(set(found), {'vanes', 'exhaust', 'air', 'filter', 'line', 'converter'})
+    self.assertEqual(systems((70, STRONG))['fluid'], 72.5)  # 584 - 84 kPa
 
   def test_only_what_is_alike_counts(self):
-    everything = set(systems((30, STRONG))) | set(systems((30, CRUISE)))
-    self.assertEqual(everything, {'turbo', 'compressor', 'cooler', 'rail', 'line', 'fluid', 'vanes', 'exhaust', 'air', 'filter'})
-    cleaning = systems((30, STRONG), (30, CRUISE), cleaning=0x50)
-    self.assertEqual(set(cleaning), {'line', 'fluid'})
-    self.assertEqual(set(systems((30, STRONG), (30, CRUISE), cleaning=None)), {'line', 'fluid'})  # nobody knows whether it did
-    self.assertEqual(set(systems((30, STRONG), (30, CRUISE), coolant=150)), {'line', 'fluid', 'rail'})
-    self.assertEqual(set(systems((30, STRONG), (30, CRUISE), coolant=None)), {'line', 'fluid', 'rail'})
+    both = (70, STRONG), (30, CRUISE)
+    self.assertEqual(set(systems(*both)), ALL)
+    for cleaning in (0x50, 1, None):  # None: nobody knows whether it did
+      result = run(*both, cleaning=cleaning).result()
+      self.assertEqual((result['systems'], result['locked'], result['cruise']), ({}, [0, 0], None))  # never while the filter cleans itself
+    for coolant in (150, None):
+      self.assertEqual(set(systems(*both, coolant=coolant)), {'line', 'rail', 'converter'})
     for base, changes, gone in ((STRONG, {'boost': 3500}, {'turbo', 'compressor'}), (STRONG, {'boost': 2600}, {'turbo', 'compressor', 'cooler'}),
                                 (STRONG, {'air': 14200}, {'turbo'}), (STRONG, {'air': 17800}, {'turbo'}),  # another place on the map
                                 (STRONG, {'mph': 11800}, {'cooler'}), (STRONG, {'mph': 16600}, {'cooler'}),
                                 (STRONG, {'compressedF': 12}, {'cooler', 'compressor'}),
-                                (STRONG, {'asked': 132000}, {'rail'}), (STRONG, {'slip': 40}, {'line'}), (STRONG, {'slip': 0xffd8}, {'line'}),
-                                (STRONG, {'mph': 2000}, {'line', 'cooler'}),
-                                (STRONG, {'fluid': 270}, {'fluid'}), (CRUISE, {'rpm': 11900}, {'vanes', 'air', 'exhaust'}),
+                                (STRONG, {'asked': 193000}, {'rail'}), (STRONG, {'slip': 40}, {'line'}), (STRONG, {'slip': 0xffd8}, {'line'}),
+                                (STRONG, {'mph': 2000}, {'line', 'cooler', 'converter'}), (STRONG, {'mph': 10000}, {'cooler', 'converter'}),
+                                (CRUISE, {'rpm': 11900}, {'vanes', 'air', 'exhaust'}),
                                 (CRUISE, {'rpm': 14100}, {'vanes', 'air', 'exhaust'}),
                                 (CRUISE, {'boost': 1700}, {'vanes', 'air', 'exhaust'}), (CRUISE, {'boost': 3600}, {'vanes', 'air', 'exhaust'}),
                                 (CRUISE, {'mph': 11200}, {'filter'}), (CRUISE, {'air': 9900}, {'filter'}), (CRUISE, {'air': 20100}, {'filter'}),
                                 (CRUISE, {'exhaustF': 325}, {'filter'}), (CRUISE, {'exhaustF': 405}, {'filter'})):
       self.assertEqual(set(systems((30, base))) - set(systems((30, base | changes))), gone, changes)
     self.assertEqual(set(systems((30, STRONG))) - set(systems((30, STRONG), torque=390)), {'line'})
+    self.assertEqual(set(systems((30, STRONG))) - set(systems((30, STRONG), torque=290)), {'line', 'converter'})
+
+  def test_the_pump_of_the_exhaust_fluid(self):
+    """It waits for a hot exhaust. Then it has pressure, and when it hasn't, that counts as well."""
+    self.assertNotIn('fluid', systems((59, STRONG)))
+    self.assertIn('fluid', systems((70, STRONG)))
+    for raw, psi in ((584, 72.5), (400, round(316 / 6.894757, 1)), (200, round(116 / 6.894757, 1)), (84, 0), (80, 0)):  # a weak one, a dead one
+      self.assertEqual(systems((100, STRONG | {'fluid': raw}))['fluid'], psi)
+    off = STRONG | {'fluid': 84}
+    self.assertEqual(systems((55, off), (60, STRONG))['fluid'], 72.5)  # before that it may still be off
+    for changes, truck in (({'exhaustF': 295}, {}), ({}, {'coolant': 150}), ({'outsideF': 19 * 64}, {})):  # the fluid can be frozen
+      self.assertNotIn('fluid', systems((100, STRONG | changes), **truck))
+    self.assertEqual(systems((70, STRONG), (100, off | {'exhaustF': 250}))['fluid'], 72.5)  # off again with a cool exhaust
+    self.assertEqual(systems((70, STRONG), (100, off, {'coolant': None}))['fluid'], 72.5)
+    self.assertNotIn('fluid', systems((100, off | {'exhaustF': 250}), (50, off)))  # only the time with a hot one counts
+    self.assertNotIn('fluid', systems((100, off, {'coolant': 150}), (50, off)))
+
+  def test_the_converter(self):
+    for slip, rpm in ((4, 4), (0xfffc, 4), (40, 40), (150, 150), (199, 199), (700, 200)):
+      self.assertEqual(systems((30, STRONG | {'slip': slip}))['converter'], rpm)
+    gears = [(.5, STRONG | {'slip': 4 + 300 * (number % 8 == 7)}) for number in range(80)]  # it opens in a gear change
+    self.assertEqual(systems(*gears)['converter'], 4)
+
+  def test_pressure_under_load(self):
+    """While cruising the rail keeps up with any filter. What is behind under load shows, a demand that jumps doesn't count."""
+    self.assertNotIn('rail', systems((60, CRUISE)))
+    self.assertAlmostEqual(systems((60, CRUISE), (20, STRONG | {'rail': 212000}))['rail'], 20000 / 128 * 14.503774, delta=1)
+    self.assertNotIn('rail', systems(*[(.5, STRONG | {'asked': 232000 + 6000 * (number % 2)}) for number in range(60)]))  # 680 psi
+    self.assertIn('rail', systems(*[(.5, STRONG | {'asked': 232000 + 4500 * (number % 2)}) for number in range(60)]))  # 510 psi
+
+  def test_an_air_pressure_that_cant_be_costs_only_its_moment(self):
+    for wrong in (0, 10, 48):  # kPa
+      engine = run((30, STRONG), (2, STRONG | {'outsidePsi': wrong}), (30, STRONG))
+      self.assertFalse(engine.broken, wrong)
+      found = engine.result()
+      self.assertAlmostEqual(found['systems']['turbo'][0], systems((30, STRONG))['turbo'], delta=.1)
+      self.assertEqual(found['peaks']['exhaust'], round((300 - 84) / 6.894757, 1))
 
   def test_only_what_is_steady_counts(self):
     def swinging(base, name, by):
@@ -142,9 +181,10 @@ class SystemTest(unittest.TestCase):
     self.assertEqual(calm - set(systems(*swinging(STRONG, 'turbo', 400))), {'turbo'})
     self.assertEqual(steady - set(systems(*swinging(CRUISE, 'turbo', 400))), {'vanes', 'exhaust', 'air'})
     self.assertEqual(calm - set(systems(*swinging(STRONG, 'boost', 750))), {'turbo', 'compressor', 'cooler'})
-    self.assertEqual(calm - set(systems(*swinging(STRONG, 'asked', 3000))), {'rail'})
+    self.assertEqual(calm - set(systems(*swinging(STRONG, 'asked', 6000))), {'rail'})
     self.assertEqual(set(systems(*swinging(STRONG, 'boost', 20))), calm)
     # The air's temperatures need three seconds, the turbo's speed only half of one.
+    self.assertEqual(calm - set(systems(*swinging(STRONG, 'slip', -60))), {'converter'})
     short = [moment for _ in range(8) for moment in ((2.5, STRONG), (1, STRONG | {'boost': 5000, 'turbo': 9000}))]
     self.assertEqual(calm - set(systems(*short)), {'compressor', 'cooler'})
     # Torque that only just came: the line's pressure isn't there yet.
@@ -153,15 +193,17 @@ class SystemTest(unittest.TestCase):
   def test_every_value_that_is_missing_costs_only_what_is_made_of_it(self):
     needs = {'turbo': {'air', 'outsidePsi', 'mph', 'boost', 'turbo', 'density'}, 'compressor': {'outsidePsi', 'mph', 'boost', 'density', 'compressedF'},
              'cooler': {'outsidePsi', 'mph', 'boost', 'compressedF', 'cooledF', 'outsideF'}, 'rail': {'asked', 'rail'}, 'line': {'line', 'slip', 'mph'},
-             'fluid': {'fluid', 'outsidePsi'}, 'vanes': {'outsidePsi', 'mph', 'boost', 'turbo', 'rpm', 'vanes'},
+             'converter': {'slip', 'mph'}, 'fluid': {'fluid', 'outsidePsi', 'exhaustF', 'outsideF'},
+             'vanes': {'outsidePsi', 'mph', 'boost', 'turbo', 'rpm', 'vanes'},
              'exhaust': {'outsidePsi', 'mph', 'boost', 'turbo', 'rpm', 'beforeTurbo'}, 'air': {'outsidePsi', 'mph', 'boost', 'turbo', 'rpm', 'air',
                                                                                                'manifoldF'},
              'filter': {'filter', 'exhaustF', 'air', 'mph'}}
     easy = {'liters': 10}
-    whole = run((3, STRONG, easy), (20, STRONG), (20, CRUISE)).result()
+    whole = run((3, STRONG, easy), (70, STRONG), (20, CRUISE)).result()
+    self.assertEqual(set(whole['systems']), ALL)
     for name in ORDER:
       less = [{key: number for key, number in values.items() if key != name} for values in (STRONG, CRUISE)]
-      engine = run((3, less[0], easy), (20, less[0]), (20, less[1]))
+      engine = run((3, less[0], easy), (70, less[0]), (20, less[1]))
       result = engine.result()
       self.assertFalse(engine.broken, name)
       self.assertEqual(set(whole['systems']) - set(result['systems']), {system for system, parts in needs.items() if name in parts}, name)
@@ -257,7 +299,7 @@ class DriveTest(unittest.TestCase):
       self.assertEqual(looks > 100, share is not None)
 
   def test_size(self):
-    self.assertLess(len(json.dumps(run((60, STRONG), (60, CRUISE | {'mph': 14400})).result(), separators=(',', ':'))), 800)
+    self.assertLess(len(json.dumps(run((60, STRONG), (60, CRUISE | {'mph': 14400})).result(), separators=(',', ':'))), 820)
 
 
 class TripTest(unittest.TestCase):

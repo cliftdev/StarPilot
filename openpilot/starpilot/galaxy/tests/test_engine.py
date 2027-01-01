@@ -9,16 +9,16 @@ import subprocess
 import tempfile
 import unittest
 
-from openpilot.starpilot.galaxy import engine, trip_merge
-from openpilot.starpilot.galaxy.engine import DIGITS, LAST, LISTED, SYSTEMS, change, cycles, overview, parse_engine, percentile
+from openpilot.starpilot.galaxy import engine, service_log, trip_merge
+from openpilot.starpilot.galaxy.engine import DIGITS, LAST, LISTED, NAMES, SYSTEMS, cycles, judge, overview, parse_engine, percentile
 from openpilot.starpilot.galaxy.tests.test_truck_pages import line, name, ready
 from openpilot.starpilot.galaxy.trip_log import TRIP_VERSION, TripStore
 from openpilot.starpilot.galaxy.truck_engine import DIGITS as KEPT, PEAKS, SHOWN
 
-USUAL = {'turbo': 94.8, 'compressor': 63.0, 'vanes': 77.0, 'air': 78.0, 'cooler': 89.0, 'exhaust': 2.0, 'filter': .56, 'fluid': 72.5, 'rail': 210,
-         'line': 158.0}
+USUAL = {'turbo': 94.8, 'compressor': 63.0, 'vanes': 77.0, 'air': 78.0, 'cooler': 89.0, 'exhaust': 2.0, 'filter': .56, 'fluid': 72.5, 'rail': 370,
+         'line': 158.0, 'converter': 12.0}
 # The least change worth a word
-LEAST = {'turbo': .5, 'compressor': 1.5, 'vanes': 1, 'air': 2, 'cooler': 1.5, 'exhaust': .08, 'filter': .05, 'fluid': 2, 'rail': 50, 'line': 2}
+LEAST = {'turbo': .5, 'compressor': 1.5, 'vanes': 1, 'air': 3, 'cooler': 1.5, 'exhaust': .08, 'filter': .05, 'fluid': 2, 'rail': 100, 'line': 2, 'converter': 5}
 MOMENT = {'rpm': 2600, 'mph': 60, 'boost': 25.0, 'turbo': 108.0, 'vanes': 50, 'exhaust': 32.0, 'asked': 28000, 'rail': 27800, 'exhaustF': 380, 'timing': 12.0,
           'airFuel': 21.0}
 
@@ -37,12 +37,17 @@ def one(number, kept=None, step=0, outside=45, cleaning=0, on=None, **values):
                                    'whole': {'outsideF': outside}})
 
 
-def page(*lines) -> dict:
-  return overview(ready(*lines))
+def page(*lines, entries=()) -> dict:
+  return overview(ready(*lines), entries)
 
 
-def system(key, *lines) -> dict:
-  return next(item for item in page(*lines)['systems'] if item['id'] == key)
+def system(key, *lines, entries=()) -> dict:
+  return next(item for item in page(*lines, entries=entries)['systems'] if item['id'] == key)
+
+
+def verdicts(values, least=1.5) -> str:
+  """After each value: s for same, m for more, l for less, a dot for too early."""
+  return ''.join((judge(values[:end], least)['verdict'] or '.')[0] for end in range(1, len(values) + 1))
 
 
 class SystemTest(unittest.TestCase):
@@ -57,20 +62,19 @@ class SystemTest(unittest.TestCase):
     self.assertEqual((result['plugged'], result['drives'], result['seconds'], result['locked']), (True, 40, 40000, 98.0))
 
   def test_too_few_drives_say_nothing(self):
-    for count in (1, 10, 11, 19, 20):
+    for count in (1, 10, 11, 19, 20, 24, 25):
       for item in page(*(one(number) for number in range(count)))['systems']:
-        self.assertEqual(item['verdict'] is None, count < 20, count)
-        self.assertEqual(item['usual'] is None, count <= 10, count)
-        self.assertEqual((item['value'] is None, item['change'] is None), (False, item['verdict'] is None))
+        early = count < (20 if item['id'] == 'filter' else 25)
+        self.assertEqual([item[key] is None for key in ('verdict', 'usual', 'first', 'change', 'value')], [early] * 4 + [False], (item['id'], count))
 
   def test_a_drive_with_too_few_looks_does_not_count(self):
     for key in SYSTEMS:
-      looks = {'exhaust': 20, 'filter': 20, 'fluid': 60, 'rail': 60}.get(key, 15)
+      looks = {'exhaust': 20, 'filter': 20, 'fluid': 60, 'rail': 10, 'converter': 30}.get(key, 15)
       for count in (looks - 1, looks):
         self.assertEqual(key in parse_engine(heard(looks=count))['systems'], count >= looks)
     old = [one(number) for number in range(30)]
     item = system('turbo', *old, one(30, turbo=None), one(31, turbo=None))
-    self.assertEqual((item['day'], item['drive'], item['drives']), ('2026-11-03', name(29), 30))  # the last one that knows it
+    self.assertEqual((item['day'], item['drive'], item['drives'], item['silent']), ('2026-11-03', name(29), 30, None))  # the last one that knows it
     self.assertIsNone(system('turbo', *(one(number, turbo=None) for number in range(30)))['value'])
 
   def test_what_changed_and_by_how_much(self):
@@ -84,8 +88,112 @@ class SystemTest(unittest.TestCase):
         self.assertAlmostEqual(item['change'], sign * (least + usual * .02), delta=max(usual * .003, 10 ** -DIGITS[key] * .06))
         self.assertEqual(lately(sign * least * .9)['verdict'], 'same', f'{key}: too little to be worth a word')
         flat = [usual] * 30 + [usual + sign * least * 1.1] * LAST  # and outside of all there was before
-        self.assertEqual(change(flat, SYSTEMS[key][1])[0], word, key)
-        self.assertEqual(change([usual] * 30 + [usual + sign * least * .9] * LAST, SYSTEMS[key][1])[0], 'same', key)
+        self.assertEqual(judge(flat, SYSTEMS[key][1])['verdict'], word, key)
+        self.assertEqual(judge([usual] * 30 + [usual + sign * least * .9] * LAST, SYSTEMS[key][1])['verdict'], 'same', key)
+
+  def test_a_fault_that_stays_is_told_as_long_as_it_stays(self):
+    """What it is compared with never takes the fault in, however long that goes on, whether it came after thirty drives or after ninety."""
+    usual = [89 + .1 * (number % 7) for number in range(100)]
+    for start in (30, 90):
+      found = verdicts(usual[:start] + [80.0] * 400)
+      self.assertEqual(found, '.' * 24 + 's' * (start - 20) + 'l' * 396)
+    item = system('cooler', *(one(number) for number in range(40)), *(one(40 + number, cooler=80.0) for number in range(60)))
+    self.assertEqual((item['verdict'], item['since'], item['usual']), ('less', '2026-11-14', [89, 89]))
+    self.assertEqual(item['first'], {'drives': 35, 'from': '2026-10-05', 'until': '2026-11-08'})  # none since it was told
+    # Gone again: then it is as it was, and the range goes on to sixty and stays there.
+    after = [*(one(number) for number in range(40)), *(one(40 + number, cooler=80.0) for number in range(20)), *(one(60 + number) for number in range(90))]
+    item = system('cooler', *after)
+    self.assertEqual((item['verdict'], item['since'], item['first']['drives']), ('same', None, 60))
+
+  def test_a_slow_change_is_told(self):
+    """A tenth in 300 drives, too slow for a range that moves along."""
+    pick = random.Random(4)
+    found = verdicts([89 - 9 * number / 300 + pick.gauss(0, 1.5) for number in range(400)])
+    self.assertEqual(set(found[:80]), {'.', 's'})
+    self.assertEqual(set(found[250:]), {'l'})
+
+  def test_which_sixty(self):
+    values = [float(number % 20) for number in range(200)]
+    self.assertEqual(judge(values, 1)['usual'], list(range(60)))
+    self.assertEqual(judge(values[:25], 1)['usual'], list(range(15)))
+    self.assertEqual(judge(values[:24], 1)['usual'], [])
+    found = judge([10.0] * 50 + [12.0] * 3 + [10.0] * 3 + [12.0] * 9, 1)
+    self.assertEqual((found['verdict'], found['since'], found['change']), ('more', 50, 2.0))
+
+  def test_a_line_without_new_values(self):
+    """A part that gives none any more is not as always. Short drives often have none, so they don't count."""
+    old = [one(number) for number in range(40)]
+    for count, miles, silent in ((7, 10.0, None), (8, 8.0, 8), (30, 10.0, 30), (30, 7.9, None)):
+      rest = [one(40 + number, fluid=None) | {'miles': miles} for number in range(count)]
+      item = system('fluid', *old, *rest)
+      self.assertEqual((item['silent'], item['day']), (silent, '2026-11-13'), (count, miles))
+      self.assertIsNone(system('turbo', *old, *rest)['silent'])
+    self.assertIsNone(system('fluid', *old, *rest, one(80))['silent'])  # and there it is again
+    unplugged = [one(40 + number, {'seconds': 0}) for number in range(30)]
+    self.assertEqual({item['silent'] for item in page(*old, *unplugged)['systems']}, {None})
+    self.assertIsNone(system('fluid', *(one(number, fluid=None) for number in range(30)))['silent'])  # never had one: that says "nothing yet"
+    item = system('filter', *old, *(one(40 + number, filter=None, step=2) for number in range(45)))
+    self.assertEqual((item['silent'], item['neverEmpty']), (45, None))  # one reason is enough
+
+  def test_a_filter_takes_fewer_drives(self):
+    """Only one drive in four has it empty."""
+    some = lambda count, **now: [one(number, step=2 * (number % 4 > 0), **now) for number in range(count)]  # noqa: E731
+    for count, drives, verdict in ((73, 19, None), (77, 20, 'same')):
+      item = system('filter', *some(count))
+      self.assertEqual((item['drives'], item['verdict'], item['takes']), (drives, verdict, 20))
+    self.assertEqual({key: system(key, one(1))['takes'] for key in SYSTEMS}, dict.fromkeys(SYSTEMS, 25) | {'filter': 20})
+    # A fifth tighter for good, after forty drives: ten with it empty.
+    item = system('filter', *some(40), *(one(40 + number, step=2 * (number % 4 > 0), filter=.56 * 1.2) for number in range(40)))
+    self.assertEqual((item['verdict'], item['since'], item['first']['drives']), ('more', '2026-11-14', 10))
+
+  def test_a_filter_that_is_never_empty(self):
+    old = [one(number) for number in range(30)]
+    for count, found in ((39, None), (40, {'drives': 40, 'since': '2026-11-03'})):
+      item = system('filter', *old, *(one(30 + number, step=2) for number in range(count)))
+      self.assertEqual((item['neverEmpty'], item['silent']), (found, None))
+    self.assertIsNone(system('turbo', *old, *(one(30 + number, step=2) for number in range(40)))['neverEmpty'])
+
+  def test_other_weather_than_in_the_first_drives(self):
+    first = [one(number, outside=30 + number % 21) for number in range(50)]  # 30 to 50 F
+    for key, value, word, outside, other, enough in (
+        # Fresh air, six points more: it takes 34 degrees to make that.
+        ('air', 84, 'more', 45, None, False), ('air', 84, 'more', 55, None, False), ('air', 84, 'more', 56, 'warmer', False),
+        ('air', 84, 'more', 72, 'warmer', False),
+        ('air', 84, 'more', 75, 'warmer', True), ('air', 84, 'more', 25, None, False), ('air', 84, 'more', 5, 'colder', False),
+        ('air', 72, 'less', 75, 'warmer', False), ('air', 72, 'less', 5, 'colder', True), ('air', 81.1, 'more', 58, 'warmer', True),
+        # A cooler that lets heat through isn't the weather, at no temperature.
+        ('cooler', 80, 'less', 95, 'warmer', False), ('cooler', 80, 'less', 0, 'colder', False)):
+      item = system(key, *first, *(one(50 + number, outside=outside, **{key: value}) for number in range(12)))
+      self.assertEqual(item['verdict'], word)
+      self.assertEqual(item['weather'], {'low': 30, 'high': 50, 'now': outside, 'other': other, 'enough': enough}, (key, value, outside))
+    self.assertIsNone(system('air', *first, *(one(50 + number, outside=None) for number in range(12)))['weather'])
+    self.assertEqual(set(engine.WEATHER), set(SYSTEMS))
+
+  def test_weather_can_be_enough_inside_of_what_it_was(self):
+    wide = [one(number, outside=10 + number * 13 % 61) for number in range(61)]  # 10 to 70 F, the middle 40
+    item = system('air', *wide, *(one(61 + number, outside=68, air=82.0) for number in range(12)))
+    self.assertEqual((item['verdict'], item['weather']), ('more', {'low': 10, 'high': 70, 'now': 68, 'other': 'warmer', 'enough': True}))
+
+  def test_the_converter_was_locked_in_the_last_ten(self):
+    slipping = [one(number) for number in range(50)]
+    for item in slipping[40:]:
+      item['truck']['engine']['locked'] = [30, 100]
+    self.assertEqual(page(*slipping)['locked'], 30)
+
+  def test_an_entry_in_the_service_log_starts_a_line_anew(self):
+    entry = lambda text, day: {'name': text, 'day': day}  # noqa: E731
+    lines = [*(one(number, cooler=80.0) for number in range(40)), *(one(40 + number) for number in range(30))]  # a new one on November 13
+    self.assertEqual(system('cooler', *lines)['verdict'], 'more')
+    for text in ('Charge cooler', 'charge COOLER'):
+      item = system('cooler', *lines, entries=[entry(text, '2026-10-20'), entry(text, '2026-11-13'), entry(text, '2026-11-01')])
+      self.assertEqual((item['verdict'], item['drives'], item['anew'], len(item['points'])), ('same', 30, '2026-11-13', 70))
+      self.assertEqual(item['first'], {'drives': 20, 'from': '2026-11-14', 'until': '2026-12-03'})
+      self.assertEqual([own for _, _, own in item['points']], [False] * 40 + [True] * 30)
+    item = system('cooler', *lines, entries=[entry('Charge cooler', '2026-12-01')])
+    self.assertEqual((item['verdict'], item['usual'], item['drives'], item['value']), (None, None, 12, system('cooler', *lines)['value']))
+    for other in ('Transmission fluid and filters', 'Fuel filters', 'Cooler', 'Turbo speed'):
+      self.assertEqual(system('cooler', *lines, entries=[entry(other, '2026-11-13')])['verdict'], 'more')
+    self.assertIsNone(system('line', *lines, entries=[entry('Transmission fluid and filters', '2026-11-13')])['anew'])
 
   def test_one_odd_drive_is_no_change(self):
     for odd in range(30, 40):
@@ -100,9 +208,9 @@ class SystemTest(unittest.TestCase):
     pick, words = random.Random(3), 0
     for _ in range(100):
       values = [round(pick.gauss(89, 1.9), 1) for _ in range(40)]
-      words += change(values, SYSTEMS['cooler'][1])[0] != 'same'
+      words += judge(values, SYSTEMS['cooler'][1])['verdict'] != 'same'
     self.assertLessEqual(words, 3)
-    spread = [one(number, vanes=50.0 + number) for number in range(41)]  # forty before the newest: 50 to 89
+    spread = [one(number, vanes=50.0 + number * 7 % 40) for number in range(50)]  # the forty before the last ten: 50 to 89
     self.assertEqual(system('vanes', *spread)['usual'], [52, 87])
     values = list(range(101))
     self.assertEqual([percentile(values, share) for share in (0, .05, .5, .95, 1)], [0, 5, 50, 95, 100])
@@ -119,26 +227,27 @@ class SystemTest(unittest.TestCase):
 
   def test_only_an_empty_filter_is_compared(self):
     def months(last):
-      """Three times the filter fills up, from .56 to .80, and is cleaned."""
+      """Four times the filter fills up, from .56 to .80, and is cleaned."""
       found, number = [], 0
-      for cycle in range(3):
+      for cycle in range(4):
         for step, psi in ((0, .56), (0, .57), (0, .55), (0, .56), (0, .58), (0, .55), (0, .56), (1, .63), (2, .68), (3, .75), (4, .80)):
-          found.append(one(number, step=step, filter=psi if cycle < 2 or step else last))
+          found.append(one(number, step=step, filter=psi if cycle < 3 or step else last))
           number += 1
-        if cycle < 2:
+        if cycle < 3:
           found.append(one(number, step=2, cleaning=1800, filter=None))
           number += 1
       return found
     drives = months(.56)
     item = system('filter', *drives)
-    self.assertEqual((item['drives'], item['verdict'], len(item['points'])), (21, 'same', 33))
+    self.assertEqual((item['drives'], item['verdict'], len(item['points'])), (28, 'same', 44))
     self.assertEqual(item['usual'], [.55, .58])
+    self.assertEqual(item['first'], {'drives': 18, 'from': '2026-10-05', 'until': '2026-11-01'})
     self.assertEqual(item['value'], .8)  # the newest drive, filling up: that is no change
     self.assertEqual([own for _, _, own in item['points'][-5:]], [True, False, False, False, False])
     result = page(*drives)
-    self.assertEqual([(own['psi'], own['drives']) for own in result['cycles']], [(.56, 7), (.56, 7), (.56, 7)])
+    self.assertEqual([(own['psi'], own['drives']) for own in result['cycles']], [(.56, 7)] * 4)
     self.assertEqual([own['day'] for own in result['cycles']], [None, *result['cleanings']])
-    self.assertEqual(len(result['cleanings']), 2)
+    self.assertEqual(len(result['cleanings']), 3)
     self.assertEqual(system('filter', *months(.70))['verdict'], 'more')  # what stays in it for good: seven of the last ten empty drives
     self.assertEqual(page(*months(.70))['cycles'][-1]['psi'], .7)
     self.assertEqual(cycles(ready()), [])
@@ -215,18 +324,22 @@ class DriveTest(unittest.TestCase):
     self.assertIsNotNone(node, 'Node.js is required')
     many = [one(number, step=number % 4, cleaning=1800 * (number % 12 == 11)) for number in range(60)]
     pages = [page(), page(line(0)), page(one(0, {'seconds': 0})), page(one(0, {'seconds': 5})), page(*many), page(*many, one(60, {'seconds': 0})),
-             page(*many[:5]),
+             page(*many[:5]), page(*many, *(one(60 + number, outside=90, cooler=70.0, fluid=None, step=2) for number in range(50))),
+             page(*many, entries=[{'name': 'Turbo speed', 'day': '2026-10-20'}]),
              page(one(0, {'seconds': 9, 'systems': {'turbo': [94.8, 20]}, 'pull': {}, 'cruise': {'looks': 99}, 'locked': [0, 0]}))]
-    self.assertEqual([len(found['cleanings']) for found in pages], [0, 0, 0, 0, 5, 5, 0, 0])
+    self.assertEqual([len(found['cleanings']) for found in pages], [0, 0, 0, 0, 5, 5, 0, 5, 5, 0])
     script = """
 import { readFileSync } from 'node:fs'
-import { validEngine } from './web/js/engine.js'
-for (const engine of JSON.parse(readFileSync(0, 'utf8')))
+import { NAMES, validEngine } from './web/js/engine.js'
+const { names, pages } = JSON.parse(readFileSync(0, 'utf8'))
+for (const [id, name] of Object.entries(names)) if (NAMES[id].name !== name) { console.log(id); process.exit(1) }
+for (const engine of pages)
   if (!validEngine({ schemaVersion: 1, state: 'ready', pending: 0, since: '2026-10-05', until: '2026-10-05', engine })) {
     console.log(JSON.stringify(engine))
     process.exit(1)
   }"""
-    result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(engine.__file__).parent, input=json.dumps(pages, allow_nan=False),
+    result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(engine.__file__).parent,
+                            input=json.dumps({'names': NAMES, 'pages': pages}, allow_nan=False),
                             capture_output=True, text=True, timeout=60)
     self.assertEqual(result.returncode, 0, result.stdout[:1500] + result.stderr[:1500])
 
@@ -246,6 +359,8 @@ for (const engine of JSON.parse(readFileSync(0, 'utf8')))
   def test_both_sides_know_the_same_values(self):
     self.assertEqual(set(SYSTEMS), set(KEPT))
     self.assertEqual(set(DIGITS), set(KEPT))
+    self.assertEqual(list(NAMES), list(SYSTEMS))
+    self.assertFalse(set(NAMES.values()) & set(service_log.NAMES.values()))  # the usual work starts nothing anew
     self.assertEqual(set(engine.MOMENT), set(SHOWN) | {'airFuel'})
     self.assertEqual(engine.PEAKS, tuple(PEAKS))
 

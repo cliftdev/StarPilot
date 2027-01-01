@@ -810,7 +810,8 @@ class TruckPages:
                   self._year(records, year, zone, today) if name == 'year' else self._routes(trips) if name == 'routes' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else
                   cold_overview(trips, _weeks(trips, today), COLD_COOLANT_F) if name == 'coldstarts' else
-                  self._hills(trips, zone) if name == 'hills' else engine_overview(trips) if name == 'engine' else self._trailers(trips))
+                  self._hills(trips, zone) if name == 'hills' else
+                  engine_overview(trips, self.services.entries()) if name == 'engine' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key] | (ONLY_HERE if name == 'routes' else {})
 
@@ -941,7 +942,7 @@ class TruckPages:
           entry = self.services.add(self.services.work(payload['job'], payload['name']), *content)
         else:
           entry = self.services.edit(payload['entry'], payload['name'], *content, payload['before'])
-      self.made = {key: value for key, value in self.made.items() if key[0] != 'service'}
+      self.made = {key: value for key, value in self.made.items() if key[0] not in ('service', 'engine')}  # a repair starts a line of Engine anew
     return {'saved': True, 'entry': entry}
 
   def check(self, payload) -> dict:

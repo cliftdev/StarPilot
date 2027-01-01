@@ -2,6 +2,7 @@
 .gx-facts .is-usual-band { fill: var(--band); opacity: .55; }
 .gx-facts.gx-trips > .gx-engine__systems { gap: 0; }
 .gx-engine__systems > header { padding-bottom: 8px; }
+.gx-engine__systems > header span { white-space: nowrap; }
 .gx-engine__systems > button { display: grid; grid-template-columns: minmax(0, 1fr) 84px 82px; align-items: center; gap: 10px; min-height: 58px; padding: 7px 0; border: 0; border-top: 1px solid var(--glass-border);
   background: none; color: var(--on-surface-variant); font: inherit; text-align: left; cursor: pointer; }
 .gx-engine__systems > button strong { display: block; color: var(--on-surface); font-size: 16px; line-height: 1.25; }

@@ -7,9 +7,10 @@ The answers were checked on 93 recorded drives (26 hours): speed, engine speed, 
 messages, the temperatures against each other after a night, pressures with the engine off against the air's.
 
 What is kept of a drive, always sums and peaks, never a list of moments:
-- systems: ten values, each only from moments that are alike, so that one drive can be compared with another. While the filter cleans itself the
+- systems: eleven values, each only from moments that are alike, so that one drive can be compared with another. While the filter cleans itself the
   engine runs in another way (vanes open, no exhaust gas sent back), so those minutes never count. How far the middle of a drive is from that
-  of another, by chance: turbo 0.4%, vanes 1.2%, cooler 2%, fresh air 2.5%, compressor 3%, exhaust pressure 4%, filter 8% at the same load, rail 40 psi.
+  of another, by chance: turbo 0.4%, vanes 1.2%, cooler 2%, fresh air 2.5%, compressor 3%, exhaust pressure 4%, filter 8% at the same load, rail
+  100 psi, converter 1.6 rpm.
 - pull: the two seconds with the most fuel. Not with the most horsepower: in a gear change the torque and the engine's speed don't belong together
   for a moment, and that would always win.
 - cruise: the same values at a steady 65 to 75 mph. peaks: the highest of the drive.
@@ -46,12 +47,16 @@ HELD_LOOKS, HELD_BOOST = 6, 1.5  # the air's temperatures follow slowly: boost w
 TURBO_BOOST, TURBO_AIR = 8.0, (1.6, 1.95)  # psi; air for each turn of the wheel: the same place on the compressor's map
 CRUISE_RPM, CRUISE_BOOST = (1500, 1750), (4.0, 8.0)  # for the vanes, the fresh air and the exhaust pressure
 COOLER_MPH, COOLER_BOOST = (60, 80), 6.0
-RAIL_PSI, RAIL_STEADY_PSI = 15_000, 300
+RAIL_PSI, RAIL_STEADY_PSI = 22_000, 600  # under load, where a filter that clogs shows first. While cruising the engine asks for about 15,000
 FILTER_MPH, FILTER_AIR, FILTER_F = 55, (100 * LB_PER_MIN, 200 * LB_PER_MIN), (330, 400)  # the pressure also follows the heat of the gas
 FILTER_SHOWN_AIR = 20  # lb/min: what the filter's pressure is shown for
 LINE_LBFT, LOCKED_RPM = 400, 25
 LOCKED_MPH = 50
-FLUID_PSI = 28  # less, over the air's: the pump is off or still filling the line
+# In a gear change the converter opens, then the slip isn't steady. 46 of 15,000 looks still are of an open one, so none counts for more than 200.
+SLIP_LBFT, SLIP_STEADY_RPM, SLIP_MOST_RPM = 300, 20, 200
+# The DEF pump waits for a hot exhaust. After a minute of that it was on in all of 56,000 looks. The fluid freezes at 12 F, then it waits longer.
+FLUID_F, FLUID_LOOKS, FLUID_OUTSIDE_F = 300, 120, 20
+LEAST_AIR_PSI = 7  # of 19,000 feet: less is no answer about the air
 CRUISE_MPH = 65, 75
 # The turbo's speed is shown as if it always made the same pressure out of the same air: 20 psi at 77 F and 5,000 feet.
 GAS, HEATS = 287.05, .2857  # of air: J/kg K, and (k - 1) / k
@@ -62,7 +67,7 @@ DIESEL_KG_PER_LITER = .8412
 PULL_LOOKS, PULL_LITERS_PER_HOUR = 4, 20.0
 SHOWN = {'rpm': 0, 'mph': 0, 'boost': 1, 'turbo': 1, 'vanes': 0, 'exhaust': 1, 'asked': 0, 'rail': 0, 'exhaustF': 0, 'timing': 1}
 PEAKS = {'boost': 1, 'turbo': 1, 'exhaust': 1, 'rail': 0, 'exhaustF': 0}
-DIGITS = {'turbo': 2, 'compressor': 1, 'vanes': 1, 'air': 1, 'cooler': 1, 'exhaust': 3, 'filter': 3, 'fluid': 1, 'rail': 0, 'line': 1}
+DIGITS = {'turbo': 2, 'compressor': 1, 'vanes': 1, 'air': 1, 'cooler': 1, 'exhaust': 3, 'filter': 3, 'fluid': 1, 'rail': 0, 'line': 1, 'converter': 1}
 
 
 def kelvin(fahrenheit: float) -> float:
@@ -112,6 +117,7 @@ class Engine:
     self.sums: dict[str, list[float]] = {}
     self.cruise: dict[str, list[float]] = {}
     self.locked = [0, 0]
+    self.hot = 0  # looks with a hot exhaust
     self.peaks: dict[str, float] = {}
     self.window: deque[tuple[dict[str, float], float, float | None, bool | None]] = deque(maxlen=PULL_LOOKS)
     self.hardest, self.pull = PULL_LITERS_PER_HOUR, None
@@ -133,6 +139,8 @@ class Engine:
     (seconds, burned), complete = self.burned, self.complete
     self.looked, self.burned, self.complete = stamp, [0.0, 0.0], True
     now = {name: value for name, (at, value) in self.values.items() if abs(stamp - at) <= FRESH_NS}
+    if now.get('outsidePsi', LEAST_AIR_PSI) < LEAST_AIR_PSI:
+      del now['outsidePsi']
     if not now or passed is None or not 0 < passed <= FRESH_NS:
       self.before = {}
       self.held.clear()
@@ -165,30 +173,36 @@ class Engine:
       if (value := get(name)) is not None and value > self.peaks.get(name, -1e9):
         self.peaks[name] = value
     rpm, mph, boost, turbo, vanes, air, outside, slip = map(get, ('rpm', 'mph', 'boost', 'turbo', 'vanes', 'air', 'outsidePsi', 'slip'))
+    warm = (truck['coolantF'] or 0) >= WARM_F
+    gas = get('exhaustF')
+    self.hot += warm and gas is not None and gas > FLUID_F
+    torque, line = truck['torqueLbFt'] or 0, get('line')
+    now['torque'] = torque
+    if cleaning is not False:
+      return
     if mph is not None and slip is not None and mph > LOCKED_MPH:
       self.locked[0] += abs(slip) < LOCKED_RPM
       self.locked[1] += 1
-    torque, line = truck['torqueLbFt'] or 0, get('line')
-    now['torque'] = torque
+      if torque > SLIP_LBFT and abs(slip - before('slip', 1e9)) < SLIP_STEADY_RPM:
+        self._add('converter', min(abs(slip), SLIP_MOST_RPM))
     # The pressure follows the torque, so that has to have been there half a second ago as well.
     if line is not None and slip is not None and min(torque, before('torque', 0)) > LINE_LBFT and abs(slip) < LOCKED_RPM and mph is not None and mph > 20:
       self._add('line', line)
-    fluid = get('fluid')
-    if fluid is not None and outside is not None and fluid - outside > FLUID_PSI:
-      self._add('fluid', fluid - outside)
-    if cleaning is not False:
-      return
-    asked, rail, asked_before = get('asked'), get('rail'), before('asked')
-    if asked is not None and rail is not None and asked_before is not None and asked > RAIL_PSI and abs(asked - asked_before) < RAIL_STEADY_PSI:
+    fluid, outside_f = get('fluid'), get('outsideF')
+    if fluid is not None and outside is not None and self.hot > FLUID_LOOKS and warm and gas is not None and gas > FLUID_F and \
+       outside_f is not None and outside_f > FLUID_OUTSIDE_F:
+      self._add('fluid', max(0, fluid - outside))
+    asked, rail = get('asked'), get('rail')
+    if asked is not None and rail is not None and asked > RAIL_PSI and abs(asked - before('asked', 1e9)) < RAIL_STEADY_PSI:
       self._add('rail', asked - rail)
-    if (truck['coolantF'] or 0) < WARM_F or mph is None:
+    if not warm or mph is None:
       return
-    if (pressure := get('filter')) is not None and (gas := get('exhaustF')) is not None and air is not None and mph > FILTER_MPH and \
+    if (pressure := get('filter')) is not None and gas is not None and air is not None and mph > FILTER_MPH and \
        FILTER_AIR[0] < air < FILTER_AIR[1] and FILTER_F[0] < gas < FILTER_F[1]:
       self._add('filter', pressure / air * FILTER_SHOWN_AIR)
     if boost is None or outside is None:
       return
-    density, compressed, cooled, outside_f = map(get, ('density', 'compressedF', 'cooledF', 'outsideF'))
+    density, compressed, cooled = map(get, ('density', 'compressedF', 'cooledF'))
     inlet = outside * KPA_PER_PSI * 1000 / GAS / density if density else None
     work = head(1 + boost / outside, inlet) if inlet is not None and boost > 0 else None
     if len(self.held) == HELD_LOOKS and all(abs(boost - other) < HELD_BOOST for other in self.held):
