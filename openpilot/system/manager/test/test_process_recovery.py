@@ -189,7 +189,7 @@ class TestProcessRecovery(unittest.TestCase):
     self.step(p, started=False)
     self.assertEqual((p.restart_at, p.restart_failures > 5), (waiting, True))  # parking changes nothing for the others
 
-  def test_learner_recovers_with_backoff_onroad_and_parked(self):
+  def test_learner_recovers_with_backoff_onroad_and_never_runs_parked(self):
     from openpilot.system.manager.process_config import managed_processes
     configured = managed_processes["steerlearnerd"]
     self.assertTrue(configured.restart_on_exit)
@@ -212,12 +212,14 @@ class TestProcessRecovery(unittest.TestCase):
     self.step(p, started=False)
     self.now += 60
     self.step(p, started=False)
-    self.assertIsNotNone(p.proc)
-    self.step(p, started=False, ignored=[configured.name])
-    self.assertTrue(p.shutting_down)
+    self.assertIsNone(p.proc)  # it would analyze the last drives and may save a steering change
+    self.assertEqual(p.restart_at, 0)
+    self.step(p)  # the next drive
     assert isinstance(p.proc, Child)
+    self.step(p, ignored=[configured.name])
+    self.assertTrue(p.shutting_down)
     p.proc.exitcode = 0
-    self.step(p, started=False, ignored=[configured.name])
+    self.step(p, ignored=[configured.name])
     self.assertIsNone(p.proc)
     self.assertEqual(p.restart_at, 0)
 

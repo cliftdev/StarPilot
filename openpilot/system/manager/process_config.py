@@ -80,7 +80,9 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def steering_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not started:
-    return True  # Parked route analysis; current preference is checked before any tune write.
+    # StarPilot analyzes the last drives here and may save small steering changes for the next one. The driver of this truck wants none that
+    # nobody asked about, so it doesn't run while parked. While driving it does as before: card and controls read its message.
+    return False
   from openpilot.starpilot.lateral.learning_preferences import read_preference
 
   preference = read_preference(params, CP)
