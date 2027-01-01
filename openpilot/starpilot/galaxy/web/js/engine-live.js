@@ -1,5 +1,6 @@
 // The Dashboard's page Engine: what the gauge in the OBD port asks the engine, live. Seven numbers, each with its place between the least and the most this truck has shown.
-// The gray band is what was usual at the same power (engine_live.py). Nothing changes color, whatever a number does: this is only for looking.
+// The gray band is what was usual on earlier drives, for most of them at the same power: engine_live.py says what for each, and when there is none.
+// Nothing changes color, whatever a number does: this is only for looking.
 const known = value => value !== null && value !== undefined
 // to: the most in 93 recorded drives. Only the transmission goes over it, to 248 psi for a moment in reverse; then the mark stays at the end. The exhaust was 519 °F at the most:
 // some room is left above that.
@@ -14,7 +15,7 @@ export const TILES = [
   { id: "transmissionF", name: "Trans temp", unit: "°F", from: 50, to: 200 },
 ]
 const number = value => value === null || Number.isFinite(value)
-export const validEngineLive = value => value === null || Boolean(value) && [true, false, null].includes(value.heard) && number(value.power) && Boolean(value.values) && number(value.values.asked) && Boolean(value.usual) &&
+export const validEngineLive = value => value === null || Boolean(value) && [true, false, null].includes(value.heard) && Boolean(value.values) && number(value.values.asked) && Boolean(value.usual) &&
   TILES.every(({ id }) => number(value.values[id]) && (value.usual[id] === null || Array.isArray(value.usual[id]) && value.usual[id].length === 2 && value.usual[id].every(Number.isFinite) && value.usual[id][0] <= value.usual[id][1]))
 
 export function tiles(engine) {
@@ -36,8 +37,7 @@ export const EngineLive = {
     silent() { return !this.note && this.engine?.heard === false },
     line() {
       if (this.note) return this.note
-      if (!this.engine?.heard) return "Listening for the gauge"
-      return known(this.engine.power) ? `Gray: usual at ${this.engine.power} hp` : "Gray: usual"
+      return this.engine?.heard ? "Gray: usual on earlier drives" : "Listening for the gauge"
     },
   },
   mounted() { this.$emit("seen", true) },

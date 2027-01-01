@@ -6,17 +6,20 @@ questions aren't needed. Without the gauge there are no answers, and the page sa
 
 Behind each number is what was usual: where nine in ten moments of 93 recorded drives lay (26 hours, 23 to 102 F outside, without filter
 cleanings). One range for the whole drive would say nothing: of the moments over 200 hp not one in a hundred would lie in that of boost or turbo. So:
-- boost, turbo, exhaust and transmission pressure: at the same power, the mean of the last two seconds. Of drives that were left out of the table 87
-  to 94% lie in it once the engine is warm, over 200 hp 86 to 91%. In the second after a kick on the pedal only 55 to 76%: the turbo needs that long.
-- fuel rail: around what the engine asks for right then. 90% lie in it, over 200 hp 87%.
+- boost, turbo, exhaust and transmission pressure: at the same power, the mean of the last two seconds. In the second after a kick on the pedal only
+  55 to 76% lie in it: the turbo needs that long.
+- fuel rail: around what the engine asks for right then.
 - exhaust temperature: at the same power over the last 30 seconds, because this sensor lags: of spans from 2 seconds to 5 minutes that one gave the
-  narrowest range. Of left-out drives 93% lie in it, over 200 hp 91%, on a cold engine 79%. Over 170 hp for so long there were only 9 drives, so
-  then it has none.
+  narrowest range. Over 170 hp for so long there were only 9 drives, so then it has none.
 - transmission temperature: what it was after a quarter of an hour. A cold one lies under it.
 It is the exhaust behind the turbo, 519 F at the most. The one before it, which gauges call EGT, comes from a sensor of their own and isn't on the
 truck's network.
-While the filter cleans itself the vanes stay open: then only 36% of the pressures before the turbo and 72% of the temperatures behind it would lie
-in their ranges, so they have none.
+Some have no range where it wouldn't be true. Tried with drives that were left out of the table:
+- Everything around the turbo while the filter cleans itself (the vanes stay open: 36 to 82% would lie in it) and in thin air, under 85 kPa, about
+  4,900 feet (52 to 70%, from two drives up to 7,400 feet). In a hard pull the air's pressure falls below that for a second or two in many drives, and
+  there the ranges hold (80 to 88%): so only when it was under it for 20 seconds.
+- Turbo speed and exhaust temperature under 140 F of coolant (59 and 76%).
+Of what is left 89 to 95% lie in the range, over 200 hp 85 to 93%.
 """
 
 from collections import deque
@@ -26,15 +29,22 @@ import threading
 
 from openpilot.cereal import log
 from openpilot.starpilot.galaxy.filter_live import CLEANING, FilterTruckLive, _Reader as _FilterReader
-from openpilot.starpilot.galaxy.truck_engine import ANSWERS, answer
-from openpilot.starpilot.galaxy.truck_live import CLIENT_IDLE_S, MAX_EVENTS, _places, _start, boot_ns
+from openpilot.starpilot.galaxy.truck_engine import ANSWERS, LEAST_AIR_PSI, answer
+from openpilot.starpilot.galaxy.truck_live import CLIENT_IDLE_S, KPA_PER_PSI, MAX_EVENTS, _places, _start, boot_ns
 
 
 ADDRESS = ANSWERS[1].to_bytes(4, 'little')
-TRANSMISSION = bytes((5, 0x62, 0xb0, 0x10))  # degrees Fahrenheit x 64, the same as the truck's own 0x178
+# Degrees Fahrenheit, and so many steps in one. Read with a sign. Whether cold comes with one isn't proven, the coldest exhaust so far was 28 F. Without
+# a sign it would be far over the limit. The transmission's are the same as the truck's own 0x178.
+TEMPERATURES = {bytes((5, 0x62, 0xb0, 0x10)): ('transmissionF', 64), bytes((7, 0x62, 0xa0, 0xbd)): ('exhaustF', 1)}
+# What can't be is no value. The same as on the page after the drive (engine.MOMENT), then what the other sensors can say at all.
+LIMITS = {'boost': (-5, 80), 'turbo': (0, 200), 'exhaust': (-5, 200), 'asked': (0, 50_000), 'rail': (0, 50_000), 'exhaustF': (-60, 2000),
+          'beforeTurbo': (LEAST_AIR_PSI, 215), 'outsidePsi': (LEAST_AIR_PSI, 16), 'line': (0, 254), 'transmissionF': (-60, 400)}
 FRESH_NS = 1_500_000_000  # a round of the gauge takes .5 s, .6 at most. Older values are left out, never held.
 LISTEN_NS, SILENT_NS = 2_500_000_000, 5_000_000_000  # so long until it is said that nothing comes: at the start, and after the last answer
-POWER_ROWS, POWER_LEAST, LAG_ROWS = 20, 5, 300  # of power, ten a second: for most ranges, the least for them, and for the exhaust temperature
+POWER_NS, LAG_NS, POWER_LEAST = 2_000_000_000, 30_000_000_000, 5  # of power, ten a second: for most ranges, for the exhaust temperature, and how many at least
+THICK_PSI, THIN_NS = 84.5 / KPA_PER_PSI, 20_000_000_000  # the gauge says whole kPa
+WARM_F = 140
 
 WORD = 8
 MARK = ADDRESS + bytes((0, 0, ANSWERS[0], 0))  # address, time, bus and padding of an entry in the list of frames, then comes the pointer to its payload
@@ -54,6 +64,7 @@ USUAL = {
 }
 USUAL_EXHAUST_F = (88, 149, 227, 276, 310, 336, 339, 345, 339), (256, 287, 329, 360, 386, 410, 454, 471, 486)
 EXHAUST_MOST_HP = 170
+AROUND_TURBO = ('boost', 'turbo', 'exhaust', 'exhaustF')
 USUAL_RAIL = -930, 1080  # psi, against what is asked
 USUAL_TRANSMISSION_F = 144, 179
 DIGITS = {'boost': 1, 'turbo': 1, 'exhaust': 1, 'exhaustF': 0, 'rail': 0, 'asked': 0, 'line': 0, 'transmissionF': 0}
@@ -93,6 +104,24 @@ def answers_in(raw: bytes) -> tuple[int, list[bytes]] | None:
     return None
 
 
+def reading(data: bytes) -> tuple[str, float | None] | None:
+  """Name and value of an answer, without the value if that can't be. None for everything else that can be there."""
+  if (kind := TEMPERATURES.get(data[:4])) and len(data) > data[0]:
+    number = data[4:data[0] + 1]
+    name, value = kind[0], math.inf if number == b'\xff' * len(number) else int.from_bytes(number, 'big', signed=True) / kind[1]
+  elif (found := answer(data)) is not None:
+    name, value = found
+  else:
+    return None
+  low, high = LIMITS.get(name, (0, -1))  # of the others nothing is shown
+  return name, value if low <= value <= high else None
+
+
+def _mean(powers, since) -> float:
+  recent = [power for stamp, power in powers if stamp > since]
+  return sum(recent) / len(recent)
+
+
 class Listener:
   """The newest value of each kind with the time of its message. One for all phones: written by truck_live's worker, read by whoever asks."""
 
@@ -101,27 +130,32 @@ class Listener:
     self.forget()
 
   def forget(self):
+    """The key was off or nobody looked: what comes now begins anew."""
     self.mute()
     with self.lock:
-      self.powers: deque[float] = deque(maxlen=LAG_ROWS)
+      self.powers: deque[tuple[int, float]] = deque()  # with the time of each, without a hole, and one from before LAG_NS once there is one
 
   def mute(self):
     """No phone shows the page any more."""
     with self.lock:
-      self.values: dict[str, tuple[int, float]] = {}
+      self.values: dict[str, tuple[int, float | None]] = {}
       self.since = self.heard = None  # listening since, and the last answer that was understood
+      self.thick = None  # the last time the air wasn't thin
 
   def add_power(self, power: float | None):
     """The truck's own horsepower with each row of the Dashboard, whatever page it shows. So the range of the exhaust temperature is there at once."""
+    now = self.clock_ns()
     with self.lock:
-      if power is None:
+      if power is None or self.powers and now - self.powers[-1][0] > FRESH_NS:
         self.powers.clear()
-      else:
-        self.powers.append(power)
+      if power is not None:
+        self.powers.append((now, power))
+      while len(self.powers) > 1 and self.powers[1][0] <= now - LAG_NS:
+        self.powers.popleft()
 
   def read(self, messages, parse):
     """Raw `can` messages, the oldest first. The same one twice does no harm."""
-    found, now = {}, self.clock_ns()
+    found, now, heard, thick = {}, self.clock_ns(), None, None
     for message in messages:
       if ADDRESS not in message:
         continue
@@ -131,53 +165,62 @@ class Listener:
       if known[0] > now:
         continue  # one message in 26 recorded hours had a time a year ahead. It mustn't stand in for the answers before it.
       for data in known[1]:
-        value = ('transmissionF', (data[4] << 8 | data[5]) / 64) if data[:4] == TRANSMISSION and len(data) >= 6 else answer(data)
-        if value is not None:
-          found[value[0]] = known[0], value[1]
+        if (value := reading(data)) is None:
+          continue
+        heard, found[value[0]] = known[0], (known[0], value[1])
+        if value[0] == 'outsidePsi' and value[1] is not None and value[1] >= THICK_PSI:
+          thick = known[0]
     with self.lock:
       if self.since is None:
         self.since = now
       self.values.update(found)
-      if found:
-        self.heard = max(stamp for stamp, _ in found.values())
+      self.heard, self.thick = heard or self.heard, thick or self.thick
 
-  def now(self, cleaning: bool = False) -> dict:
+  def now(self, cleaning: bool = False, warm: bool = True) -> dict:
     """heard: whether answers come, None while it is too early to say. What isn't fresh is None, and so is its usual range."""
     now = self.clock_ns()
     with self.lock:
-      fresh = {name: value for name, (stamp, value) in self.values.items() if now - stamp <= FRESH_NS}
-      powers, since, heard = list(self.powers), self.since, self.heard
+      fresh = {name: value for name, (stamp, value) in self.values.items() if now - stamp <= FRESH_NS and value is not None}
+      powers, since, heard, thick = list(self.powers), self.since, self.heard, self.thick
     if heard is not None and now - heard <= SILENT_NS:
       heard = True
     else:
       heard = None if since is None or now - since < LISTEN_NS else False
     if 'beforeTurbo' in fresh and 'outsidePsi' in fresh:
-      fresh['exhaust'] = max(0.0, fresh['beforeTurbo'] - fresh['outsidePsi'])
-    power, ranges = None, {'transmissionF': list(USUAL_TRANSMISSION_F)}
-    if len(powers) >= POWER_LEAST:
-      power = sum(powers[-POWER_ROWS:]) / len(powers[-POWER_ROWS:])
+      over, (low, high) = fresh['beforeTurbo'] - fresh['outsidePsi'], LIMITS['exhaust']
+      if low <= over <= high:
+        fresh['exhaust'] = max(0.0, over)
+    ranges = {'transmissionF': list(USUAL_TRANSMISSION_F)}
+    if len(powers) >= POWER_LEAST and now - (last := powers[-1][0]) <= FRESH_NS:
+      power = _mean(powers, last - POWER_NS)
       ranges |= {name: usual(power, rows) for name, rows in USUAL.items()}
-    if len(powers) == LAG_ROWS and (long := sum(powers) / LAG_ROWS) <= EXHAUST_MOST_HP:
-      ranges['exhaustF'] = usual(long, USUAL_EXHAUST_F)
-    if cleaning:
-      ranges = {name: span for name, span in ranges.items() if name not in ('exhaust', 'exhaustF')}
+      if powers[0][0] <= last - LAG_NS and (long := _mean(powers, last - LAG_NS)) <= EXHAUST_MOST_HP:
+        ranges['exhaustF'] = usual(long, USUAL_EXHAUST_F)
+    untrue = AROUND_TURBO if cleaning or thick is None or now - thick > THIN_NS else () if warm else ('turbo', 'exhaustF')
+    ranges = {name: span for name, span in ranges.items() if name not in untrue}
     if 'asked' in fresh:
       ranges['rail'] = [round(fresh['asked'] + most) for most in USUAL_RAIL]
-    return {'heard': heard, 'power': None if power is None else round(power),
+    return {'heard': heard,
             'values': {name: round(fresh[name], digits or None) if name in fresh else None for name, digits in DIGITS.items()},
             'usual': {name: ranges.get(name) if name in fresh else None for name in DIGITS if name != 'asked'}}
 
 
 class _Reader(_FilterReader):
   def row(self):
-    known = len(self.seen)
+    known, listener = len(self.seen), self.truck.listener
     row = super().row()
-    self.truck.listener.add_power(row and row['horsepower'])
-    if self.truck.engine_wanted():
-      # Everything once more in the rare case that the oldest were dropped
-      self.truck.listener.read(self.seen[known:] if len(self.seen) < MAX_EVENTS else self.seen, self.messaging.log_from_bytes)
-    elif self.truck.listener.since is not None:
-      self.truck.listener.mute()
+    try:
+      if row is None:
+        listener.forget()
+      else:
+        listener.add_power(row['horsepower'])
+        if self.truck.engine_wanted():
+          # Everything once more in the rare case that the oldest were dropped
+          listener.read(self.seen[known:] if len(self.seen) < MAX_EVENTS else self.seen, self.messaging.log_from_bytes)
+        elif listener.since is not None:
+          listener.mute()
+    except Exception:
+      listener.mute()  # costs the page Engine its values and the rows nothing
     return row
 
   def forget(self):
@@ -199,4 +242,6 @@ class EngineTruckLive(FilterTruckLive):
   def engine(self) -> dict:
     """For a phone that shows the page Engine. Asking makes the reader look, so the first answer is a moment late."""
     self.engine_asked = self.clock()
-    return self.listener.now(cleaning=self.exhaust_filter()[1] == CLEANING)
+    with self.lock:
+      coolant = self.values and self.values['coolantF']
+    return self.listener.now(cleaning=self.exhaust_filter()[1] == CLEANING, warm=coolant is not None and coolant >= WARM_F)

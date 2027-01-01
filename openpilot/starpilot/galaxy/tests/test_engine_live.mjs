@@ -4,10 +4,10 @@ globalThis.location = { hash: "#/" }
 const { EngineLive, TILES, tiles, validEngineLive } = await import("../web/js/engine-live.js")
 const { DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, validateDashboard } = await import("../web/js/dashboard.js")
 
-const engine = (changes = {}) => ({ heard: true, power: 94, values: { boost: 7.6, turbo: 61.3, exhaust: 16.9, exhaustF: 383, rail: 17497, asked: 17739, line: 111, transmissionF: 171, ...changes.values },
+const engine = (changes = {}) => ({ heard: true, values: { boost: 7.6, turbo: 61.3, exhaust: 16.9, exhaustF: 383, rail: 17497, asked: 17739, line: 111, transmissionF: 171, ...changes.values },
   usual: { boost: [3.6, 7.4], turbo: [46, 63], exhaust: [7.5, 15.6], exhaustF: [310, 386], rail: [16809, 18819], line: [95, 156], transmissionF: [144, 179], ...changes.usual }, ...Object.fromEntries(Object.entries(changes).filter(([key]) => !["values", "usual"].includes(key))) })
 const nothing = Object.fromEntries(TILES.map(({ id }) => [id, null]))
-const quiet = heard => engine({ heard, power: null, values: { ...nothing, asked: null }, usual: nothing })
+const quiet = heard => engine({ heard, values: { ...nothing, asked: null }, usual: nothing })
 
 // Seven numbers as they are read at a glance
 assert.deepEqual(tiles(engine()).map(item => [item.name, item.text, item.unit, item.more].filter(Boolean).join(" ")),
@@ -18,6 +18,9 @@ assert.deepEqual(tiles(engine()).map(item => [item.name, item.text, item.unit, i
   assert.deepEqual([boost.at, boost.band.from, boost.band.to].map(value => Math.round(value * 10) / 10), [23, 10.9, 22.4])
   assert.deepEqual([ends[0].at, ends[0].band.to, ends[1].at, ends[5].at, ends[5].text, ends[6].at, ends[6].text], [100, 100, 0, 100, "248", 0, "20"])
 }
+// The ends of each bar: what 93 drives showed
+assert.deepEqual(Object.fromEntries(TILES.map(({ id, from, to }) => [id, [from, to]])),
+  { boost: [0, 33], turbo: [0, 120], exhaust: [0, 60], exhaustF: [50, 600], rail: [5000, 30000], line: [50, 175], transmissionF: [50, 200] })
 // What isn't known is a dash, without a mark or a band, one by one or all of it. A zero is a zero.
 assert.deepEqual([tiles(engine({ values: { boost: null } }))[0], tiles(engine({ values: { boost: 0 } }))[0].text], [{ id: "boost", name: "Boost", unit: "psi", wide: false, text: "—", at: null, band: null, more: "" }, "0"])
 for (const none of [null, quiet(null), quiet(false)]) assert.ok(tiles(none).every(item => item.text === "—" && item.at === null && item.band === null && !/asked/.test(item.more)))
@@ -25,8 +28,8 @@ assert.equal(tiles(engine({ values: { asked: null }, usual: { rail: null } }))[4
 
 // The line under them says what the gray is, or why there is nothing.
 const view = props => { const self = { engine: null, note: "", ...props }; for (const [name, get] of Object.entries(EngineLive.computed)) Object.defineProperty(self, name, { get: () => get.call(self) }); return self }
-assert.deepEqual([view({ engine: engine() }), view({ engine: engine({ power: null }) }), view({}), view({ engine: quiet(null) }), view({ note: "No connection" }), view({ engine: engine(), note: "Old values" })].map(shown => [shown.line, shown.silent]),
-  [["Gray: usual at 94 hp", false], ["Gray: usual", false], ["Listening for the gauge", false], ["Listening for the gauge", false], ["No connection", false], ["Old values", false]])
+assert.deepEqual([view({ engine: engine() }), view({}), view({ engine: quiet(null) }), view({ note: "No connection" }), view({ engine: engine(), note: "Old values" })].map(shown => [shown.line, shown.silent]),
+  [["Gray: usual on earlier drives", false], ["Listening for the gauge", false], ["Listening for the gauge", false], ["No connection", false], ["Old values", false]])
 assert.deepEqual([view({ engine: quiet(false) }).silent, view({ engine: quiet(false), note: "The truck is off" }).silent], [true, false])
 // It looks the same whatever a number does: no class, color or role that depends on a value.
 assert.doesNotMatch(EngineLive.template, /:class="(?!\{ 'is-wide': item\.wide \}")|role="(alert|status)"|aria-live|color/)
@@ -34,7 +37,7 @@ assert.doesNotMatch(readFileSync(new URL("../web/css/engine-live.css", import.me
 
 // Anything odd costs this page its values and nothing else of the Dashboard.
 for (const right of [null, engine(), quiet(null), quiet(false), engine({ usual: { boost: null } })]) assert.equal(validEngineLive(right), true)
-for (const wrong of [undefined, 5, {}, engine({ heard: 1 }), engine({ power: "94" }), engine({ values: { boost: "7" } }), engine({ values: { asked: undefined } }), engine({ usual: { boost: [1] } }), engine({ usual: { boost: [5, 1] } }), engine({ usual: { boost: [1, "2"] } }), engine({ usual: undefined }), { ...engine(), values: null }, { ...engine(), usual: null }])
+for (const wrong of [undefined, 5, {}, engine({ heard: 1 }), engine({ values: { boost: "7" } }), engine({ values: { asked: undefined } }), engine({ usual: { boost: [1] } }), engine({ usual: { boost: [5, 1] } }), engine({ usual: { boost: [1, "2"] } }), engine({ usual: undefined }), { ...engine(), values: null }, { ...engine(), usual: null }])
   assert.equal(Boolean(validEngineLive(wrong)), wrong !== undefined && JSON.stringify(wrong) === JSON.stringify(engine()), JSON.stringify(wrong))
 // One takes two places, so that seven leave no hole beside each other, two or four in a row.
 assert.deepEqual(TILES.filter(({ wide }) => wide).map(({ id }) => id), ["rail"])
@@ -68,7 +71,7 @@ assert.deepEqual(source.match(/DIGITS = \{([^}]*)\}/)[1].match(/[a-zA-Z]+/g).sor
   const shown = age => { const gone = DashboardView.computed.gone.call({ age }); return { gone, old: DashboardView.computed.old.call({ age, gone }) } }
   assert.deepEqual([0, OLD_MS, GONE_MS].map(age => shown(age)), [{ gone: false, old: false }, { gone: false, old: true }, { gone: true, old: false }])
   // It comes back by itself.
-  answer = () => reply([row(ms += 100)], { engine: engine({ power: 50 }) }); await advance(1200); assert.deepEqual([feed.engine.power, states.at(-1).age], [50, 0])
+  answer = () => reply([row(ms += 100)], { engine: engine({ values: { line: 50 } }) }); await advance(1200); assert.deepEqual([feed.engine.values.line, states.at(-1).age], [50, 0])
   feed.stop(); feed.start(); assert.equal(feed.engine, null) // the phone slept
   await settle(); feed.engineSeen = false; answer = () => reply([row(ms += 100)]); await advance(600)
   assert.deepEqual([feed.engine, urls.at(-1).includes("engine")], [null, false])
