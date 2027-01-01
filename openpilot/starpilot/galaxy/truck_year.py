@@ -27,7 +27,7 @@ WEEKDAY_DAYS = 14  # driven days before one weekday can be the one with the most
 MIN_BEST_MILES, MIN_RANKED = 5.0, 3  # as on the page Fuel
 HILL_FEET, MIN_CLIMB_MILES = 20.0, 50.0
 MORNING = '04:00'  # a drive after midnight is a late one, not an early one
-BEFORE = 30  # drives to look back for a cleaning that began in the year before
+AROUND = 30  # drives to look at in the years before and after, for a cleaning over New Year
 MIN_HEIGHT_CHANGE, MIN_CLEANING_S = 500, 300  # so much of it explains a drive's economy
 
 
@@ -126,10 +126,10 @@ def _openpilot(trips) -> dict | None:
           'cruise': round(sum(trip['parsed']['miles'][key] for trip in known for key in ('cruise', 'openpilot')), 1)}
 
 
-def _cleanings(trips: list[dict], before: list[dict], year: int) -> int:
-  """Cleanings of the exhaust filter that began in this year, by the rule of Truck health. before: the last drives of the year before, where one
-  that goes on over New Year began."""
-  return sum(item['first'].year == year for item in filter_cleanings([*before[-BEFORE:], *trips]))
+def _cleanings(trips: list[dict], before: list[dict], after: list[dict], year: int) -> int:
+  """Cleanings of the exhaust filter that were finished in this year, by the rule of Truck health. before and after: the last drives of the year
+  before and the first of the next, for one that goes on over New Year."""
+  return sum(not item['open'] and item['last'].year == year for item in filter_cleanings([*before, *trips, *after]))
 
 
 def numbers(trips: list[dict], gaps: list[dict], mpg, money, fills, cleanings: int = 0) -> dict:
@@ -183,11 +183,12 @@ def overview(records, chosen: int | None, zone: ZoneInfo, today: date, drives, *
   found: dict[int, dict] = {}
   for trip in dated:
     day = datetime.fromtimestamp(trip['when'], zone).date()
-    own = found.setdefault(day.year, {'days': {}, 'miles': 0.0, 'last': day})
+    own = found.setdefault(day.year, {'days': {}, 'miles': 0.0, 'last': day, 'trips': []})
     own['days'][day] = own['days'].get(day, 0.0) + trip['miles']
     own['miles'], own['last'] = own['miles'] + trip['miles'], max(own['last'], day)
+    own['trips'].append(trip)
   now = max(today, *(own['last'] for own in found.values())).year  # the comma's clock can be behind
-  found.setdefault(now, {'days': {}, 'miles': 0.0, 'last': None})
+  found.setdefault(now, {'days': {}, 'miles': 0.0, 'last': None, 'trips': []})
   driven = lambda own: sum(miles >= MIN_DRIVE_MILES for miles in own['days'].values())  # noqa: E731
   ready = {year: driven(own) >= MIN_DAYS and own['miles'] >= MIN_MILES for year, own in found.items()}
   # A year that is over and has too little has nothing to show. A single drive with a wrong clock can make one, too.
@@ -198,7 +199,9 @@ def overview(records, chosen: int | None, zone: ZoneInfo, today: date, drives, *
   own = found[year]
   if ready[year]:
     trips = drives(records, zone, year)
-    shown = numbers(trips, _gaps(dated, zone, year), cleanings=_cleanings(trips, drives(records, zone, year - 1) if year - 1 in found else [], year), **tools)
+    near = {other: sorted(found[other]['trips'], key=lambda trip: trip['when']) if other in found else [] for other in (year - 1, year + 1)}
+    cleanings = _cleanings(trips, drives(near[year - 1][-AROUND:], zone), drives(near[year + 1][:AROUND], zone), year)
+    shown = numbers(trips, _gaps(dated, zone, year), cleanings=cleanings, **tools)
   else:
     shown = None
   return {'year': year, 'ongoing': year == now, 'years': [{'year': other, 'ready': ready[other]} for other in years],

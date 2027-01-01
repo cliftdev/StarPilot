@@ -21,6 +21,7 @@ assert.deepEqual([parked(null, 4080), parked(46, 4080), parked(258, 4080), parke
 assert.deepEqual([minutes(414), minutes(null)], ["6.9", "—"])
 assert.deepEqual(["same", "more", "less", null].map(verdict => title({ verdict })), ["Warms up as always", "Takes more fuel to get warm than before", "Takes less fuel to get warm than before", "Too early to compare"])
 assert.equal(compared(body()), " The last ten starts are within 1% of those before.")
+assert.deepEqual([.014, .01, 0].map(part => compared({ change: -part * .2, usual: { same: .2 }, verdict: "same" }).match(/\d+%/)[0]), ["2%", "1%", "1%"]) // never "within" less than it is
 assert.equal(compared(body({ change: .03, verdict: "more" })), " The last ten starts took 14% more than those before.")
 assert.equal(compared(body({ change: -.03, verdict: "less" })), " The last ten starts took 14% less than those before.")
 assert.equal(compared(body({ change: null, verdict: null })), "")

@@ -25,8 +25,8 @@ export const early = row => {
 export const title = ({ verdict }) => ({ same: "Warms up as always", more: "Takes more fuel to get warm than before", less: "Takes less fuel to get warm than before" })[verdict] ?? "Too early to compare"
 export function compared({ change, usual, verdict }) {
   if (!known(verdict)) return ""
-  const share = `${Math.max(1, Math.round(Math.abs(change) / usual.same * 100))}%`
-  return verdict === "same" ? ` The last ten starts are within ${share} of those before.` : ` The last ten starts took ${share} ${verdict} than those before.`
+  const percent = Math.abs(change) / usual.same * 100, share = `${Math.max(1, Math.round(percent))}%`
+  return verdict === "same" ? ` The last ten starts are within ${Math.max(1, Math.ceil(percent - 1e-9))}% of those before.` : ` The last ten starts took ${share} ${verdict} than those before.`
 }
 
 // ---- One dot for each start: by its day, or by how cold the engine was

@@ -171,18 +171,29 @@ class YearTest(unittest.TestCase):
       records = [parse_record(json.dumps(trip(name(index + 1), startTime=when, miles=5.0, truck=truck(**own['truck']))).encode())
                  for index, (when, _, own) in enumerate(items)]
       trips = drives(records, ZONE)
-      self.assertEqual(_cleanings(trips, [], 2026), len(filter_cleanings(trips)), pattern)
-      self.assertEqual(_cleanings(trips, [], 2026), len(_filter(trips)['cleanings']), pattern)
+      done = [item for item in filter_cleanings(trips) if not item['open']]
+      self.assertEqual(_cleanings(trips, [], [], 2026), len(done), pattern)
+      self.assertEqual(len(done), sum(not item['open'] for item in _filter(trips)['cleanings']), pattern)
 
-  def test_a_cleaning_over_new_year_counts_once(self):
-    def drive(day, on):
-      facts = {'cleaningSeconds': 90 * on, 'cleaningMiles': 1.0, 'filterEnd': 1, 'cleaningUntil': 1.0, 'cleaningFrom': 1.0}
+  def test_a_cleaning_over_new_year_counts_once_where_it_was_finished(self):
+    def drive(day, on, until=5.0):
+      facts = {'cleaningSeconds': 90 * on, 'cleaningMiles': 1.0, 'filterEnd': 1, 'cleaningUntil': until, 'cleaningFrom': 1.0}
       return {'day': day, 'miles': 5.0, 'counterStart': None, 'facts': facts}
     old = [drive(date(2026, 12, 20), 1), *[drive(date(2026, 12, 30), 0)] * 3, drive(date(2026, 12, 31), 1)]
-    new = [drive(date(2027, 1, 1), 1), drive(date(2027, 1, 2), 1)]
-    self.assertEqual((_cleanings(old, [], 2026), _cleanings(new, old, 2027), _cleanings(new, [], 2027)), (2, 0, 1))
-    later = [*new, *[drive(date(2027, 2, 1), 0)] * 3, drive(date(2027, 2, 9), 1)]
-    self.assertEqual(_cleanings(later, old, 2027), 1)
+    on, off = drive(date(2027, 1, 1), 1), drive(date(2027, 1, 2), 0)
+    count = lambda new: (_cleanings(old, [], new, 2026), _cleanings(new, old, [], 2027))  # noqa: E731
+    self.assertEqual(count([]), (1, 0))  # the second one is still going on
+    self.assertEqual(count([on]), (1, 0))
+    self.assertEqual(count([on, off]), (1, 1))  # finished in the new year
+    self.assertEqual(count([off]), (2, 0))  # it was finished with the last drive of the old one
+
+  def test_a_cleaning_over_new_year_on_the_whole_page(self):
+    on, off = {'truck': {'cleaningSeconds': 90}}, {}
+    late = lambda day, hour=12: datetime(2026, 12, day, hour, tzinfo=ZONE).timestamp()  # noqa: E731
+    new = lambda day: datetime(2027, 1, day, 12, tzinfo=ZONE).timestamp()  # noqa: E731
+    items = [*((late(day), 25, off) for day in range(20, 27)), (late(31), 25, on), (new(1), 25, on), *((new(day), 25, off) for day in range(2, 9))]
+    shown = [year(*items, chosen=chosen, today=date(2027, 1, 9))['numbers']['cleanings'] for chosen in (2026, 2027)]
+    self.assertEqual(shown, [0, 1])
 
   def test_nothing_private_and_nothing_that_nags(self):
     text = json.dumps(year(*((*item, {'report': report(), 'truck': {'course': heights(4000, 5000)}}) for item in WEEK))).lower()
