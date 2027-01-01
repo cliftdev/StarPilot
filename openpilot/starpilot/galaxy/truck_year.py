@@ -16,6 +16,7 @@ from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy.drive_report import parse_report
+from openpilot.starpilot.galaxy.filter_live import filter_cleanings
 from openpilot.starpilot.galaxy.long_trips import _day_miles, parse_course
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, _dated
 
@@ -26,7 +27,7 @@ WEEKDAY_DAYS = 14  # driven days before one weekday can be the one with the most
 MIN_BEST_MILES, MIN_RANKED = 5.0, 3  # as on the page Fuel
 HILL_FEET, MIN_CLIMB_MILES = 20.0, 50.0
 MORNING = '04:00'  # a drive after midnight is a late one, not an early one
-CLEANING_S = 60  # as on Truck health
+BEFORE = 30  # drives to look back for a cleaning that began in the year before
 MIN_HEIGHT_CHANGE, MIN_CLEANING_S = 500, 300  # so much of it explains a drive's economy
 
 
@@ -125,17 +126,13 @@ def _openpilot(trips) -> dict | None:
           'cruise': round(sum(trip['parsed']['miles'][key] for trip in known for key in ('cruise', 'openpilot')), 1)}
 
 
-def _cleanings(trips, gap: int) -> int:
-  """Cleanings of the exhaust filter. One can take several drives, with a few without it in between."""
-  count, without = 0, gap + 1
-  for trip in trips:
-    if trip['facts']['filterEnd'] is not None:
-      cleaning = (trip['facts']['cleaningSeconds'] or 0) >= CLEANING_S
-      count, without = count + (cleaning and without > gap), 0 if cleaning else without + 1
-  return count
+def _cleanings(trips: list[dict], before: list[dict], year: int) -> int:
+  """Cleanings of the exhaust filter that began in this year, by the rule of Truck health. before: the last drives of the year before, where one
+  that goes on over New Year began."""
+  return sum(item['first'].year == year for item in filter_cleanings([*before[-BEFORE:], *trips]))
 
 
-def numbers(trips: list[dict], gaps: list[dict], mpg, money, fills, cleaning_gap: int) -> dict:
+def numbers(trips: list[dict], gaps: list[dict], mpg, money, fills, cleanings: int = 0) -> dict:
   """trips: truck_pages.drives of one year. mpg, money and fills are truck_pages', so every page counts alike."""
   for trip in trips:
     trip['course'], trip['parsed'] = parse_course(trip['truck']), parse_report(trip['report'])
@@ -175,7 +172,7 @@ def numbers(trips: list[dict], gaps: list[dict], mpg, money, fills, cleaning_gap
              'cold': _top(trips, lambda trip: trip['outsideMinF'], lambda value: -value), 'warm': _top(trips, lambda trip: trip['outsideMaxF'])},
     'openpilot': _openpilot(trips),
     'tow': {'miles': total('towMiles', own=towed), 'days': len({trip['day'] for trip in towed})} if towed else None,
-    'marks': sum(len(trip['marks']) for trip in trips), 'cleanings': _cleanings(trips, cleaning_gap)}
+    'marks': sum(len(trip['marks']) for trip in trips), 'cleanings': cleanings}
 
 
 def overview(records, chosen: int | None, zone: ZoneInfo, today: date, drives, **tools) -> dict | None:
@@ -199,8 +196,13 @@ def overview(records, chosen: int | None, zone: ZoneInfo, today: date, drives, *
     raise LookupError('Unknown year')
   year = chosen if chosen is not None else next((year for year in years if ready[year]), now)
   own = found[year]
+  if ready[year]:
+    trips = drives(records, zone, year)
+    shown = numbers(trips, _gaps(dated, zone, year), cleanings=_cleanings(trips, drives(records, zone, year - 1) if year - 1 in found else [], year), **tools)
+  else:
+    shown = None
   return {'year': year, 'ongoing': year == now, 'years': [{'year': other, 'ready': ready[other]} for other in years],
           'needed': {'days': MIN_DAYS, 'miles': MIN_MILES},
           'first': min(own['days']).isoformat() if own['days'] else None, 'last': own['last'] and own['last'].isoformat(),
           'days': driven(own), 'recorded': round(own['miles'], 1),
-          'numbers': numbers(drives(records, zone, year), _gaps(dated, zone, year), **tools) if ready[year] else None}
+          'numbers': shown}

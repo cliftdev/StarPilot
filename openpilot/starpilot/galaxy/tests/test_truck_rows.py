@@ -13,6 +13,7 @@ from openpilot.cereal import messaging
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.starpilot.galaxy import truck_live, truck_rows
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
+from openpilot.starpilot.galaxy.filter_live import ENGINE_MODE, FILTER, CleaningTime, FilterTruckLive
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_truck_live import can_event, frames, sleeps
 from openpilot.starpilot.galaxy import trip_summary
@@ -305,9 +306,10 @@ class IpcTest(unittest.TestCase):
          mock.patch.object(truck_rows, 'ROW_INTERVAL_S', .005):
       owner = GalaxyAccessOwner(Path(directory) / 'access')
       owner.configure('password123', lambda: True)
-      source = TruckLive(lambda: FINGERPRINT)
+      source = FilterTruckLive(lambda: FINGERPRINT)
       trips, pages = types.SimpleNamespace(newest=lambda: None), types.SimpleNamespace(miles_left=mock.Mock(side_effect=OSError))
       server = make_server(port=0, owner=owner, truck=source, trips=trips, truck_pages=pages)
+      pages.filter_now = mock.Mock(return_value={'load': 3})
       thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
       thread.start()
 
@@ -324,7 +326,8 @@ class IpcTest(unittest.TestCase):
         self.assertEqual(request('/api/truck/dashboard?after=0', {'Forwarded': 'for=203.0.113.8'})[0], 401)
         self.assertIsNone(source.worker)
         cookie = {'Cookie': request('/api/auth/session')[2]['Set-Cookie'].split(';', 1)[0]}
-        for wrong in ('', '?', '?after=', '?after=-1', '?after=1.5', '?after=1&after=2', '?after=1&x=1', '?before=1', '?after=' + '9' * 16):
+        for wrong in ('', '?', '?after=', '?after=-1', '?after=1.5', '?after=1&after=2', '?after=1&x=1', '?before=1', '?after=1&filter=0',
+                      '?after=1&filter=1&filter=1', '?filter=1&after=1', '?filter=1', '?after=' + '9' * 16):
           self.assertEqual(request('/api/truck/dashboard' + wrong, cookie)[0], 400, wrong)
         self.assertIsNone(source.worker)
         deadline, result = time.monotonic() + 3, {}
@@ -356,6 +359,26 @@ class IpcTest(unittest.TestCase):
           pages.miles_left = mock.Mock(side_effect=trouble)
           self.send()
           self.assertEqual(request('/api/truck/dashboard?after=0', cookie)[1]['range'], None, trouble)
+        # The exhaust filter only for a phone that shows it: until then nothing was asked, looked for or worked out.
+        self.assertNotIn('filter', request('/api/truck/dashboard?after=0', cookie)[1])
+        self.assertEqual((pages.filter_now.call_count, source.filter_asked, source.filter), (0, float('-inf'), (None, None)))
+        self.assertFalse(hasattr(server, 'cleaning_time'))
+        cleans = truck() | {FILTER: bytes((0x50, 3, 0, 0, 0, 81, 0, 0)), ENGINE_MODE: bytes((0, 0xc8, 0, 0, 0, 0, 40, 0))}
+        counted = self.enterContext(mock.patch.object(CleaningTime, 'ask', return_value=(16, True)))
+        wait = time.monotonic() + 3
+        while source.filter == (None, None) and time.monotonic() < wait:
+          self.publisher.send('can', can_event(cleans, truck_live.boot_ns()))
+          status, result, _ = request('/api/truck/dashboard?after=0&filter=1', cookie)
+          time.sleep(.02)
+        status, result, _ = request('/api/truck/dashboard?after=0&filter=1', cookie)
+        self.assertEqual((status, result['filter']), (200, {'load': 3}))
+        self.assertEqual(pages.filter_now.call_args.args, (3, 'cleaning', (16, True), result['values']['odometerMiles']))
+        counted.assert_called_with('cleaning')
+        for trouble in (OSError, KeyError, TypeError):
+          pages.filter_now = mock.Mock(side_effect=trouble)
+          self.send()
+          status, result, _ = request('/api/truck/dashboard?after=0&filter=1', cookie)
+          self.assertEqual((status, result['filter'], result['values'] is not None), (200, None, True), trouble)
       finally:
         server.shutdown()
         thread.join(2)

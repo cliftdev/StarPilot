@@ -73,6 +73,18 @@ export function milesLeft(range, own) {
 const validCase = value => ["alone", "trailer", "tow"].includes(value?.with) && ["miles", "low", "high", "mpg"].every(key => Number.isFinite(value[key]))
 export const validRange = range => range === null || Boolean(range) && Number.isFinite(range.gallons) && [range.now, range.other].every(value => value === null || validCase(value)) && known(range.now ?? range.other)
 
+// The exhaust filter, rows for the page Truck: a name, its value and more words, on each side. The same gray whatever it says.
+export function filterRows(filter) {
+  if (!known(filter)) return [["Filter load", "—", "", "", "", ""]]
+  const { load, state, minutes, least, usual, since } = filter
+  if (state === "none") return [["Filter load", whole(load), "", ...known(since) ? ["cleaned", whole(since), "mi ago"] : ["", "", ""]]]
+  const before = !usual.length ? "" : usual.length === 1 ? `last one ${usual[0]}` : `last two ${Math.min(...usual)} and ${Math.max(...usual)}`
+  return [["Filter load", whole(load), "", state === "paused" ? "Cleaning paused" : "Cleaning", "", ""],
+    [...minutes ? [least ? "At least" : "About", whole(minutes), "min so far"] : ["", "", ""], state === "paused" ? "goes on when you drive" : before, "", ""]].filter(row => row.some(Boolean))
+}
+export const validFilter = filter => filter === null || Boolean(filter) && Number.isSafeInteger(filter.load) && ["cleaning", "paused", "none"].includes(filter.state) &&
+  [filter.minutes, filter.since].every(value => value === null || Number.isFinite(value)) && typeof filter.least === "boolean" && Array.isArray(filter.usual) && filter.usual.every(Number.isFinite)
+
 export function lane(row) {
   if (!known(row?.laneLeftIn) || !known(row.laneRightIn)) return null
   const width = row.laneLeftIn + row.laneRightIn, offset = Math.round((row.laneLeftIn - row.laneRightIn) / 2)
@@ -203,7 +215,8 @@ function drawCharts(canvas, history, now, cursor, current) {
 }
 
 const MORE = `<p class="dash-truck__more"><span>Fuel <strong>{{ truck.fuel }}</strong> gal</span><span>Outside <strong>{{ truck.outside }}</strong> °F</span></p>
-          <p class="dash-truck__more"><span>{{ left[0] }} <strong>{{ left[1] }}</strong> {{ left[2] }}</span><span>{{ left[3] }}</span></p>`
+          <p class="dash-truck__more"><span>{{ left[0] }} <strong>{{ left[1] }}</strong> {{ left[2] }}</span><span>{{ left[3] }}</span></p>
+          <p v-for="(item, index) in filter" :key="index" class="dash-truck__more"><span>{{ item[0] }} <strong>{{ item[1] }}</strong> {{ item[2] }}</span><span>{{ item[3] }} <strong>{{ item[4] }}</strong> {{ item[5] }}</span></p>`
 
 export const DashboardView = {
   name: "DashboardView",
@@ -211,7 +224,8 @@ export const DashboardView = {
   // note: why there are no values. look: "day" or "night" instead of what the phone is set to. The Mark button comes from outside, as slot "mark".
   props: { history: { type: Array, required: true }, age: { type: Number, default: 0 }, tick: { type: Number, default: 0 }, note: { type: String, default: "No connection" },
     look: { type: String, default: "" }, closable: { type: Boolean, default: false }, tiresProven: { type: Boolean, default: TIRES_PROVEN } },
-  emits: ["close"],
+  // truck: whether its panel is in sight. Only then the comma is asked for the exhaust filter.
+  emits: ["close", "truck"],
   data: () => ({ cursor: null, phone: false, page: "drive", bright: false }),
   computed: {
     pages: () => PAGES,
@@ -271,8 +285,10 @@ export const DashboardView = {
         lock: known(v.locked) ? v.locked ? "Locked" : "Unlocked" : "—", wheels: TIRE_PLACES.map((name, tire) => ({ name, psi: shown(v.tiresPsi?.[tire]), x: name.endsWith("right") ? 110 : 10, y: name.startsWith("Front") ? 58 : 170 })), left: v.left === true, right: v.right === true, outside: shown(v.outsideF), fuel: shown(v.fuelGallons) }
     },
     left() { return milesLeft(this.now.milesLeft, this.now.rangeMiles) },
+    filter() { return filterRows(this.now.filter) },
+    truckSeen() { return !this.phone || this.page === "truck" },
   },
-  watch: { tick() { this.draw() }, age() { this.draw() }, cursor() { this.draw() }, page() { this.cursor = null; this.$nextTick(this.draw) }, phone() { this.$nextTick(this.draw) }, day() { this.$nextTick(this.draw) } },
+  watch: { tick() { this.draw() }, age() { this.draw() }, cursor() { this.draw() }, page() { this.cursor = null; this.$nextTick(this.draw) }, truckSeen(seen) { this.$emit("truck", seen) }, phone() { this.$nextTick(this.draw) }, day() { this.$nextTick(this.draw) } },
   mounted() {
     this.size = matchMedia(PHONE)
     this.light = matchMedia("(prefers-color-scheme: light)")
@@ -280,11 +296,12 @@ export const DashboardView = {
     this.size.addEventListener("change", this.fit)
     this.light.addEventListener("change", this.fit)
     this.fit()
+    this.$emit("truck", this.truckSeen)
     this.observer = new ResizeObserver(() => this.draw())
     this.observer.observe(this.$refs.root)
     this.draw()
   },
-  beforeUnmount() { this.size.removeEventListener("change", this.fit); this.light.removeEventListener("change", this.fit); this.observer.disconnect() },
+  beforeUnmount() { this.$emit("truck", false); this.size.removeEventListener("change", this.fit); this.light.removeEventListener("change", this.fit); this.observer.disconnect() },
   methods: {
     shown, known,
     draw() { if (this.$refs.charts) drawCharts(this.$refs.charts, this.gone ? [] : this.history, this.history.at(-1)?.t ?? 0, this.cursor, this.gone || !this.history.length ? null : { ...this.calm, youGas: this.now.youGas, youBrake: this.now.youBrake, autoGas: this.now.autoGas, autoBrake: this.now.autoBrake, gear: this.now.gear, speedMph: this.now.speedMph }) },
@@ -411,9 +428,9 @@ export function validateDashboard(data) {
     last = row?.ms
     return next
   })) throw new Error("Invalid dashboard rows")
-  const { report = null, range = null } = data
+  const { report = null, range = null, filter = null } = data
   if (report && !(typeof report.drive === "string" && Number.isSafeInteger(report.made) && Number.isFinite(report.miles))) throw new Error("Invalid report")
-  return validRange(range) ? data : { ...data, range: null }  // the other values don't go with it
+  return { ...data, range: validRange(range) ? range : null, filter: validFilter(filter) ? filter : null }  // the other values don't go with them
 }
 
 export class DashboardFeed {
@@ -421,7 +438,7 @@ export class DashboardFeed {
     later = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id) }) {
     Object.assign(this, { publish, unauthorized, heard, fetcher, now, later, cancel })
     this.history = [] // the last minute, shown already. Kept while the phone is locked.
-    this.active = false
+    this.active = this.truck = false
     this.generation = this.tick = 0
     this.pause()
   }
@@ -464,14 +481,14 @@ export class DashboardFeed {
     this.shown = shown
     this.publish({ tick: this.tick, age, state: this.state })
   }
-  received({ state, values, rows, range = null }) {
+  received({ state, values, rows, range = null, filter = null }) {
     this.state = state
     if (state !== "current") this.waiting = []
     if (state === "off" || state === "other-vehicle") this.receivedAt = -Infinity
     if (!rows.length) return
     const newest = this.waiting.at(-1) ?? this.history.at(-1)
     if (newest && rows[0].ms <= newest.ms) this.history.length = this.waiting.length = 0 // the comma was started again since
-    this.waiting.push(...rows.map(row => ({ ...values, milesLeft: range, ...row, t: row.ms / 1000 })))
+    this.waiting.push(...rows.map(row => ({ ...values, milesLeft: range, filter, ...row, t: row.ms / 1000 })))
     this.receivedAt = this.now()
   }
   get newest() { return (this.waiting.at(-1) ?? this.history.at(-1))?.ms ?? 0 }
@@ -491,7 +508,7 @@ export class DashboardFeed {
     }, 3000)
     const options = { signal: request.signal, cache: "no-store", credentials: "same-origin" }
     try {
-      const response = await this.fetcher(`./api/truck/dashboard?after=${this.newest}`, options)
+      const response = await this.fetcher(`./api/truck/dashboard?after=${this.newest}${this.truck ? "&filter=1" : ""}`, options)
       if (generation !== this.generation) return
       if (response.status === 401) {
         // The session on this comma ends every half hour. Next to it a new one needs no password, and the values can stay.
@@ -566,7 +583,7 @@ export const DashboardPage = {
           <button type="button" class="gx-btn gx-btn--tonal" @click="park.close()"><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button></header>
         <ReportView :data="report" :linked="false" />
       </main>
-      <DashboardView v-else :history="feed.history" :tick="live.tick" :age="live.age" :note="note" closable @close="go('/truck')">
+      <DashboardView v-else :history="feed.history" :tick="live.tick" :age="live.age" :note="note" closable @close="go('/truck')" @truck="feed.truck = $event">
         <template #mark><MarkButton v-if="marking" /></template>
       </DashboardView>
     </div></Teleport>`,

@@ -420,13 +420,25 @@ class HealthTest(unittest.TestCase):
       return {'filterEnd': number % 5, 'cleaningSeconds': seconds, 'cleaningMiles': seconds / 100,
               'cleaningFrom': (5.0 if number == 72 else 3.0) if seconds else None, 'cleaningUntil': 6.0 if seconds else None}
     page = self.page(*lines(42, change))['filter']
-    self.assertEqual(page['cleanings'], [{'first': '2026-11-12', 'last': '2026-11-12', 'seconds': 900, 'miles': 9},
-                                         {'first': '2026-10-10', 'last': '2026-10-13', 'seconds': 900, 'miles': 9}])
+    self.assertEqual(page['cleanings'], [{'first': '2026-11-12', 'last': '2026-11-12', 'seconds': 900, 'miles': 9, 'drives': 1, 'open': False},
+                                         {'first': '2026-10-10', 'last': '2026-10-13', 'seconds': 900, 'miles': 9, 'drives': 3, 'open': False}])
     self.assertEqual((page['step'], page['every'], page['ago']), (1, None, 34))  # one stretch between two of them says nothing yet
     busy[72] = 900
     page = self.page(*lines(74, change))['filter']
     self.assertEqual((page['every'], page['ago'], len(page['cleanings'])), (336, 14, 3))
     self.assertEqual({key: self.page(line(0))['filter'][key] for key in ('every', 'ago', 'cleanings')}, {'every': None, 'ago': None, 'cleanings': []})
+
+  def test_a_cleaning_that_is_not_finished(self):
+    def cleaned(number, until, **own):
+      return line(number, changes={'filterEnd': 3, 'cleaningSeconds': 300, 'cleaningMiles': 4.0, 'cleaningFrom': 6.0, 'cleaningUntil': until}, **own)
+    page = lambda *more: self.page(*lines(3), cleaned(3, 10.0), *more)['filter']  # noqa: E731
+    self.assertEqual((page()['cleanings'][0]['open'], page()['ago']), (True, None))  # the drive ended with it on
+    stood = line(4, miles=0.0, counterEnd=line(4)['counterStart'])
+    self.assertTrue(page(stood)['cleanings'][0]['open'])
+    self.assertEqual([page(line(4))[key] for key in ('ago',)] + [page(line(4))['cleanings'][0]['open']], [10, False])
+    self.assertEqual([page(cleaned(4, 7.0))['cleanings'][0][key] for key in ('drives', 'open', 'seconds')], [2, False, 600])
+    two = page(cleaned(4, 7.0), line(5), line(6), line(7), cleaned(8, 10.0))
+    self.assertEqual([item['open'] for item in two['cleanings']], [True, False])
 
   def test_the_pages_after_the_old_counter_started_over(self):
     """Forty drives past 150,000 miles. Written by a version before 5, the counter starts over in the middle, and nothing on the pages changes."""
@@ -679,6 +691,20 @@ class PagesTest(unittest.TestCase):
       pages.looked -= truck_pages.LOOK_S
       pages.miles_left(20.0, False)
       self.assertEqual((look.call_count, parse.call_count), (2, 9))
+
+  def test_the_exhaust_filter_on_the_dashboard(self):
+    pages = self.pages()
+    self.assertEqual(pages.filter_now(2, 'none', None, 5000.0), {'load': 2, 'state': 'none', 'minutes': None, 'least': False, 'usual': [], 'since': None})
+    cleaned = {'filterEnd': 0, 'cleaningSeconds': 1500, 'cleaningMiles': 5.0, 'cleaningFrom': 1.0, 'cleaningUntil': 6.0}
+    self.add(*lines(3), line(3, changes=cleaned), line(4, changes={'filterEnd': 0}))
+    with mock.patch.object(self.log, 'drives', wraps=self.log.drives) as look, mock.patch.object(truck_pages, 'parse_facts', wraps=parse_facts) as parse:
+      pages.looked -= truck_pages.LOOK_S
+      odometer = drives(self.log.store.records.values(), ZONE)[-1]['odometer']
+      parse.reset_mock()
+      for _ in range(1000):
+        found = pages.filter_now(0, 'none', None, odometer + 20.2)
+      self.assertEqual((look.call_count, parse.call_count), (1, 5))
+    self.assertEqual((found['since'], found['usual']), (34, [25]))
 
   def test_every_phone_gets_its_own_calendar(self):
     self.add(line(1, startTime=day(1, 21)))

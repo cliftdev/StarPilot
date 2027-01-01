@@ -8,11 +8,12 @@ import types
 import unittest
 from zoneinfo import ZoneInfo
 
+from openpilot.starpilot.galaxy.filter_live import filter_cleanings
 from openpilot.starpilot.galaxy.tests.test_trip_log import name, report, trip
 from openpilot.starpilot.galaxy.tests.test_truck_pages import part, truck
 from openpilot.starpilot.galaxy.trip_log import TripLog, parse_record
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
-from openpilot.starpilot.galaxy.truck_pages import CLEANING_GAP, MAX_DRIVES, TruckPages, _fills, _filter, _money, _mpg, drives
+from openpilot.starpilot.galaxy.truck_pages import MAX_DRIVES, TruckPages, _fills, _filter, _money, _mpg, drives
 from openpilot.starpilot.galaxy.truck_year import HILL_FEET, _cleanings, climbed, longest_stretch, overview
 
 ZONE = ZoneInfo('America/Boise')
@@ -38,7 +39,7 @@ def year(*items, missing=None, chosen=None, today=date(2026, 12, 31), prices=())
                                            'counterStart': counter, 'counterEnd': counter + miles * 10, 'truck': facts} | changes))
     counter += miles * 10
   records = [parse_record(json.dumps(line).encode()) for line in lines]
-  return overview(records, chosen, ZONE, today, drives, mpg=_mpg, money=lambda own: _money(own, list(prices)), fills=_fills, cleaning_gap=CLEANING_GAP)
+  return overview(records, chosen, ZONE, today, drives, mpg=_mpg, money=lambda own: _money(own, list(prices)), fills=_fills)
 
 
 WEEK = tuple((at(11, number), 25) for number in range(2, 8))  # Monday to Saturday
@@ -170,7 +171,18 @@ class YearTest(unittest.TestCase):
       records = [parse_record(json.dumps(trip(name(index + 1), startTime=when, miles=5.0, truck=truck(**own['truck']))).encode())
                  for index, (when, _, own) in enumerate(items)]
       trips = drives(records, ZONE)
-      self.assertEqual(_cleanings(trips, CLEANING_GAP), len(_filter(trips)['cleanings']), pattern)
+      self.assertEqual(_cleanings(trips, [], 2026), len(filter_cleanings(trips)), pattern)
+      self.assertEqual(_cleanings(trips, [], 2026), len(_filter(trips)['cleanings']), pattern)
+
+  def test_a_cleaning_over_new_year_counts_once(self):
+    def drive(day, on):
+      facts = {'cleaningSeconds': 90 * on, 'cleaningMiles': 1.0, 'filterEnd': 1, 'cleaningUntil': 1.0, 'cleaningFrom': 1.0}
+      return {'day': day, 'miles': 5.0, 'counterStart': None, 'facts': facts}
+    old = [drive(date(2026, 12, 20), 1), *[drive(date(2026, 12, 30), 0)] * 3, drive(date(2026, 12, 31), 1)]
+    new = [drive(date(2027, 1, 1), 1), drive(date(2027, 1, 2), 1)]
+    self.assertEqual((_cleanings(old, [], 2026), _cleanings(new, old, 2027), _cleanings(new, [], 2027)), (2, 0, 1))
+    later = [*new, *[drive(date(2027, 2, 1), 0)] * 3, drive(date(2027, 2, 9), 1)]
+    self.assertEqual(_cleanings(later, old, 2027), 1)
 
   def test_nothing_private_and_nothing_that_nags(self):
     text = json.dumps(year(*((*item, {'report': report(), 'truck': {'course': heights(4000, 5000)}}) for item in WEEK))).lower()

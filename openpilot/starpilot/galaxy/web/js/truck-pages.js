@@ -30,7 +30,7 @@ const HEALTH = {
   oil: maybe({ life: "number", miles: "number", hours: "number?", changed: "day?", left: "number?", pressure: "text?", pressureChange: "number?" }),
   battery: { charging: "number?", verdict: "text?", start: "number?", lowest: "number?", lowestDay: "day?", starts: "number", weeks: [{ charging: "number?", start: "number?" }] },
   fluid: maybe({ percent: "number", filled: "day?", used: "number?", usedMiles: "number?", weeks: ["number?"] }),
-  filter: maybe({ step: "number", every: "number?", ago: "number?", cleanings: [{ first: "day", last: "day", seconds: "number", miles: "number" }] }),
+  filter: maybe({ step: "number", every: "number?", ago: "number?", cleanings: [{ first: "day", last: "day", seconds: "number", miles: "number", drives: "number", open: "flag" }] }),
   peaks: { horsepowerMax: peak, torqueMaxLbFt: peak, boostMaxPsi: peak, rpmMax: peak },
   all: { drives: "number", miles: "number", seconds: "number", odometer: "number?", idlePercent: "number?", cruisePercent: "number?", gears: maybe(["number"]) },
 }
@@ -195,7 +195,7 @@ export const HealthView = {
     },
     cleaning() { return this.page.filter?.cleanings[0] ?? null },
   },
-  methods: { known, number, degrees, duration, onDay, days, percent, tireName, tirePsi, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine,
+  methods: { known, number, degrees, duration, onDay, days, percent, tireName, tirePsi, tireTitle, tireNote, warmTitle, batteryTitle, pressureLine, cleaningLine,
     changed(row) { return row.changed ? (Date.parse(row.changed + "T00:00:00Z") - Date.parse(this.page.tireWeeks[0] + "T00:00:00Z")) / 86400000 : null } },
   template: `
     <div class="gx-facts gx-trips">
@@ -226,8 +226,10 @@ export const HealthView = {
           <p><strong>{{ page.filter ? page.filter.step : '—' }}</strong><small>filter load, it cleans itself at 4</small></p></div>
         <div v-if="page.fluid" class="gx-facts__bar"><i :style="{ width: percent(page.fluid.percent) }"></i></div>
         <small v-if="known(page.fluid?.used)">DEF: {{ page.fluid.used }}% used in the last {{ number(page.fluid.usedMiles) }} miles.</small>
-        <small v-if="cleaning">Last cleaning of the filter: {{ days(cleaning.first, cleaning.last) }}, {{ duration(cleaning.seconds) }} over {{ cleaning.miles }} miles{{ known(page.filter.ago) ? ', ended ' + number(page.filter.ago) + ' miles ago' : '' }}.<template v-if="known(page.filter.every)"> It starts about every {{ number(Math.round(page.filter.every / 10) * 10) }} miles.</template></small>
-        <small v-else-if="page.filter">No cleaning of the filter seen yet.</small></section>
+        <template v-if="cleaning"><h4>Cleanings of the filter</h4>
+          <div class="gx-facts__table is-cleanings"><table><thead><tr><th></th><th>min</th><th>mi</th><th>drives</th></tr></thead>
+            <tbody><tr v-for="item in page.filter.cleanings" :key="item.first"><th scope="row">{{ days(item.first, item.last) }}{{ item.open ? ' so far' : '' }}</th><td><strong>{{ number(Math.max(1, item.seconds / 60)) }}</strong></td><td>{{ item.miles }}</td><td>{{ item.drives }}</td></tr></tbody></table></div></template>
+        <small v-if="page.filter">{{ cleaningLine(page.filter) }}</small></section>
 
       <section v-if="peaks.length" class="gx-card"><h3>Highest so far</h3>
         <dl class="gx-trips__facts"><div v-for="item in peaks" :key="item[0]"><dt>{{ item[0] }}</dt><dd><strong>{{ number(item[1].value) }}</strong> {{ item[2] }}<small>{{ onDay(item[1].day) }}</small></dd></div></dl></section>
@@ -237,6 +239,13 @@ export const HealthView = {
           <div><dt>Idling</dt><dd><strong>{{ page.all.idlePercent ?? '—' }}%</strong> of the time</dd></div><div><dt>Cruise on</dt><dd><strong>{{ page.all.cruisePercent ?? '—' }}%</strong> of the time</dd></div></dl>
         <template v-if="page.all.gears"><h4>Time in each gear, while moving</h4><Gears :gears="page.all.gears" /></template></section>
     </div>`,
+}
+
+// What the drives show about the filter's cleaning. Never advice.
+export function cleaningLine({ cleanings, ago, every }) {
+  if (!cleanings.length) return "No cleaning of the filter seen yet."
+  return [cleanings[0].open ? "The last one isn't finished." : known(ago) ? `The last one ended ${number(ago)} miles ago.` : "", "In Park it pauses, and it goes on by itself while driving.",
+    known(every) ? `It starts about every ${number(Math.round(every / 10) * 10)} miles.` : ""].filter(Boolean).join(" ")
 }
 
 // ---- Towing log

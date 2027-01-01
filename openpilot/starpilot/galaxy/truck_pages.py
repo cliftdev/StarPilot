@@ -14,6 +14,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy.checklist import Checklist
+from openpilot.starpilot.galaxy.filter_live import NONE, filter_cleanings
 from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per_gallon, left
 from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
@@ -53,8 +54,11 @@ CHARGING_VOLTS = .5
 DEF_FILLED, DEF_USED = 10, 5
 # The truck counts the oil's life down over so many miles. If it ever runs faster than that, the miles left come from the percentage.
 OIL_MILES, OIL_ROUNDED = 15_000, 1.5
-CLEANING_GAP = 2  # drives without it in between still belong to the same cleaning
 MIN_CLEANINGS = 3  # before the page says how often
+CLEANINGS = 5  # listed
+# After a cleaning the filter's load needed 139 miles to its first step and 226 to its third, and the next cleaning began 294 miles after the end of
+# the last. So a whole cleaning that hides in fewer unread miles than this shows in the load.
+UNREAD_MILES = 150
 # Towing: less than a mile is somebody touching the button. That counts as off, on every page.
 MIN_TOW_MILES = 1.0
 FILL_GALLONS = 5.0
@@ -434,23 +438,28 @@ def _filter(trips) -> dict | None:
   known = [trip for trip in trips if trip['facts']['filterEnd'] is not None]
   if not known:
     return None
-  cleanings: list[list[dict]] = []
-  gap = CLEANING_GAP + 1
-  for trip in known:
-    if (trip['facts']['cleaningSeconds'] or 0) >= 60:
-      if gap > CLEANING_GAP:
-        cleanings.append([])
-      cleanings[-1].append(trip)
-      gap = 0
-    else:
-      gap += 1
-  shown = [{'first': own[0]['day'].isoformat(), 'last': own[-1]['day'].isoformat(), 'seconds': round(sum(trip['facts']['cleaningSeconds'] for trip in own)),
-            'miles': round(sum(trip['facts']['cleaningMiles'] or 0 for trip in own))} for own in reversed(cleanings[-MIN_CLEANINGS:])]
-  began = [counter for own in cleanings[-MIN_CLEANINGS:] if (counter := _at(own[0], 'cleaningFrom')) is not None]
-  now, end = known[-1]['counterEnd'], _at(cleanings[-1][-1], 'cleaningUntil') if cleanings else None
+  cleanings, now = filter_cleanings(trips), known[-1]['counterEnd']
+  began = [item['began'] for item in cleanings[-MIN_CLEANINGS:] if item['began'] is not None]
+  end = cleanings[-1]['ended'] if cleanings else None
+  shown = [{'first': item['first'].isoformat(), 'last': item['last'].isoformat(), **{key: item[key] for key in ('seconds', 'miles', 'drives', 'open')}}
+           for item in reversed(cleanings[-CLEANINGS:])]
   return {'step': known[-1]['facts']['filterEnd'], 'cleanings': shown,
           'every': round((began[-1] - began[0]) / 10 / (len(began) - 1)) if len(began) == MIN_CLEANINGS else None,
           'ago': round((now - end) / 10) if now is not None and end is not None and now >= end else None}
+
+
+def filter_now(load: int | None, state: str | None, counted: tuple[int, bool] | None, odometer: float | None, last: dict | None,
+               driven: float | None) -> dict | None:
+  """For the Dashboard. counted: minutes of the cleaning that is open, and whether that is all of it. last: _filter() of the drives so far,
+  driven: the odometer after them. Miles since the last cleaning only while no other one can hide in drives that weren't read yet."""
+  if load is None or state is None:
+    return None
+  since, usual = None, [round(item['seconds'] / 60) for item in last['cleanings'] if not item['open']][:2] if last else []
+  if last is not None and state == NONE and last['ago'] is not None and odometer is not None and driven is not None and \
+     0 <= odometer - driven <= UNREAD_MILES and load >= last['step'] - 1:
+    since = round(last['ago'] + odometer - driven)
+  minutes, all_of_it = counted if counted is not None and state != NONE else (None, True)
+  return {'load': load, 'state': state, 'minutes': minutes, 'least': not all_of_it, 'usual': usual, 'since': since}
 
 
 def health(trips: list[dict], today: date) -> dict:
@@ -756,6 +765,7 @@ class TruckPages:
     self.by_zone: dict[str, list[dict]] = {}
     self.made: dict[tuple[str, str, date], dict] = {}
     self.averages: dict | None = None  # for the miles left
+    self.filter: tuple[dict | None, float | None] | None = None  # the same for the exhaust filter, and the odometer after the last drive
     self.looked = -math.inf
 
   def _prices(self) -> list[tuple[date, float]]:
@@ -774,7 +784,7 @@ class TruckPages:
       records, state = self._records()
       key = ' '.join(part for part in (name, trip, year) if part is not None), timezone, today
       if key not in self.made:
-        if len(self.made) >= 12:  # another day, or phones from other time zones
+        if len(self.made) >= 24:  # another day, or phones from other time zones
           self.by_zone, self.made = {}, {}
         if timezone not in self.by_zone:
           self.by_zone[timezone] = drives(records, zone)
@@ -795,7 +805,7 @@ class TruckPages:
     """All drives. What was worked out from them goes when there is a new one."""
     kept, records, state = self.trips.drives()
     if kept != self.kept:
-      self.by_zone, self.made, self.averages, self.kept = {}, {}, None, kept
+      self.by_zone, self.made, self.averages, self.filter, self.kept = {}, {}, None, None, kept
     self.looked = time.monotonic()
     return records, state
 
@@ -812,6 +822,16 @@ class TruckPages:
         if self.averages is None:
           self._averages(next(iter(self.by_zone.values()), None) or drives(records, ZoneInfo('UTC')))
       return left(gallons, self.averages, tow_haul)
+
+  def filter_now(self, load, state, counted, odometer: float | None) -> dict | None:
+    """For the Dashboard's page Truck, like the miles left."""
+    with self.lock:
+      if self.filter is None or time.monotonic() - self.looked >= LOOK_S:
+        records, _ = self._records()
+        if self.filter is None:
+          trips = next(iter(self.by_zone.values()), None) or drives(records, ZoneInfo('UTC'))
+          self.filter = _filter(trips), next((trip['odometer'] for trip in reversed(trips) if trip['odometer'] is not None), None)
+      return filter_now(load, state, counted, odometer, *self.filter)
 
   def _fuel(self, trips, today) -> dict:
     """With the miles left after the newest drive that knows its tank."""
@@ -830,7 +850,7 @@ class TruckPages:
   def _year(self, records, chosen, zone, today) -> dict | None:
     prices = self._prices()
     return year_overview(records, None if chosen is None else int(chosen), zone, today, drives, mpg=_mpg, money=lambda trips: _money(trips, prices),
-                         fills=_fills, cleaning_gap=CLEANING_GAP)
+                         fills=_fills)
 
   def _towing(self, trips) -> dict:
     result, own = towing(trips, self._prices()), self._trailers(trips)

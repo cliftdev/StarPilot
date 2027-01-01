@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { FuelPage, FuelView, HealthPage, HealthView, TowingPage, TowingView, WeekDots, Gears, batteryTitle, cents, fits, money, number, pageFeed, pressureLine, short, tireNote, tirePsi, tireTitle, towFacts,
+import { FuelPage, FuelView, HealthPage, HealthView, TowingPage, TowingView, WeekDots, Gears, batteryTitle, cleaningLine, cents, fits, money, number, pageFeed, pressureLine, short, tireNote, tirePsi, tireTitle, towFacts,
   parseGallons, validFuel, validHealth, validTowing, warmTitle } from "../web/js/truck-pages.js"
 
 const week = "2026-12-14", temperature = { usual: 191, drives: 70, change: -.4, highest: 207, highestDay: "2026-12-17", highestTow: true, weeks: [{ usual: 191.4, highest: 207 }, { usual: null, highest: null }] }
@@ -9,7 +9,7 @@ const health = (changes = {}) => ({ weeks: ["2026-12-07", week], tireWeeks: ["20
   tires: { needed: 8, rows: [tire(), tire(), tire(), tire({ state: "early", changed: "2026-12-01", added: true, starts: 2, drop: null })] },
   oil: { life: 75, miles: 3847, hours: 112, changed: null, left: 11200, pressure: "same", pressureChange: .009 },
   battery: { charging: 14.2, verdict: "same", start: 11.7, lowest: 11.1, lowestDay: "2026-12-07", starts: 13, weeks: [{ charging: 14.2, start: 11.1 }, { charging: null, start: null }] },
-  fluid: { percent: 71, filled: "2026-11-30", used: 18, usedMiles: 440, weeks: [81, null] }, filter: { step: 0, every: 329, ago: 110, cleanings: [{ first: week, last: "2026-12-15", seconds: 2620, miles: 32 }] },
+  fluid: { percent: 71, filled: "2026-11-30", used: 18, usedMiles: 440, weeks: [81, null] }, filter: { step: 0, every: 329, ago: 110, cleanings: [{ first: week, last: "2026-12-15", seconds: 2620, miles: 32, drives: 5, open: false }] },
   peaks: { horsepowerMax: { value: 369, day: week }, torqueMaxLbFt: null, boostMaxPsi: { value: 33, day: week }, rpmMax: null },
   all: { drives: 87, miles: 833, seconds: 94110, odometer: 149338, idlePercent: 24, cruisePercent: 19, gears: [10, 0, 30, 0, 0, 60] }, ...changes })
 const towed = (changes = {}) => ({ id: "a", trailer: null, day: "2026-12-17", time: "16:44", miles: 13.5, driveMiles: 13.5, gears: [1, 2, 3, 4, 5, 6], mpg: 11.8, cost: 4.01, averageMph: 33, seconds: 1481, gallons: 1.145, idleSeconds: 360,
@@ -47,6 +47,7 @@ for (const [name, valid, body] of PAGES) {
   }
 }
 assert.ok(!validHealth(answer("health", health({ tires: { ...health().tires, rows: [tire()] } }))))
+assert.ok(!validHealth(answer("health", health({ filter: { ...health().filter, cleanings: [{ ...health().filter.cleanings[0], open: null }] } }))))
 assert.ok(!validHealth(answer("health", health({ tires: { ...health().tires, rows: [tire({ points: [[1]] }), tire(), tire(), tire()] } }))))
 assert.ok(!validFuel(answer("fuel", fuel({ weeks: [] }))))
 assert.deepEqual([fits(NaN, "number"), fits(1, "number"), fits(null, "number"), fits(null, "number?"), fits("25:00", "time"), fits("a".repeat(300), "text")], [false, true, false, true, false, false])
@@ -93,6 +94,10 @@ const mount = (component, props) => {
   assert.deepEqual(view.heatDots, [{ main: 191.4, other: 207 }, { main: null, other: null }])
   const empty = mount(HealthView, { data: answer("health", health({ tires: { ...health().tires, rows: Array(4).fill(tire({ psi: null, points: [] })) }, filter: null })) })
   assert.deepEqual([empty.low, empty.high, empty.cleaning], [59, 61, null])
+  // The filter's cleanings: only what the drives show.
+  const cleaned = (changes = {}) => ({ first: week, last: week, seconds: 2620, miles: 32, drives: 5, open: false, ...changes })
+  assert.deepEqual([{ cleanings: [], ago: null, every: null }, { cleanings: [cleaned()], ago: 110, every: null }, { cleanings: [cleaned({ drives: 1 })], ago: 0, every: 333 }, { cleanings: [cleaned({ open: true }), cleaned()], ago: null, every: null }].map(cleaningLine),
+    ["No cleaning of the filter seen yet.", "The last one ended 110 miles ago. In Park it pauses, and it goes on by itself while driving.", "The last one ended 0 miles ago. In Park it pauses, and it goes on by itself while driving. It starts about every 330 miles.", "The last one isn't finished. In Park it pauses, and it goes on by itself while driving."])
   const dots = mount(WeekDots, { weeks: ["2026-12-07", week], items: view.heatDots, step: 10, label: "" })
   assert.deepEqual([dots.range.low, dots.range.high, dots.dots[1].main, dots.dots[0].main > dots.dots[0].other], [190, 210, null, true])
   assert.equal(mount(WeekDots, { weeks: [week], items: [{ main: null, other: null }], step: 10, label: "" }).range, null)

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 globalThis.location = { hash: "#/" }
-const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, PHONE, calm, closing, driving, lane, shortDriving, milesLeft, steadyDriving, validRange, validateDashboard } = await import("../web/js/dashboard.js")
+const { ASK_MS, DashboardFeed, DashboardPage, DashboardView, GONE_MS, OLD_MS, PAGES, PHONE, calm, closing, driving, lane, filterRows, shortDriving, milesLeft, steadyDriving, validFilter, validRange, validateDashboard } = await import("../web/js/dashboard.js")
 const { KeepAwake } = await import("../web/js/keep-awake.js")
 const { TIRES_PROVEN, tireName } = await import("../web/js/truck.js")
 
@@ -82,9 +82,42 @@ const full = Array.from({ length: 10 }, (_, index) => ({ ...row, ...values, t: i
   assert.equal(view({ history: full.map(item => ({ ...item, milesLeft: towed })), age: GONE_MS }).left[1], "—")
   const drive = DashboardView.template.slice(DashboardView.template.indexOf('class="dp-drive"'), DashboardView.template.indexOf('class="dp-charts"'))
   assert.doesNotMatch(drive, /left\[|mi left/)
-  const lines = DashboardView.template.match(/<p class="dash-truck__more">.*<\/p>/g)
-  assert.equal(lines.length, 4)
+  const lines = DashboardView.template.match(/<p [^>]*class="dash-truck__more">.*<\/p>/g)
+  assert.equal(lines.length, 6)
   for (const line of lines) assert.doesNotMatch(line, /:class|:style|role=/)
+}
+// The exhaust filter: a line on Drive only while a cleaning isn't finished, two rows on Truck, always the same gray.
+{
+  const filter = changes => ({ load: 3, state: "cleaning", minutes: 16, least: false, usual: [44, 63], since: null, ...changes })
+  const say = changes => filterRows(filter(changes)).map(row => row.filter(Boolean).join(" "))
+  assert.deepEqual(say({}), ["Filter load 3 Cleaning", "About 16 min so far last two 44 and 63"])
+  assert.deepEqual(say({ least: true, usual: [63] }), ["Filter load 3 Cleaning", "At least 16 min so far last one 63"])
+  assert.deepEqual(say({ state: "paused" }), ["Filter load 3 Cleaning paused", "About 16 min so far goes on when you drive"])
+  assert.deepEqual(say({ minutes: null, usual: [] }), ["Filter load 3 Cleaning"]) // not counted yet
+  assert.deepEqual(say({ minutes: 0 }), ["Filter load 3 Cleaning", "last two 44 and 63"]) // never "0 min"
+  assert.deepEqual(say({ state: "none", minutes: null, since: 106 }), ["Filter load 3 cleaned 106 mi ago"])
+  assert.deepEqual(say({ state: "none", minutes: null, load: 0 }), ["Filter load 0"])
+  for (const none of [null, undefined]) assert.deepEqual(filterRows(none).map(row => row.filter(Boolean).join(" ")), ["Filter load —"]) // one row, so the page doesn't jump
+  assert.deepEqual([null, filter({}), filter({ state: "none", minutes: null, usual: [], since: 5.5 })].map(validFilter), [true, true, true])
+  assert.deepEqual([undefined, 5, {}, filter({ load: null }), filter({ load: "3" }), filter({ state: "full" }), filter({ minutes: "16" }), filter({ least: 1 }), filter({ usual: null }), filter({ usual: ["44"] }), filter({ since: undefined })].map(validFilter), Array(11).fill(false))
+  const shownWith = (item, more = {}) => view({ history: full.map(row => ({ ...row, filter: item })), ...more })
+  assert.deepEqual([shownWith(filter({})), shownWith(filter({}), { age: GONE_MS }), view({ history: full })].map(shown => shown.filter[0][1]), ["3", "—", "—"])
+  // On the page Truck and nowhere else, always in the same gray.
+  assert.equal(DashboardView.template.match(/[^.]\bfilter\b/g).length, 2) // the two layouts
+  assert.match(DashboardView.template, /<p v-for="\(item, index\) in filter" :key="index" class="dash-truck__more">/)
+  // And only while that page is in sight the comma is asked.
+  const seen = (phone, page) => DashboardView.computed.truckSeen.call({ phone, page })
+  assert.deepEqual([["drive", "charts", "truck"].map(page => seen(true, page)), ["drive", "charts", "truck"].map(page => seen(false, page))], [[false, false, true], [true, true, true]])
+  const told = []
+  DashboardView.watch.truckSeen.call({ $emit: (...what) => told.push(what) }, true)
+  DashboardView.beforeUnmount.call({ $emit: (...what) => told.push(what), size: { removeEventListener() {} }, light: { removeEventListener() {} }, observer: { disconnect() {} } })
+  for (const phone of [true, false]) { // opened on the page Drive, or with every panel at once
+    const self = { page: "drive", $refs: {}, draw() {}, $emit: (...what) => told.push(what), get truckSeen() { return seen(this.phone, this.page) } }, { matchMedia, ResizeObserver } = globalThis
+    Object.assign(globalThis, { matchMedia: query => ({ matches: query === PHONE && phone, addEventListener() {} }), ResizeObserver: class { observe() {} } })
+    try { DashboardView.mounted.call(self) } finally { Object.assign(globalThis, { matchMedia, ResizeObserver }) }
+  }
+  assert.deepEqual(told, [["truck", true], ["truck", false], ["truck", false], ["truck", true]])
+  assert.match(DashboardPage.template, /@truck="feed\.truck = \$event"/)
 }
 // A swipe changes the page, a slow finger on a chart or a scroll doesn't.
 {
@@ -106,6 +139,7 @@ for (const wrong of [{ ...reply([]), rows: undefined }, reply([wire(2), wire(1)]
   ...rowKeys.map(key => { const broken = wire(1); delete broken[key]; return reply([broken]) })]) assert.throws(() => validateDashboard(wrong), /Invalid/, JSON.stringify(wrong).slice(0, 200))
 
 for (const wrong of [5, {}, { gallons: 1, now: null, other: null }]) assert.deepEqual([validateDashboard({ ...reply([wire(1)]), range: wrong })].map(data => [data.range, data.rows.length]), [[null, 1]])
+for (const wrong of [5, {}, { load: 3, state: "cleaning" }]) assert.deepEqual([validateDashboard({ ...reply([wire(1)]), filter: wrong })].map(data => [data.filter, data.rows.length]), [[null, 1]])
 const flush = async () => { for (let index = 0; index < 12; index++) await Promise.resolve() }
 function fixture() {
   const requests = [], states = [], timers = new Map()
@@ -155,6 +189,16 @@ const batch = (from, count = 5) => reply(Array.from({ length: count }, (_, index
   await f.answer(batch(10_500, 40))
   await f.advance(100); assert.deepEqual([f.feed.waiting.length, f.feed.history.length, f.states.at(-1).age], [7, 5 + 33, 0])
   assert.equal(f.feed.newest, 14_400)
+}
+{ // The exhaust filter is asked for only while its page is in sight, from the next question on.
+  const f = fixture()
+  f.feed.start(); await f.answer(batch(10_000)); await f.advance(ASK_MS)
+  f.feed.truck = true; await f.answer(batch(10_500)); await f.advance(ASK_MS)
+  const filter = { load: 3, state: "cleaning", minutes: 16, least: false, usual: [], since: null }
+  f.feed.truck = false; await f.answer({ ...batch(11_000), filter }); await f.advance(ASK_MS)
+  assert.deepEqual([f.feed.history.at(0).filter, f.feed.history.at(-1).filter], [null, filter])
+  assert.deepEqual(f.requests.map(({ url }) => /&filter=1$/.test(url)), [false, false, true, false])
+  assert.match(f.requests[2].url, /dashboard\?after=\d+&filter=1$/)
 }
 { // The phone is locked: everything stops. Unlocked: old values don't come back, the charts do.
   const f = fixture()
