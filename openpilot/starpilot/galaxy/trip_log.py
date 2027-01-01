@@ -24,6 +24,7 @@ from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, 
 from openpilot.starpilot.galaxy.trip_reader import ReaderProcess, Road
 from openpilot.starpilot.galaxy.trip_summary import COUNTER_ZERO, HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
+from openpilot.starpilot.galaxy.way_form import parse_way
 from openpilot.starpilot.storage import galaxy_storage_root
 
 
@@ -129,6 +130,31 @@ class TripStore:
       finally:
         os.close(folder)
     self.records[record[self.KEY]] = self.follow(self.records.get(record[self.KEY]), self.parse(line) or record)
+
+
+class WayStore(TripStore):
+  """The forms of the ways, see way_form, in a file of their own beside the trip log that only the page Usual routes asks for.
+  An older version of this program doesn't know it. Its drives have none."""
+  KEY = 'drive'
+  VERSION = 1
+
+  @staticmethod
+  def parse(line: bytes) -> dict | None:
+    value = parse_json(line)
+    way = parse_way(value)
+    return way | {'drive': value['drive']} if way is not None and type(value.get('drive')) is str and 0 < len(value['drive']) <= 180 else None
+
+  follow = staticmethod(lambda before, record: record)
+
+  def keep(self, drive: str, way, write: bool = True) -> bool:
+    """Like the trip log, never a shorter look for a longer one. False: nothing new."""
+    record = self.parse(json.dumps({'drive': drive} | way).encode()) if isinstance(way, dict) else None
+    known = self.records.get(drive)
+    if record is None or known is not None and (record == known or record['miles'] < known['miles']):
+      return False
+    if write:
+      self.append(record | {'version': self.VERSION})
+    return True
 
 
 def _number(value, minimum=-1e9):
@@ -389,6 +415,7 @@ class TripLog:
     self.history = history if history is not None else DriveHistory(root, max_segments_per_route=MAX_STATS_SEGMENTS_PER_ROUTE,
                                                                     max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES)
     self.store = TripStore(store if store is not None else galaxy_storage_root() / 'trip-log.jsonl')
+    self.ways = WayStore(self.store.path.with_name('ways.jsonl'))
     self.marks = marks  # what was marked with the phone, see trip_marks.py
     self.keeper = keeper  # puts the clips of marked moments away, see trip_keep.py
     self.parked_at: float | None = None
@@ -480,17 +507,26 @@ class TripLog:
   def _take(self, answer: dict):
     kind, route, summary = answer['kind'], answer['route'], answer.get('summary')
     if kind == 'done':
+      self._keep_way(route, answer.get('way'))
       self._keep(route, answer['files'], summary or {})
       self.reader.forget(route)
       with self.lock:
         self.old = [other for other in self.old if other != route]
     elif summary is not None:
       if kind == 'park':
+        self._keep_way(route, answer.get('way'))
         self._keep(route, answer['files'], summary)
         self.told = True
       with self.lock:
         self.made += 1
         self.now = self.store.parse(json.dumps(summary | {'routeId': route, 'version': TRIP_VERSION, 'segments': answer['files']}).encode())
+
+  def _keep_way(self, route: str, way: dict | None):
+    with self.lock:
+      try:
+        self.ways.keep(route, way)
+      except OSError:
+        pass  # a full disk: the trip log's own line is what counts, and it says so itself
 
   def _keep(self, route: str, files: int, summary: dict):
     known = self.store.records.get(route)
@@ -533,6 +569,11 @@ class TripLog:
     supported = self._supported()
     with self.lock:
       return self.kept, list(self.store.records.values()), self._state(supported)
+
+  def forms(self) -> dict[str, dict]:
+    """The form of every drive's way, for the page Usual routes and nobody else."""
+    with self.lock:
+      return dict(self.ways.records)
 
   def newest(self) -> dict | None:
     """For the Dashboard, twice a second: whether there is a new report of the drive being driven. None while the comma doesn't

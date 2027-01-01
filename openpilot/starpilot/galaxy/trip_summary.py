@@ -3,7 +3,7 @@
 Everything comes from what the truck said on its own bus. The rounded values (temperatures, boost, power, modes)
 use the Truck page's decoder, so both pages always agree. Only messages that were checked against a second source on
 recorded drives are used, see SIGNALS. A value that was never seen stays None. Of the comma's GPS only the
-height is read. No position is read or kept.
+height and the direction of travel are read. No position is read or kept.
 """
 
 from collections import deque
@@ -22,6 +22,7 @@ from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERV
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
                                                    MAX_ODOMETER_MILES, OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS,
                                                    VALUE_MAX_AGE_S, Pedals, _word, decode)
+from openpilot.starpilot.galaxy.way_form import Way
 
 
 # Raise this when a summary gains or changes a value: drives whose logs still exist are then read once more.
@@ -76,8 +77,9 @@ RUNNING_RPM = 400
 # The outside sensor sits in the engine's heat while the truck stands. It has settled after a mile and only at some speed.
 OUTSIDE_AFTER_MILES, OUTSIDE_FROM_MPH = 1.0, 15.0
 MPS_PER_MPH = KM_PER_MILE / 3.6
-GPS = 'gpsLocationExternal'  # only its height is read, once a second, see _height
+GPS = 'gpsLocationExternal'  # only its height and the direction of travel are read, once a second, see _height and _compass
 MAX_GPS_ERROR_M, FEET_PER_M = 25.0, 3.28084
+COMPASS_FROM_MPS, MAX_COMPASS_ERROR = 5.0, 20.0  # slower than that GPS doesn't know where the truck is headed
 RETAIN = KINDS | frozenset(('can', 'carControl', 'carParams', 'clocks', 'selfdriveState', 'userBookmark', GPS))
 MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
 
@@ -214,6 +216,7 @@ class TripSummary:
     self.report: DriveReport | None = DriveReport()
     self.miles = dict.fromkeys(MILES, 0.0)
     self.facts: TruckFacts | None = TruckFacts()
+    self.way: Way | None = Way()
 
   def press(self, marks: Iterable[int]):
     """More presses of the phone's button. One that comes late is still put where it belongs if that was in the last minute."""
@@ -246,11 +249,14 @@ class TripSummary:
       self._can(stamp, [(key, bytes(frame.dat)) for frame in event.can if (key := (frame.src, frame.address)) in WANTED])
     elif kind == 'carControl' and event.valid:
       self.steering = stamp, bool(event.carControl.latActive)
+      pose = event.carControl.orientationNED
       if self.facts is not None:
-        pose = event.carControl.orientationNED
         self.facts.course.pose(pose[1] if len(pose) == 3 else None)
+      if self.way is not None:
+        self.way.yaw = pose[2] if len(pose) == 3 else None
     elif kind == GPS:
       self._height(event.gpsLocationExternal)
+      self._compass(event.gpsLocationExternal)
     elif kind == 'userBookmark':
       self._mark(stamp, 'screen')
     elif kind == 'clocks':
@@ -268,10 +274,26 @@ class TripSummary:
     if self.facts is not None and self.first is not None and gps.hasFix and 0 < gps.verticalAccuracy <= MAX_GPS_ERROR_M and -1500 < gps.altitude < 20_000:
       self.facts.course.height(gps.altitude * FEET_PER_M)
 
+  def _compass(self, gps):
+    """Where the truck is headed, and again nothing else."""
+    if self.first is not None and gps.hasFix and gps.speed >= COMPASS_FROM_MPS and 0 < gps.bearingAccuracyDeg <= MAX_COMPASS_ERROR:
+      self._way(lambda way: way.compass(gps.bearingDeg))
+
+  def _way(self, use):
+    """Like the report: an extra that can fail without costing the trip log anything."""
+    if self.way is not None:
+      try:
+        return use(self.way)
+      except Exception:
+        self.way = None
+
   def _can(self, stamp, frames):
     if self.segment is not None:
-      if self.segment > 0 and not self.segments and self.facts is not None:
-        self.facts.unseen()  # the first logs are gone
+      if self.segment > 0 and not self.segments:  # the first logs are gone
+        if self.way is not None:
+          self.way.late = True
+        if self.facts is not None:
+          self.facts.unseen()
       self.segments.append((stamp, self.segment))
       self.segment = None
     for key, data in frames:
@@ -393,6 +415,7 @@ class TripSummary:
         self.counter_end = counter
         self.counter_start = seen[1] if self.counter_start is None else self.counter_start
     self._facts(stamp, step, speed, gallons, values, power)
+    self._way(lambda way: way.drive(step, speed * hours if speed is not None else 0.0, values['gear']))
 
   def _facts(self, stamp, step, speed, gallons, values, power):
     """Like the report: an extra that can fail without costing the trip log anything."""
@@ -428,6 +451,10 @@ class TripSummary:
     self.marks.append({'monoNs': stamp, 'source': source, 'segment': place and place[1], 'second': place and round((stamp - place[0]) / 1e9, 1),
                        'speedMph': None if mph is None else round(mph), 'driving': now and list(now),
                        'before': before and list(before), 'beforeSeconds': ended})
+
+  def form(self) -> dict | None:
+    """The form of the way, see way_form. It isn't part of the result: that goes into the trip log and its answers, and this doesn't."""
+    return self._way(lambda way: way.result()) if self.first is not None else None
 
   def result(self) -> dict:
     digits = {'miles': 3, 'gallons': 4, 'idleGallons': 4, 'towMiles': 3, 'exhaustBrakeMiles': 3, 'takeovers': None}

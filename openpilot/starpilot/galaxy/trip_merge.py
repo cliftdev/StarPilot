@@ -7,13 +7,14 @@ adds lines at the end of the trip log, like the trip log itself. So:
 - No drive that is there gets lost or doubled: the newest line of a drive counts, and it is only written if it says more.
 - The power can go at any moment. What was written stays, a line cut off costs only itself, and the next run does the rest.
 - A second run finds nothing left to do.
+A line can also have the form of the drive's way ("way"). That goes into the file it has here, and never into the trip log.
 """
 
 import json
 from pathlib import Path
 import sys
 
-from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, TripStore, joined, parse_record, written
+from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, TripStore, WayStore, joined, parse_json, parse_record, written
 
 
 # What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
@@ -49,6 +50,7 @@ def combine(mine: dict | None, theirs: dict) -> dict | None:
 
 def merge(store: TripStore, lines: bytes, write: bool = True) -> dict:
   counts = {'added': 0, 'completed': 0, 'there': 0, 'damaged': 0}
+  ways = WayStore(store.path.with_name('ways.jsonl'))
   size = store.path.stat().st_size if store.path.exists() else 0
   for line in lines.split(b'\n'):
     if not line.strip():
@@ -57,8 +59,9 @@ def merge(store: TripStore, lines: bytes, write: bool = True) -> dict:
       counts['damaged'] += 1
       continue
     mine = store.records.get(theirs['routeId'])
+    new_way = ways.keep(theirs['routeId'], (parse_json(line) or {}).get('way'), write)
     if (result := combine(mine, theirs)) is None:
-      counts['there'] += 1
+      counts['completed' if new_way else 'there'] += 1
       continue
     if write:
       record = written(result)

@@ -624,7 +624,8 @@ class PagesTest(unittest.TestCase):
   def test_no_drive_yet_and_a_single_one(self):
     pages = self.pages()
     for page in set(TruckPages.NAMES) - {'service', 'checklist'}:  # these two are there before the first drive: test_service_log, test_checklist
-      self.assertEqual(pages.page(page, 'America/Boise'), {'schemaVersion': 1, 'state': 'ready', 'pending': 0, 'since': None, 'until': None, page: None})
+      self.assertEqual(pages.page(page, 'America/Boise'), {'schemaVersion': 1, 'state': 'ready', 'pending': 0, 'since': None, 'until': None, page: None} |
+                       ({'onlyOnTheComma': True} if page == 'routes' else {}))
     self.add(line(1))
     for page in TruckPages.NAMES:
       answer = pages.page(page, 'America/Boise')
@@ -806,10 +807,12 @@ import { validLongTrips } from './web/js/long-trip.js'
 import { validColdStarts } from './web/js/cold-starts.js'
 import { validYear } from './web/js/truck-year.js'
 import { validChecklist } from './web/js/checklist.js'
+import { validRoutes } from './web/js/usual-routes.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 check.checklist = validChecklist
 check.year = validYear
 check.coldstarts = validColdStarts
+check.routes = validRoutes
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
@@ -984,7 +987,7 @@ class HTTPTest(unittest.TestCase):
           connection.close()
       try:
         for page in TruckPages.NAMES:
-          self.assertEqual(request(f'/api/truck/{page}', Forwarded='for=203.0.113.8')[0], 503)
+          self.assertEqual(request(f'/api/truck/{page}', Forwarded='for=203.0.113.8')[0], 403 if page == 'routes' else 503)
         self.assertEqual(pages.made, {})  # a stranger doesn't even make it work
         price = {'price': 3.5, 'timezone': 'America/Boise'}
         self.assertIn(request('/api/truck/fuel/price', 'POST', price, Forwarded='for=203.0.113.8')[0], (401, 403, 503))

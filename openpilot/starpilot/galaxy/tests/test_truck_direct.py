@@ -61,7 +61,7 @@ def comma(proxy=None, values=None, off=lambda: True):
     history = types.SimpleNamespace(root=root, snapshot=lambda: {'routes': []})
     pages = TruckPages(TripLog(lambda: FINGERPRINT, off, store=root / 'trip-log.jsonl', history=history,
                                marks=TripMarks(lambda: None, root, root / 'trip-marks.jsonl')), root / 'fuel-prices.jsonl')
-    truck = types.SimpleNamespace(snapshot=lambda: {'state': 'current', 'values': values}, close=lambda: None)
+    truck = types.SimpleNamespace(snapshot=lambda *_: {'state': 'current', 'values': values}, close=lambda: None)
     local = make_server(port=0, owner=access, remote_pairing=pairing, trips=pages.trips, truck_pages=pages, truck=truck, reverse_proxy=proxy,
                         drive_stats=types.SimpleNamespace(close=lambda: None))
     servers = [local, make_remote_server(local, port=0)]
@@ -114,9 +114,9 @@ class DirectTest(unittest.TestCase):
       for prefix in it.prefixes:
         def away(path, payload=None, cookie=login, prefix=prefix):
           return ask(it.remote, prefix + path, payload, cookie=cookie, **gateway)[:2]
-        # The login is real: it reads every page.
+        # The login is real: it reads every page but the one that stays on the comma, see test_usual_routes.
         for page in TruckPages.NAMES:
-          self.assertEqual((page, away(f'/api/truck/{page}')[0]), (page, 200))
+          self.assertEqual((page, away(f'/api/truck/{page}')[0]), (page, 403 if page == 'routes' else 200))
         self.assertEqual(away(TRAILERS, cookie='nobody')[0], 401)
         for change in ({'action': 'add', 'name': 'Camper'}, {'action': 'rename', 'trailer': 1, 'name': 'Ski boat'}, {'action': 'remove', 'trailer': 1},
                        {'action': 'restore', 'trailer': 1}, {'action': 'now', 'trailer': 1}, {'action': 'now', 'trailer': None},

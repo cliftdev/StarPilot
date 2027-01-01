@@ -66,7 +66,8 @@ from openpilot.starpilot.audio.downloads import SoundDownloads, SoundDownloadErr
 TRUCK_ANSWERS_S = 2.5
 # What the truck's pages can change: only in Park, and only over a direct connection. A login through the gateway is for looking.
 TRUCK_CHANGES = {'/api/truck/trailers': 'Trailers', '/api/truck/service': 'The service log', '/api/truck/fuel/pump': "The pump's gallons",
-                 '/api/truck/fuel/price': 'The price', '/api/truck/checklist': 'The checklist'}
+                 '/api/truck/fuel/price': 'The price', '/api/truck/checklist': 'The checklist',
+                 '/api/truck/routes': 'The name of a route'}
 WEB = Path(__file__).resolve().parent / 'web'
 INSTANCE = secrets.token_hex(8)
 
@@ -925,6 +926,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if path.startswith(('/api/replay/', '/api/recordings/', '/api/truck/clip')) and not self.direct_local():
         self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
         return
+      if path == '/api/truck/routes' and not self.direct_local():  # nothing about the ways leaves the comma, see way_form
+        self.json(403, {'error': 'Usual routes only open with a direct connection to the comma', 'code': 'local_only'})
+        return
       if path.startswith('/api/replay/'):
         replay_api.get(self, path)
         return
@@ -1772,7 +1776,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.galaxy.trip_clip import answer
         answer(self, path, clips_owner(), local_media, in_park)
       elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers', '/api/truck/service',
-                    '/api/truck/longtrips', '/api/truck/checklist', '/api/truck/coldstarts', '/api/truck/year'):
+                    '/api/truck/longtrips', '/api/truck/checklist', '/api/truck/coldstarts', '/api/truck/year', '/api/truck/routes'):
         if not self.require_session():
           return
         try:
@@ -2022,7 +2026,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/offline', '/api/drive-state/action',
                       '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
                       '/api/truck/marks', '/api/truck/marks/word', '/api/truck/clip', '/api/truck/fuel/price',
-                      '/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump', '/api/truck/checklist'):
+                      '/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump', '/api/truck/checklist', '/api/truck/routes'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
@@ -2136,7 +2140,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           self.json(200, result)
         return
-      if path in ('/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump', '/api/truck/checklist'):
+      if path in ('/api/truck/trailers', '/api/truck/service', '/api/truck/fuel/pump', '/api/truck/checklist', '/api/truck/routes'):
         if not self.require_session():
           return
         try:
@@ -2146,7 +2150,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             raise PermissionError(TRUCK_CHANGES[path] + ' can be changed while the truck is parked')
           pages, odometer = truck_pages_owner(), values.get('odometerMiles')
           result = (pages.pumped(payload) if path == '/api/truck/fuel/pump' else pages.check(payload) if path == '/api/truck/checklist' else
-                    pages.service(payload, odometer) if path == '/api/truck/service' else pages.trailer(payload, odometer))
+                    pages.service(payload, odometer) if path == '/api/truck/service' else pages.route(payload) if path == '/api/truck/routes' else
+                    pages.trailer(payload, odometer))
         except PermissionError as error:
           self.json(409, {'error': str(error)})
         except ValueError as error:

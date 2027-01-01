@@ -447,7 +447,7 @@ class CourseTest(unittest.TestCase):
 
 
 class PlaceTest(unittest.TestCase):
-  """Of the comma's GPS the height is read, and nothing that says where the truck is or where it heads."""
+  """Of the comma's GPS the height is read and, only for the form of the way (test_usual_routes), where the truck heads. Never where it is."""
 
   @staticmethod
   def read(latitude, longitude, bearing, heading, altitude=1300.0):
@@ -460,14 +460,16 @@ class PlaceTest(unittest.TestCase):
         fix = event('gpsLocationExternal', 100 + number / 20)
         gps = fix.gpsLocationExternal
         gps.latitude, gps.longitude, gps.bearingDeg, gps.altitude = latitude, longitude, bearing, altitude
-        gps.speed, gps.horizontalAccuracy, gps.verticalAccuracy, gps.hasFix, gps.vNED = 20.0, abs(bearing), 4.0, True, [heading, heading, 0.0]
+        gps.speed, gps.horizontalAccuracy, gps.verticalAccuracy, gps.hasFix, gps.vNED = 20.0, abs(latitude), 4.0, True, [latitude, longitude, 0.0]
+        gps.bearingAccuracyDeg = 2.0
         for _ in range(10):
           trip.take('gpsLocationExternal', fix.to_bytes())
     return json.dumps(trip.result(), sort_keys=True), pickle.dumps(trip)
 
   def test_another_place_gives_the_same_line_and_the_same_saved_state(self):
-    here, there = self.read(1.25, 2.5, 10.0, .1), self.read(-55.75, 101.125, 275.0, 3.0)
+    here, there = self.read(1.25, 2.5, 10.0, .1), self.read(-55.75, 101.125, 10.0, .1)
     self.assertEqual(here, there)
+    self.assertEqual(here[0], self.read(-55.75, 101.125, 275.0, 3.0)[0])  # where it heads isn't in the trip log's line either
     self.assertNotEqual(here[0], self.read(1.25, 2.5, 10.0, .1, altitude=1400.0)[0])
     self.assertEqual(json.loads(here[0])['truck']['course']['startFeet'], round(1300 * 3.28084))
 
@@ -477,22 +479,22 @@ class PlaceTest(unittest.TestCase):
     class Watched:
       def __getattr__(self, field):
         touched.add(field)
-        return {'hasFix': True, 'verticalAccuracy': 4.0, 'altitude': 1300.0}[field]
+        return {'hasFix': True, 'verticalAccuracy': 4.0, 'altitude': 1300.0, 'speed': 20.0, 'bearingDeg': 10.0, 'bearingAccuracyDeg': 2.0}[field]
 
     trip = TripSummary()
     for item in drive([(5, {})]):
       trip.add(item.as_reader())
     trip.add(types.SimpleNamespace(which=lambda: 'gpsLocationExternal', logMonoTime=1, valid=True, gpsLocationExternal=Watched()))
-    self.assertEqual(touched, {'hasFix', 'verticalAccuracy', 'altitude'})
+    self.assertEqual(touched, {'hasFix', 'verticalAccuracy', 'altitude', 'speed', 'bearingDeg', 'bearingAccuracyDeg'})
 
   def test_no_program_around_the_trip_log_knows_a_place(self):
     folder = Path(__file__).resolve().parents[1]
     for file in ('trip_summary', 'truck_course', 'truck_facts', 'drive_report', 'drive_shares', 'trip_reader', 'trip_reader_start', 'log_follow', 'trip_log',
-                 'trip_merge', 'long_trips', 'truck_pages'):
+                 'trip_merge', 'long_trips', 'truck_pages', 'way_form', 'usual_routes', 'server'):
       names = {part for node in ast.walk(ast.parse((folder / f'{file}.py').read_text()))
                for part in (getattr(node, 'attr', None), getattr(node, 'id', None), getattr(node, 'arg', None),
                             node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and '\n' not in node.value else None) if part}
-      self.assertFalse([part for part in names for word in ('latitude', 'longitude', 'bearing', 'vned', 'horizontalaccuracy') if word in part.lower()], file)
+      self.assertFalse([part for part in names for word in ('latitude', 'longitude', 'vned', 'horizontalaccuracy') if word in part.lower()], file)
 
   def test_a_height_without_a_good_fix_is_left_out(self):
     trip = TripSummary()

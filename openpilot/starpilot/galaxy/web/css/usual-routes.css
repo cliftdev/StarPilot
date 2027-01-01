@@ -1,0 +1,23 @@
+/* Usual routes: one card for there and back, each with the time and the mpg of all its trips as dots on a line. */
+.gx-routes__way { display: grid; gap: var(--sp-2); min-width: 0; }
+.gx-routes__way + .gx-routes__way { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--glass-border); }
+.gx-routes__way > .gx-facts__head { align-items: center; }
+.gx-routes__way > .gx-facts__head h3 { font-size: 20px; min-width: 0; overflow-wrap: anywhere; }
+.gx-routes__way > .gx-facts__head .gx-btn { flex: none; min-height: 48px; padding-inline: 14px; }
+.gx-routes__way > .gx-facts__head + small { margin-top: -6px; }
+.gx-routes__name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gx-routes__name .gx-trailers__name { flex: 1 1 100%; }
+.gx-routes__name .gx-btn { min-height: 48px; }
+.gx-routes .gx-facts__pair { gap: 20px; }
+.gx-routes .gx-facts__pair > div { min-width: 0; max-width: 300px; }
+.gx-routes__spread { width: 100%; cursor: pointer; }
+.gx-routes__spread .is-middle { stroke: var(--on-surface); stroke-width: 2; stroke-linecap: round; }
+.gx-routes__spread circle { stroke: var(--dot-ring); stroke-width: 1.5; }
+.gx-routes__spread circle.is-high { fill: var(--high); opacity: .75; }
+.gx-routes__spread circle.is-usual { fill: var(--trip-1); }
+.gx-routes__spread circle.is-top { fill: var(--on-surface); }
+.gx-routes__end { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 46px; padding: 2px 0; border: 0; border-top: 1px solid var(--glass-border); background: none; color: var(--on-surface-variant);
+  font: inherit; font-size: 14px; line-height: 1.25; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; }
+.gx-routes__end b { color: var(--on-surface); font-size: 20px; }
+.gx-routes .gx-facts__drives { display: grid; }
+.gx-routes__away { max-width: 720px; margin: 0 auto; color: var(--on-surface-variant); }

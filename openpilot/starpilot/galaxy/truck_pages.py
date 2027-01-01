@@ -21,9 +21,11 @@ from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
 from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
-from openpilot.starpilot.galaxy.trailers import MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of
+from openpilot.starpilot.galaxy.trailers import (MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of,
+                                                 valid_name)
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
 from openpilot.starpilot.galaxy.truck_year import overview as year_overview
+from openpilot.starpilot.galaxy.usual_routes import RouteNames, overview as routes_overview
 
 
 MAX_DRIVES = 1500  # the newest ones, about two years
@@ -750,8 +752,11 @@ def fuel(trips: list[dict], prices, today: date, pump=lambda drive: None) -> dic
 
 # ---- For the server
 
+ONLY_HERE = {'onlyOnTheComma': True}  # the copy of these pages elsewhere leaves out every answer that says so
+
+
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year', 'routes')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -762,6 +767,7 @@ class TruckPages:
     self.services = ServiceLog(store.with_name('service-log.jsonl'))
     self.pump = PumpGallons(store.with_name('pump-gallons.jsonl'))
     self.checklist = Checklist(store.with_name('checklist.jsonl'))
+    self.route_names = RouteNames(store.with_name('route-names.jsonl'))
     self.lock = threading.Lock()
     self.kept: int | None = None
     self.by_zone: dict[str, list[dict]] = {}
@@ -798,11 +804,11 @@ class TruckPages:
           body = self.checklist.page(self.trailers.names(), self.trailers.now())
         elif trips:
           body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
-                  self._year(records, year, zone, today) if name == 'year' else
+                  self._year(records, year, zone, today) if name == 'year' else self._routes(trips) if name == 'routes' else
                   self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else
                   cold_overview(trips, _weeks(trips, today), COLD_COOLANT_F) if name == 'coldstarts' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
-      return state | self.made[key]
+      return state | self.made[key] | (ONLY_HERE if name == 'routes' else {})
 
   def _records(self) -> tuple[list[dict], dict]:
     """All drives. What was worked out from them goes when there is a new one."""
@@ -854,6 +860,27 @@ class TruckPages:
     prices = self._prices()
     return year_overview(records, None if chosen is None else int(chosen), zone, today, drives, mpg=_mpg, money=lambda trips: _money(trips, prices),
                          fills=_fills)
+
+  def _routes(self, trips) -> dict:
+    return routes_overview(trips, self.trips.forms(), self.route_names.newest_first(), _mpg)
+
+  def route(self, payload) -> dict:
+    """The owner's own name of a route, or none. before: what the phone showed. Errors never have a name in them."""
+    if type(payload) is not dict or set(payload) != {'route', 'name', 'before'}:
+      raise ValueError('Invalid change')
+    name = None if payload['name'] is None else valid_name(payload['name'])
+    with self.lock:
+      records, _ = self._records()
+      body = self._routes(next(iter(self.by_zone.values()), None) or drives(records, ZoneInfo('UTC')))
+      route = next((route for card in body['cards'] for route in card if any(trip['id'] == payload['route'] for trip in route['trips'])), None)
+      if route is None:
+        raise ValueError("This route isn't on the page any more")
+      if name != route['name']:  # else sent once more
+        if payload['before'] != route['name']:
+          raise ValueError('This has changed since you opened it')
+        self.route_names.give(payload['route'], name)
+      self.made = {key: value for key, value in self.made.items() if key[0] != 'routes'}
+    return {'saved': True} | ONLY_HERE
 
   def _towing(self, trips) -> dict:
     result, own = towing(trips, self._prices()), self._trailers(trips)
