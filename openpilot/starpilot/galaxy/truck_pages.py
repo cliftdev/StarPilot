@@ -14,6 +14,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from openpilot.starpilot.galaxy.checklist import Checklist
+from openpilot.starpilot.galaxy.cold_starts import overview as cold_overview, parse_warming
 from openpilot.starpilot.galaxy.filter_live import NONE, filter_cleanings
 from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per_gallon, left
 from openpilot.starpilot.galaxy.long_trips import overview
@@ -121,6 +122,7 @@ def _facts(value: dict) -> dict:
     'tiresFilled': [item is True for item in filled] if isinstance(filled, list) and len(filled) == 4 else [False] * 4,
     'steady': _list(value.get('steady'), len(SPEEDS) - 1, pair), 'steadyTow': _list(value.get('steadyTow'), len(SPEEDS) - 1, pair),
     'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
+    'warming': parse_warming(value.get('warming')),
     'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
   }
 
@@ -749,7 +751,7 @@ def fuel(trips: list[dict], prices, today: date, pump=lambda drive: None) -> dic
 # ---- For the server
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'year')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -797,7 +799,8 @@ class TruckPages:
         elif trips:
           body = (health(trips, today) if name == 'health' else self._fuel(trips, today) if name == 'fuel' else
                   self._year(records, year, zone, today) if name == 'year' else
-                  self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else self._trailers(trips))
+                  self._towing(trips) if name == 'towing' else self._long_trips(trips, trip, zone) if name == 'longtrips' else
+                  cold_overview(trips, _weeks(trips, today), COLD_COOLANT_F) if name == 'coldstarts' else self._trailers(trips))
         self.made[key] = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None, name: body}
       return state | self.made[key]
 

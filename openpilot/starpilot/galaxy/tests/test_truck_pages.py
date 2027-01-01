@@ -85,7 +85,8 @@ class ParseTest(unittest.TestCase):
       for wrong in ('x', [], {}, True, -999, 1e99, None, [None], [[1]], {'miles': 'x'}):
         value = parse_facts(json.dumps(truck() | {key: wrong}))
         self.assertEqual({other for other in good if value[other] != good[other]} - {key}, set())
-        self.assertIn(value[key], (None, [None] * 4, [False] * 4, *([parse_facts('{"tow":{}}')['tow'] | {'miles': None}] if key in ('whole', 'tow') else [])),
+        self.assertIn(value[key], (None, [None] * 4, [False] * 4, {'oil': None, 'transmission': None},
+                                   *([parse_facts('{"tow":{}}')['tow'] | {'miles': None}] if key in ('whole', 'tow') else [])),
                       (key, wrong))
     self.assertIsNone(parse_facts('{"coolantF":NaN}')['coolantF'])
 
@@ -802,11 +803,13 @@ import { validHealth, validTowing, validFuel } from './web/js/truck-pages.js'
 import { validTrailers } from './web/js/trailers.js'
 import { validService } from './web/js/service-log.js'
 import { validLongTrips } from './web/js/long-trip.js'
+import { validColdStarts } from './web/js/cold-starts.js'
 import { validYear } from './web/js/truck-year.js'
 import { validChecklist } from './web/js/checklist.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
 check.checklist = validChecklist
 check.year = validYear
+check.coldstarts = validColdStarts
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
@@ -815,6 +818,7 @@ for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[nam
     self.assertEqual(len(answers), 5 * len(TruckPages.NAMES))
     self.assertEqual(dict(answers)['longtrips']['longtrips']['shown']['id'], name(80))
     self.assertEqual([own['numbers'] is None for page, answer in answers if page == 'year' and (own := answer['year'])], [True, False, False, False])
+    self.assertGreater(dict(answers)['coldstarts']['coldstarts']['count'], 40)
 
 
 class MergeTest(unittest.TestCase):
@@ -887,6 +891,36 @@ class MergeTest(unittest.TestCase):
     trip_merge.merge(store, self.text(theirs))
     record = TripStore(self.path).records[name(1)]
     self.assertEqual(('course' in json.loads(record['truck']), record['version']), (True, TRIP_VERSION - 1))
+
+  def test_a_value_that_came_later_without_another_version_is_added_and_nothing_else(self):
+    warming = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}
+    mine = line(1, marks=[self.mark], miles=10.1, truck=truck(course={'step': .3}, oilLife=None)) | {'version': TRIP_VERSION, 'report': report()}
+    theirs = line(1, miles=9.9, truck=truck(course={'step': .5}, oilLife=3, warming=warming), cruiseSeconds=1.0) | {'version': TRIP_VERSION}
+    for version in (TRIP_VERSION - 1, TRIP_VERSION):  # a file without the driver's steering has the version before
+      self.path.unlink(missing_ok=True)
+      TripStore(self.path).append(mine)
+      before = TripStore(self.path).records[name(1)]
+      self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | {'version': version}))['completed'], 1)
+      after = TripStore(self.path).records[name(1)]
+      self.assertEqual(json.loads(after['truck']), json.loads(before['truck']) | {'warming': warming})
+      self.assertEqual(after | {'truck': None}, before | {'truck': None})
+      size = self.path.stat().st_size
+      self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | {'version': version}))['there'], 1)
+      # One that the comma read itself stays.
+      again = self.text(theirs | {'truck': truck(warming={'oil': [1, 2, 1], 'transmission': None})})
+      self.assertEqual(trip_merge.merge(TripStore(self.path), again)['there'], 1)
+      self.assertEqual(self.path.stat().st_size, size)
+    # Not out of a look at half the drive, not without anything in it, and not where the comma knows nothing of the truck but the version.
+    for changes in ({'seconds': 1100.0}, {'truck': truck()}, {'truck': None}, {'truck': truck(warming=None)}):
+      self.path.unlink()
+      TripStore(self.path).append(mine)
+      self.assertEqual(trip_merge.merge(TripStore(self.path), self.text(theirs | changes))['there'], 1, changes)
+    # And it survives a newer line without it.
+    self.path.unlink()
+    TripStore(self.path).append(mine | {'truck': truck(warming=warming)})
+    trip_merge.merge(TripStore(self.path), self.text(theirs | {'version': TRIP_VERSION + 1, 'truck': truck(oilLife=5)}))
+    found = json.loads(TripStore(self.path).records[name(1)]['truck'])
+    self.assertEqual((found['oilLife'], found['warming']), (5, warming))
 
   def test_the_power_can_go_at_any_byte(self):
     TripStore(self.path).append(line(1))

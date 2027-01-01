@@ -16,16 +16,31 @@ import sys
 from openpilot.starpilot.galaxy.trip_log import MAX_STORE_BYTES, SAME_SECONDS, TripStore, joined, parse_record, written
 
 
+# What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
+LATER = ('warming',)
+
+
+def added(mine: str | None, theirs: str | None) -> str | None:
+  """What the truck says as it stands here, and only the later values out of the other line where they are missing."""
+  facts, more = (json.loads(text) if text else None for text in (mine, theirs))
+  if facts is None or more is None:
+    return mine
+  new = {key: more[key] for key in LATER if facts.get(key) is None and more.get(key) is not None}
+  return json.dumps(facts | new, separators=(',', ':')) if new else mine
+
+
 def combine(mine: dict | None, theirs: dict) -> dict | None:
   """The line to write, None if the trip log knows all of it. The longer look at a drive counts, see trip_log.joined.
-  Of two that are as long the one here counts, but what the truck says comes from the newer program: that knows more."""
+  Of two that are as long the one here counts, but what the truck says comes from the newer program: that knows more. LATER is only ever added."""
   if mine is None:
     return theirs
   best, other = (theirs, mine) if (theirs['seconds'] or 0) > (mine['seconds'] or 0) + SAME_SECONDS else (mine, theirs)
   result = joined(best, other)
   newer = theirs['version'] > mine['version'] and theirs['truck'] is not None and abs((theirs['seconds'] or 0) - (mine['seconds'] or 0)) <= SAME_SECONDS
   if newer:
-    result['truck'] = theirs['truck']
+    result['truck'] = added(theirs['truck'], mine['truck'])
+  elif abs((theirs['seconds'] or 0) - (mine['seconds'] or 0)) <= SAME_SECONDS:
+    result['truck'] = added(result['truck'], theirs['truck'])
   # The version says what a line holds. With everything in it there is no need to read the drive once more.
   if (best['truck'] is None or newer) and result['truck'] is not None and result['report'] is not None:
     result['version'] = max(best['version'], other['version'])

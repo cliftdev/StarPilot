@@ -270,6 +270,8 @@ class TripSummary:
 
   def _can(self, stamp, frames):
     if self.segment is not None:
+      if self.segment > 0 and not self.segments and self.facts is not None:
+        self.facts.unseen()  # the first logs are gone
       self.segments.append((stamp, self.segment))
       self.segment = None
     for key, data in frames:

@@ -229,7 +229,7 @@ class SafetyTest(unittest.TestCase):
     complete = facts(moment(400, tow=True))
     way = complete.pop('course')
     unknown = lambda *keys: dict.fromkeys(keys)  # noqa: E731
-    for address, missing in ((GEARBOX, unknown('transmissionF')),
+    for address, missing in ((GEARBOX, unknown('transmissionF') | {'warming': complete['warming'] | {'transmission': None}}),
                              (FLUIDS, unknown('defStart', 'defEnd', 'filterStart', 'filterEnd', 'cleaningSeconds', 'cleaningMiles',
                                               'cleaningFrom', 'cleaningUntil')),
                              (SERVICE, unknown('oilLife', 'oilHours', 'oilMiles')), (PARKED, unknown('parkedMinutes')),
@@ -263,12 +263,58 @@ class SafetyTest(unittest.TestCase):
                          moment(90, {'load': 4, 'cleaning': 1, 'gear': 5}, mph=50, tow=True, liters_per_hour=60, torque_nm=1000, rpm=2000, counter=1030),
                          moment(30, mph=40, tow=True, exhaust_brake=True, liters_per_hour=0, torque_nm=-300, cruise=False),
                          moment(40, {'tank': 28, 'fluid': 59}, **STANDING, counter=1050)], bookmarks=(100,))
+    self.assertEqual(summary['truck'].pop('warming'), {'oil': [194, None, 1], 'transmission': [158, None, 1]})  # added later: a line without it is no older one
     digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()[:16]
     self.assertEqual(digest, FINGERPRINTS.get(TRIP_VERSION), self._testMethodDoc)
 
+  def test_the_minutes_until_the_oil_and_the_transmission_are_warm(self):
+    cold = [moment(300, {'oil_c': 15, 'gearbox_c': 16}, coolant_c=15), moment(200, {'oil_c': 60, 'gearbox_c': 50}, coolant_c=80)]
+    result = facts(*cold, moment(100, {'oil_c': 72, 'gearbox_c': 59}), moment(100, {'oil_c': 95, 'gearbox_c': 60}),
+                   moment(60, {'oil_c': 60, 'gearbox_c': 50}))['warming']
+    self.assertEqual({name: (start, warm) for name, (start, _, warm) in result.items()}, {'oil': (59, 1), 'transmission': (61, 1)})
+    self.assertAlmostEqual(result['oil'][1], 500, delta=2)
+    self.assertAlmostEqual(result['transmission'][1], 600, delta=2)
+    self.assertEqual(facts(*cold)['warming'], {'oil': [59, None, 0], 'transmission': [61, None, 0]})  # never warm
+    self.assertEqual(facts(moment(60, {'oil_c': 95, 'gearbox_c': 70}))['warming'], {'oil': [203, None, 1], 'transmission': [158, None, 1]})  # a warm start
+
+  def test_no_minutes_without_the_beginning(self):
+    cold, warm = {'oil_c': 15, 'gearbox_c': 16}, {'oil_c': 95, 'gearbox_c': 70}
+    whole = list(drive([moment(100, cold), moment(100, warm)]))
+    for skipped, expected in ((slice(0), {'oil': [59, 100, 1], 'transmission': [61, 100, 1]}),
+                              (slice(300, 1300), {'oil': [59, None, 1], 'transmission': [61, None, 1]})):
+      trip, left = TripSummary(), whole[:]
+      del left[skipped]  # a hole in the log
+      for item in left:
+        trip.add(item.as_reader())
+      found = trip.result()['truck']['warming']
+      self.assertEqual({name: [start, seconds and round(seconds, -1), warm] for name, (start, seconds, warm) in found.items()}, expected, skipped)
+    for first, expected in ((0, 59), (2, None)):  # the first logs of the drive are gone
+      trip = TripSummary()
+      trip.segment = first
+      for item in whole:
+        trip.add(item.as_reader())
+      self.assertEqual([part[0] is None for part in trip.result()['truck']['warming'].values()], [expected is None] * 2)
+      self.assertEqual([part[1] is None for part in trip.result()['truck']['warming'].values()], [expected is None] * 2)
+    # Later logs of the same drive say nothing about its beginning.
+    trip = TripSummary()
+    for number, item in enumerate(whole):
+      trip.segment = {0: 0, 500: 1}.get(number, trip.segment)
+      trip.add(item.as_reader())
+    start, seconds, warm = trip.result()['truck']['warming']['oil']
+    self.assertEqual((start, round(seconds, -1), warm), (59, 100, 1))
+
+  def test_a_value_that_comes_late_is_not_the_start(self):
+    silent = {'without': (FUEL_FLOW, GEARBOX)}
+    self.assertEqual(summarize([(60, silent), moment(60, {'oil_c': 15, 'gearbox_c': 16})])['truck']['warming'],
+                     {'oil': [None, None, 0], 'transmission': [None, None, 0]})
+    self.assertEqual(summarize([(60, silent)])['truck']['warming'], {'oil': None, 'transmission': None})
+    # A gap before it got warm: nobody saw when.
+    late = summarize([moment(60, {'oil_c': 15, 'gearbox_c': 16}), (60, silent), moment(60, {'oil_c': 95, 'gearbox_c': 70})])['truck']['warming']
+    self.assertEqual(late, {'oil': [59, None, 1], 'transmission': [61, None, 1]})
+
   def test_it_is_small_and_knows_no_place(self):
     result = facts(moment(600, tow=True), moment(60, **STANDING))
-    self.assertLess(len(json.dumps(result)), 2600)
+    self.assertLess(len(json.dumps(result)), 2700)
     keys = {key.lower() for part in (result, result['whole'], result['tow']) for key in part}
     self.assertFalse([key for key in keys for place in ('latitude', 'longitude', 'position', 'gps', 'place', 'road', 'altitude') if place in key])
 

@@ -51,6 +51,8 @@ HARD_HP = 200
 AIR_PSI, AIR_STEPS, AIR_WITHIN_S = 3, 3, 180.0  # pumping shows as many small steps, a sensor waking up is a single jump
 FILL_GALLONS = 5.0
 GAUGE_S = 10
+WARM_AT = {'oil': 160, 'transmission': 140}  # for the page Cold starts
+UNSEEN_S = 10.0  # without a value for longer, nobody knows when it got warm
 
 
 def slow_values(frames) -> dict:
@@ -160,6 +162,30 @@ class _Part:
             'horsepowerMax': peak('horsepower'), 'rpmMax': peak('engineRpm'), 'speedMaxMph': peak('speedMph')}
 
 
+class _Warming:
+  """How long the oil or the transmission takes to get warm. Only a time that was really seen: not after a hole in the log, and none for a warm start."""
+
+  def __init__(self, warm_f):
+    self.warm_f = warm_f
+    self.start = self.seconds = None
+    self.warm, self.sure, self.last = False, True, 0.0
+
+  def add(self, at, degrees):
+    if degrees is None:
+      return
+    self.sure &= at - self.last <= UNSEEN_S
+    self.last = at
+    if self.start is None and self.sure:
+      self.start = degrees
+    if not self.warm and degrees >= self.warm_f:
+      self.warm = True
+      self.seconds = round(at) if self.sure and self.start < self.warm_f else None
+
+  def result(self) -> list | None:
+    """Its temperature at the start, the seconds until it was warm, and whether it ever was."""
+    return [self.start, self.seconds, int(self.warm)] if self.last else None
+
+
 class TruckFacts:
   def __init__(self):
     self.whole, self.tow = _Part(), _Part()
@@ -185,6 +211,12 @@ class TruckFacts:
     self.gauge: deque[float] = deque(maxlen=GAUGE_S)
     self.gauge_low = self.gauge_start = self.fill = None
     self.course = Course()
+    self.warming = {name: _Warming(warm_f) for name, warm_f in WARM_AT.items()}
+
+  def unseen(self):
+    """Some of the drive isn't there: a hole in the log, or its first minutes. How long something took from the start isn't known after that."""
+    for part in self.warming.values():
+      part.sure = False
 
   # ---- ten times a second
 
@@ -193,6 +225,8 @@ class TruckFacts:
     if not step:  # the first moment, or the first after a hole in the log
       self.speeds.clear()
       self.counted = 0
+      if self.at:
+        self.unseen()
     miles = (speed or 0.0) * step / 3600
     self.at += step
     self.piece[0] += step
@@ -222,6 +256,8 @@ class TruckFacts:
     self.whole.slow(seconds, speed, values, slow, outside)
     if tow:
       self.tow.slow(seconds, speed, values, slow, outside)
+    for name, part in self.warming.items():
+      part.add(self.at, slow[f'{name}F'])
     self.course.slow({'coolantF': coolant, 'oilF': slow['oilF'], 'transmissionF': slow['transmissionF']})
     running = rpm is not None and rpm >= RUNNING_RPM
     self.running += seconds * running
@@ -336,9 +372,9 @@ class TruckFacts:
       'steady': amounts(self.steady[False]), 'steadyTow': amounts(self.steady[True]) if self.tow.seconds else None,
       'cold': economy(self.cold), 'hot': economy(self.hot),
       'gaugeStart': None if self.gauge_start is None else round(self.gauge_start, 1), 'gaugeEnd': None if gauge is None else round(gauge, 1), 'fill': self.fill,
-      'course': self.course.result(),
+      'course': self.course.result(), 'warming': {name: part.result() for name, part in self.warming.items()},
     }
 
 
-CLASSES = (TruckFacts, _Part, _Mean, _Tire)  # Course has a module of its own, see trip_reader.SAVED
+CLASSES = (TruckFacts, _Part, _Mean, _Tire, _Warming)  # Course has a module of its own, see trip_reader.SAVED
 SLOW_KEYS = frozenset(SOURCES) | {(TRUCK_BUS, address) for address in (OIL, TEMPERATURES, OUTSIDE, TIRES)}
