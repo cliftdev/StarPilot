@@ -380,7 +380,7 @@ class TruckFacts:
       'cold': economy(self.cold), 'hot': economy(self.hot),
       'gaugeStart': None if self.gauge_start is None else round(self.gauge_start, 1), 'gaugeEnd': None if gauge is None else round(gauge, 1), 'fill': self.fill,
       'course': self.course.result(way), 'hills': self.hills.result(self.course, way), 'warming': {name: part.result() for name, part in self.warming.items()},
-      'engine': self.engine.result(),
+      'engine': self.engine.result(), 'atSpeed': self.engine.at_speed(),
     }
 
 

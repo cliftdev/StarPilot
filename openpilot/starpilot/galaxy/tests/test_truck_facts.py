@@ -267,6 +267,7 @@ class SafetyTest(unittest.TestCase):
     self.assertEqual(summary['truck'].pop('warming'), {'oil': [194, None, 1], 'transmission': [158, None, 1]})  # added later: a line without it is no older one
     self.assertEqual(summary['truck'].pop('hills'), {'miles': 0, 'towMiles': 0, 'hills': []})  # the same
     self.assertEqual(summary['truck'].pop('engine'), {'seconds': 0})  # the same, and nobody plugged a gauge in
+    self.assertEqual(summary['truck'].pop('atSpeed'), [])  # the same
     digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()[:16]
     self.assertEqual(digest, FINGERPRINTS.get(TRIP_VERSION), self._testMethodDoc)
 

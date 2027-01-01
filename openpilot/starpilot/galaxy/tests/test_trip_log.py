@@ -858,12 +858,13 @@ class LogTest(unittest.TestCase):
   def test_an_older_version_of_the_same_lines_costs_none_of_the_later_values(self):
     """After the way back the last drive is read once more at the next start, by a program that doesn't know them."""
     hills, warming = {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, {'oil': [59, 640, 1], 'transmission': None}
+    more = {'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30]]}
     mine = {'routeId': name(1), 'miles': 29.0, 'seconds': 1740.0, 'version': TRIP_VERSION, 'segments': 29,
-            'truck': {'oilLife': 75, 'hills': hills, 'warming': warming}}
+            'truck': {'oilLife': 75, 'hills': hills, 'warming': warming} | more}
     own = {'miles': 1.0}
-    for changes, facts in (({'seconds': 1800.0, 'segments': 30}, {'oilLife': 74, 'hills': hills, 'warming': warming}),
-                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'warming': None}}, {'oilLife': 74, 'hills': hills, 'warming': warming}),
-                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'hills': own}}, {'oilLife': 74, 'hills': own, 'warming': warming}),
+    for changes, facts in (({'seconds': 1800.0, 'segments': 30}, {'oilLife': 74, 'hills': hills, 'warming': warming} | more),
+                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'warming': None}}, {'oilLife': 74, 'hills': hills, 'warming': warming} | more),
+                           ({'seconds': 1800.0, 'truck': {'oilLife': 74, 'hills': own}}, {'oilLife': 74, 'hills': own, 'warming': warming} | more),
                            ({'seconds': 2400.0}, {'oilLife': 74}), ({'seconds': 900.0}, {'oilLife': 74}), ({'truck': None}, mine['truck'])):
       with self.subTest(changes), tempfile.TemporaryDirectory() as folder:
         store = TripStore(Path(folder) / 'trip-log.jsonl')

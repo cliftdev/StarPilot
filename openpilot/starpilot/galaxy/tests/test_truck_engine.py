@@ -340,11 +340,11 @@ class TripTest(unittest.TestCase):
 
   def test_an_error_in_it_costs_nothing_else(self):
     good = self.summary(self.events(gauge={}))
-    for name in ('_look', '_pull', '_shown'):
+    for name in ('_look', '_pull', '_shown', '_at_speed'):
       with mock.patch.object(Engine, name, side_effect=ZeroDivisionError):
         broken = self.summary(self.events())
-        self.assertIsNone(broken['truck'].pop('engine'), name)
-        self.assertEqual(broken['truck'], {key: value for key, value in good['truck'].items() if key != 'engine'})
+        self.assertEqual([broken['truck'].pop(key) for key in ('engine', 'atSpeed')], [None, None], name)
+        self.assertEqual(broken['truck'], {key: value for key, value in good['truck'].items() if key not in ('engine', 'atSpeed')})
     with mock.patch('openpilot.starpilot.galaxy.truck_engine.answer', side_effect=KeyError):
       self.assertIsNone(self.summary(self.events())['truck']['engine'])
 

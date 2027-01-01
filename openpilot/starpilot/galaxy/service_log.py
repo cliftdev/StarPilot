@@ -15,6 +15,7 @@ What is written here is the driver's own business, like the names of trailers: i
 from datetime import UTC, date, datetime
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 import unicodedata
 
 from openpilot.starpilot.galaxy.trailers import _odometer, _same
@@ -176,6 +177,12 @@ class ServiceLog:
 
   def __init__(self, path: Path):
     self.store = ServiceStore(path)
+
+  def still(self) -> 'ServiceLog':
+    """As it is now, for somebody who reads it while other phones go on writing."""
+    own = object.__new__(ServiceLog)
+    own.store = SimpleNamespace(records=dict(self.store.records))
+    return own
 
   def every_entry(self) -> list[dict]:
     """In the order they were added, with those that were removed."""
@@ -361,3 +368,12 @@ def service(trips: list[dict], log: ServiceLog) -> dict:
     'entries': sorted(shown, key=lambda item: (item['day'], item['odometer'] or 0, item['id'] or 0), reverse=True),
     'oil': counted and {'miles': round(counted['oilMiles']), 'hours': counted['oilHours'], 'life': counted['oilLife']},
   }
+
+
+def work_done(trips: list[dict], log: ServiceLog) -> list[dict]:
+  """Everything in the log with its day, its name and its miles, and the truck's own oil resets that nobody wrote down. For Trends."""
+  page = service(trips, log)
+  names = {job['id']: job['name'] for job in page['jobs']}
+  # A reset before the first drive can have been on any day.
+  return [{'day': date.fromisoformat(item['day']), 'name': names[item['job']] if item['id'] is not None else 'Oil life reset', 'miles': item['odometer']}
+          for item in reversed(page['entries']) if item['from'] is not None]

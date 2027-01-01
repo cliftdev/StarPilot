@@ -1,6 +1,7 @@
 import { displayLocale } from "./localization.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
 import { GxState } from "./state.js"
+import { TOW_ENGINE, TowEngine } from "./tow-engine.js"
 import { TrailerPick } from "./trailer-pick.js"
 import { duration, scale, shortDay, tripName } from "./trips.js"
 import { TruckFeed, tireName } from "./truck.js"
@@ -38,7 +39,7 @@ const TOWED = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallo
   "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax", "speedMaxMph"].map(key => [key, "number?"]))
 const TOWING = { count: "number", miles: "number", mpg: "number?", without: "number?", seconds: "number?", gallons: "number?", cost: "number?", brakingSeconds: "number?",
   coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?", horsepowerMax: "number?", torqueMaxLbFt: "number?",
-  now: "number?", trailers: [{ id: "number", name: "text", count: "number", miles: "number", mpg: "number?", last: "day?" }],
+  now: "number?", engine: TOW_ENGINE, trailers: [{ id: "number", name: "text", count: "number", miles: "number", mpg: "number?", last: "day?" }],
   drives: [{ id: "text", trailer: "number?", day: "day", time: "time?", miles: "number", driveMiles: "number", gears: maybe(["number"]), ...TOWED }] }
 const DRIVE = { id: "text", day: "day", time: "time?", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", tow: "flag" }
 const PERIOD = { start: "day", end: "day", miles: "number", gallons: "number?", mpg: "number?", cost: "number?", towMiles: "number" }
@@ -266,7 +267,7 @@ export function towFacts(drive) {
 
 export const TowingView = {
   name: "TowingView",
-  components: { GxState, Gears, TrailerPick },
+  components: { GxState, Gears, TowEngine, TrailerPick },
   // direct: only then something can be changed. Through Galaxy's remote access the names are only text.
   props: { data: { type: Object, required: true }, direct: { type: Boolean, default: false }, note: { type: String, default: "" } },
   emits: ["drive", "trailer", "go"],
@@ -301,6 +302,7 @@ export const TowingView = {
       <section v-if="page.count" class="gx-card"><p class="gx-facts__hero"><strong>{{ number(page.miles) }}</strong> miles with tow/haul on</p>
         <div class="gx-facts__stats"><p><strong>{{ number(page.mpg, 1) }}</strong><small>mpg<br>{{ number(page.without, 1) }} without</small></p><p><strong>{{ degrees(page.coolantMaxF) }}</strong><small>°F highest<br>coolant</small></p><p><strong>{{ number(page.boostMaxPsi) }}</strong><small>psi most<br>boost</small></p><p><strong>{{ short(page.brakingSeconds) }}</strong><small>exhaust<br>brake</small></p></div>
         <div class="gx-facts__stats"><p><strong>{{ number(page.gallons, 1) }}</strong><small>gallons<br>{{ known(page.cost) ? money(page.cost) : 'no price yet' }}</small></p><p><strong>{{ degrees(page.oilMaxF) }}</strong><small>°F highest<br>engine oil</small></p><p><strong>{{ degrees(page.transmissionMaxF) }}</strong><small>°F highest<br>transm.</small></p><p><strong>{{ number(page.horsepowerMax) }}</strong><small>hp most<br>{{ number(page.torqueMaxLbFt) }} lb-ft</small></p></div></section>
+      <TowEngine :engine="page.engine" />
       <section v-if="page.count" class="gx-card gx-facts__table"><table><thead><tr><th></th><th>mi</th><th>mpg</th><th>coolant<br>°F</th><th>boost<br>psi</th><th>exhaust<br>brake</th></tr></thead>
         <tbody v-for="day in days" :key="day.day"><tr class="is-day"><th colspan="6"><div class="gx-trailers__day"><span>{{ day.name }}</span><b v-if="!direct && day.trailer !== null">{{ called(day.trailer) }}</b><button v-if="direct" type="button" :class="{ 'is-empty': day.trailer === null }" :aria-expanded="picking === day.day" :aria-label="'Trailer of ' + day.name + ': ' + (day.trailer === null ? 'none' : called(day.trailer))" @click="picking = picking === day.day ? null : day.day">{{ called(day.trailer) }}</button></div>
             <div v-if="direct && picking === day.day" class="gx-trailers__pick"><small v-if="day.drives.length > 1">For all {{ day.drives.length }} drives of this day. Tap a single drive to change only that one.</small><TrailerPick :trailers="page.trailers" :value="day.trailer" :label="'Trailer of ' + day.name" @pick="id => pick(id, ids(day), day.day)" @add="name => add(name, ids(day), day.day)" /></div>

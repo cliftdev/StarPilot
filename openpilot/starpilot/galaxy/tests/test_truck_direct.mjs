@@ -27,7 +27,7 @@ for (const direct of [true, false]) {
   const say = [direct ? 0 : 1, direct]
   const said = (drawn, sentence) => assert.deepEqual([drawn.text.split(sentence).length - 1, !drawn.text.includes("direct connection")], say)
   {
-    const towing = { ...facts, count: 4, miles: 28, without: 15, now: 1, trailers: [{ id: 1, name: "Boat", count: 2, miles: 28, mpg: 12, last: "2026-12-17" }, { id: 2, name: "Flatbed", count: 0, miles: 0, mpg: null, last: null }],
+    const towing = { ...facts, engine: { speeds: [], enough: 20 }, count: 4, miles: 28, without: 15, now: 1, trailers: [{ id: 1, name: "Boat", count: 2, miles: 28, mpg: 12, last: "2026-12-17" }, { id: 2, name: "Flatbed", count: 0, miles: 0, mpg: null, last: null }],
       drives: [drive("a", 1, "2026-12-17"), drive("b", 1, "2026-12-17"), drive("c", null, "2026-12-09"), drive("d", null, "2026-12-09")] }
     const view = mount(TowingView, { data: answer("towing", towing), direct, note: "" })
     Object.assign(view, { open: "a", picking: "2026-12-17" })

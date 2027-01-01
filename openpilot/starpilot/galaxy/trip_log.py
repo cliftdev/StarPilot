@@ -52,7 +52,7 @@ ODOMETER_VERSION, STARTED_OVER_BELOW, STARTS_OVER_AT = 5, 50_000, 100_000
 JUMP_MILES, JUMP_MILES_A_DAY = 1000, 500  # more than this between two drives is another instrument cluster and nobody's driving
 TEXTS = ('report', 'truck')  # kept as text: a few kilobytes per drive that only some pages need, see parse_report and truck_pages.parse_facts
 # What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
-LATER = ('warming', 'hills', 'engine')
+LATER = ('warming', 'hills', 'engine', 'atSpeed')
 STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
 
 

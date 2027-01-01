@@ -1,0 +1,38 @@
+/* Trends: every line on the same stretch of time, one under the other. */
+.gx-facts.gx-trips > .gx-card:has(> .gx-trends__line) { gap: 0; }
+.gx-trends > .gx-card > .gx-tabs { padding: 10px 0; }
+.gx-trends__line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; padding: 9px 0 7px; border: 0; border-top: 1px solid var(--glass-border); background: none; color: var(--on-surface-variant);
+  font: inherit; text-align: left; cursor: pointer; }
+.gx-trends__line strong { display: block; color: var(--on-surface); font-size: 16px; line-height: 1.25; }
+.gx-trends__line small { display: block; }
+.gx-trends__line .is-value { text-align: right; font-variant-numeric: tabular-nums; }
+.gx-trends__line .is-value strong { font-size: 22px; line-height: 1.1; white-space: nowrap; }
+.gx-trends__line .is-value i { font-style: normal; font-weight: 400; font-size: 16px; color: var(--on-surface-variant); }
+.gx-facts .gx-trends__strip { grid-column: 1 / -1; width: 100%; }
+.gx-trends__strip path { fill: none; stroke: var(--trip-1); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; opacity: .75; }
+.gx-trends__strip circle.is-dot { fill: var(--trip-1); }
+.gx-trends__strip circle.is-few { fill: var(--high); opacity: .7; }
+.gx-trends__strip circle.is-last { fill: var(--on-surface); stroke: var(--dot-ring); stroke-width: 1.5; }
+.gx-trends__strip line.is-work { stroke: var(--on-surface-variant); stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
+.gx-trends__strip line.is-chosen { stroke: var(--on-surface); stroke-width: 1.5; }
+.gx-trends__axis { margin-bottom: 8px; }
+.gx-trends__more { display: grid; gap: 6px; padding: 2px 0 14px; }
+.gx-trends .gx-facts__head span { white-space: nowrap; }
+.gx-trends__work { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px; }
+.gx-trends__work .gx-btn { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; min-height: var(--touch-target); padding: 8px 12px; border-radius: 16px; font-size: 14px; line-height: 1.25; text-align: left;
+  white-space: normal; overflow-wrap: anywhere; }
+.gx-trends__work .gx-btn small { font-weight: 400; }
+/* On the open foldable the strip stands beside the name: about as wide as on a phone, so its dots and numbers don't grow. */
+@media (min-width: 600px) {
+  .gx-trends__line { grid-template-columns: minmax(0, 1fr) 300px 96px; }
+  .gx-facts .gx-trends__line .gx-trends__strip { grid-area: 1 / 2; }
+  .gx-trends__line .is-value { grid-area: 1 / 3; }
+  .gx-facts .gx-trends__axis { width: 300px; margin-left: auto; margin-right: 106px; }
+}
+/* Towing log: the engine with tow/haul on and off */
+.gx-tow-engine tbody th { white-space: normal; padding-right: 6px; line-height: 1.25; }
+.gx-facts .gx-tow-engine .gx-tabs { flex-wrap: nowrap; gap: 4px; }
+.gx-facts .gx-tow-engine .gx-tabs .gx-btn { flex: 1 1 0; min-width: 0; padding-inline: 0; font-size: 13px; }
+.gx-facts__table.gx-tow-engine td { padding: 7px 0 7px 10px; }
+.gx-facts__table.gx-tow-engine .is-more { min-width: 62px; color: var(--on-surface-variant); font-size: 14px; }
+@media (max-width: 359px) { .gx-facts__table.gx-tow-engine .is-more { display: none; } }

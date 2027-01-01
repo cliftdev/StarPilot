@@ -125,6 +125,13 @@ class StoreTest(unittest.TestCase):
   def edit(self, entry, *values, before=None):
     return self.own.edit(entry, *values, shown(self.own, entry) if before is None else before)
 
+  def test_a_still_copy_for_a_long_look(self):
+    self.own.done(OIL, on(0), 149338.4, day(0))
+    still = self.own.still()
+    self.own.done(OIL, on(3), 149500.0, day(3))
+    self.own.remove(1)
+    self.assertEqual([[entry['day'] for entry in log.entries()] for log in (still, self.own)], [[on(0)], [on(3)]])
+
   def test_done_today_is_there_once(self):
     first = self.own.done(OIL, on(0), 149338.4, day(0))
     kept = self.path.read_bytes()

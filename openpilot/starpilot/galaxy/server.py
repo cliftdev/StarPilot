@@ -1786,7 +1786,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         answer(self, path, clips_owner(), local_media, in_park)
       elif path in ('/api/truck/health', '/api/truck/towing', '/api/truck/fuel', '/api/truck/trailers', '/api/truck/service',
                     '/api/truck/longtrips', '/api/truck/checklist', '/api/truck/coldstarts', '/api/truck/year',
-                    '/api/truck/hills', '/api/truck/engine', '/api/truck/routes'):
+                    '/api/truck/hills', '/api/truck/engine', '/api/truck/trends', '/api/truck/routes'):
         if not self.require_session():
           return
         try:

@@ -96,7 +96,7 @@ assert.match(missing(trailer(1, "a", { steadyMiles: 30, otherMiles: 1.2 }), need
 {
   const numbers = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallons", "idleSeconds", "brakingSeconds", "hardSeconds", "coolantF", "outsideF", "coolantMaxF", "oilMaxF", "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax",
     "speedMaxMph"].map(key => [key, 1])), row = (id, day, on) => ({ id, trailer: on, day, time: "20:22", miles: 5, driveMiles: 5, gears: null, ...numbers })
-  const page = { count: 4, miles: 20, mpg: 12, without: 15, seconds: 1, gallons: 1, cost: 1, brakingSeconds: 1, coolantMaxF: 1, oilMaxF: 1, transmissionMaxF: 1, boostMaxPsi: 1, horsepowerMax: 1, torqueMaxLbFt: 1, now: 1,
+  const page = { engine: { speeds: [], enough: 20 }, count: 4, miles: 20, mpg: 12, without: 15, seconds: 1, gallons: 1, cost: 1, brakingSeconds: 1, coolantMaxF: 1, oilMaxF: 1, transmissionMaxF: 1, boostMaxPsi: 1, horsepowerMax: 1, torqueMaxLbFt: 1, now: 1,
     trailers: [{ id: 1, name: "Boat", count: 2, miles: 10, mpg: 12, last: "2026-12-17" }, { id: 2, name: "Camper", count: 0, miles: 0, mpg: null, last: null }],
     drives: [row("a", "2026-12-17", 1), row("b", "2026-12-17", 1), row("c", "2026-12-09", 1), row("d", "2026-12-09", null), row("e", "2026-12-08", null)] }
   assert.equal(validTowing(answer("towing", page)), true)

@@ -23,6 +23,7 @@ from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import name, report, trip
 from openpilot.starpilot.galaxy.tests.test_truck_facts import STANDING, facts, moment
 from openpilot.starpilot.galaxy.trip_log import TRIP_VERSION, TripLog, TripStore, parse_record
+from openpilot.starpilot.galaxy.trends import overview as trends_overview, slim
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
 from openpilot.starpilot.galaxy.truck_pages import TruckPages, drives, fuel, health, parse_facts, price_on, towing
 
@@ -85,7 +86,7 @@ class ParseTest(unittest.TestCase):
       for wrong in ('x', [], {}, True, -999, 1e99, None, [None], [[1]], {'miles': 'x'}):
         value = parse_facts(json.dumps(truck() | {key: wrong}))
         self.assertEqual({other for other in good if value[other] != good[other]} - {key}, set())
-        self.assertIn(value[key], (None, [None] * 4, [False] * 4, {'oil': None, 'transmission': None},
+        self.assertIn(value[key], (None, [], [None] * 4, [False] * 4, {'oil': None, 'transmission': None},
                                    *([parse_facts('{"tow":{}}')['tow'] | {'miles': None}] if key in ('whole', 'tow') else [])),
                       (key, wrong))
     self.assertIsNone(parse_facts('{"coolantF":NaN}')['coolantF'])
@@ -733,6 +734,102 @@ class PagesTest(unittest.TestCase):
     self.assertLess(time.process_time() - start, 5)
     self.assertLess(max(sizes.values()), 100_000, sizes)
     self.assertEqual(pages.page('fuel', 'America/Boise')['fuel']['miles'], 10 * truck_pages.MAX_DRIVES)
+    self.assertEqual(pages.page('trends', 'America/Boise')['trends']['drives'], 3000)  # this one goes back to the first
+
+  def test_no_other_page_waits_for_trends(self):
+    """With years of drives it takes seconds. Meanwhile the Dashboard asks twice a second, and a drive ends or somebody writes some work down.
+    The first phone gets what was there when it asked, the second one what came meanwhile."""
+    work = {'action': 'add', 'job': None, 'name': 'Battery', 'day': '2026-10-20', 'odometer': None, 'note': '', 'cost': None, 'today': '2026-10-25'}
+    self.add(*lines(60))
+    for change, before, after in ((lambda pages: self.add(line(60)), (60, []), (61, [])), (lambda pages: pages.service(work), (61, []), (61, ['Battery']))):
+      pages, going, go_on, done, answers, locked = self.pages(), threading.Event(), threading.Event(), threading.Event(), [], []
+
+      def slow(*given, going=going, go_on=go_on):
+        going.set()
+        go_on.wait(20)
+        return trends_overview(*given)
+
+      def reading(trip_, pages=pages, locked=locked):
+        if not locked:  # nobody else is there yet
+          locked.append(pages.lock.locked())
+        return slim(trip_)
+
+      def others(pages=pages, change=change, done=done):
+        for name_ in ('health', 'towing', 'engine'):
+          pages.page(name_, 'America/Boise')
+        pages.miles_left(10.0, False)
+        pages.price({'price': 3.459, 'timezone': 'America/Boise'})
+        change(pages)
+        pages.page('health', 'America/Boise')  # finds the new drive before Trends is done
+        done.set()
+
+      ask = lambda pages=pages, answers=answers: answers.append(pages.page('trends', 'America/Boise'))  # noqa: E731
+      with mock.patch.object(truck_pages, 'trends_overview', slow), mock.patch.object(truck_pages, 'slim', reading):
+        threads = [threading.Thread(target=target) for target in (ask, ask, others)]
+        for thread in threads[:2]:
+          thread.start()
+        self.assertTrue(going.wait(20))
+        threads[2].start()
+        self.assertTrue(done.wait(10))
+        self.assertEqual((answers, locked), ([], [False]))
+        go_on.set()
+        for thread in threads:
+          thread.join(20)
+      self.assertEqual([(answer['trends']['drives'], [item['name'] for item in answer['trends']['work']]) for answer in answers], [before, after])
+      self.assertEqual(pages.page('trends', 'America/Boise'), answers[1])
+
+  def test_trends_with_a_newest_drive_that_is_years_ahead(self):
+    self.add(*lines(60), line(60, startTime=day(2000)))
+    self.now = day(61)
+    found = self.pages().page('trends', 'America/Boise')['trends']
+    self.assertEqual((found['drives'], found['until']), (60, (FIRST + timedelta(days=59)).isoformat()))
+
+  def test_trends_reads_a_drive_only_once(self):
+    self.add(*lines(50))
+    pages = self.pages()
+    with mock.patch.object(truck_pages, 'parse_facts', wraps=parse_facts) as parse:
+      pages.page('trends', 'America/Boise')
+      self.assertEqual(parse.call_count, 50)
+      self.add(line(50))
+      pages.page('trends', 'America/Boise')
+      self.assertEqual(parse.call_count, 51)
+      self.add(line(20, miles=12.0))  # written once more
+      found = pages.page('trends', 'America/Boise')
+      self.assertEqual(parse.call_count, 52)
+      moved = pages.page('trends', 'Pacific/Auckland')['trends']  # another calendar, the same drives
+      self.assertEqual(parse.call_count, 52)
+    self.assertEqual(found, self.pages().page('trends', 'America/Boise'))
+    self.assertEqual(moved, self.pages().page('trends', 'Pacific/Auckland')['trends'])
+    self.assertNotEqual(moved['from'], moved['until'])
+
+  def test_trends_gives_a_kept_drive_its_new_place(self):
+    """A drive without a time has that of the drive after it. Another one in between, and it stands at another day and other miles, though nobody wrote it again."""
+    after = line(31)['counterStart']
+    self.add(*lines(30), line(30, startTime=None), *[line(number, on=number + 9) for number in range(31, 50)])
+    pages, given = self.pages(), []
+    with mock.patch.object(truck_pages, 'trends_overview', lambda trips, *rest: given.append(trips) or trends_overview(trips, *rest)):
+      pages.page('trends', 'America/Boise')
+      self.add(line(100, startTime=line(30)['startTime'] + 7200, counterStart=after, counterEnd=after, miles=0.0))
+      pages.page('trends', 'America/Boise')
+      self.pages().page('trends', 'America/Boise')
+    place = [next(trip for trip in trips if trip['id'] == name(30)) for trips in given]
+    self.assertNotEqual((place[0]['day'], place[0]['when']), (place[1]['day'], place[1]['when']))
+    self.assertEqual(given[1], given[2])
+
+  def test_work_in_the_service_log_is_in_trends_at_once(self):
+    reset = lambda number: {'oilMiles': number * 10 + 3000 if number < 30 else (number - 30) * 10, 'oilLife': 60 if number < 30 else 100,  # noqa: E731
+                            'oilHours': 90 + number if number < 30 else number - 30}
+    self.add(*lines(60, reset))
+    pages = self.pages()
+    names = lambda: [work['name'] for work in pages.page('trends', 'America/Boise')['trends']['work']]  # noqa: E731
+    self.assertEqual(names(), ['Oil life reset'])  # the one before the first drive can have been on any day
+    work = {'action': 'add', 'job': None, 'name': 'Battery', 'day': '2026-10-20', 'odometer': None, 'note': '', 'cost': None, 'today': '2026-10-25'}
+    entry = pages.service(work)['entry']
+    self.assertEqual(names(), ['Battery', 'Oil life reset'])
+    battery = lambda: next(line_ for line_ in pages.page('trends', 'America/Boise')['trends']['lines'] if line_['id'] == 'battery')['anew']  # noqa: E731
+    self.assertEqual(battery()['day'], '2026-10-20')
+    pages.service({'action': 'remove', 'entry': entry})
+    self.assertEqual((names(), battery()), (['Oil life reset'], None))
 
   def test_another_truck_and_drives_still_being_read(self):
     self.log.vehicle = lambda: 'RAM_1500_5TH_GEN'
@@ -819,6 +916,7 @@ import { validColdStarts } from './web/js/cold-starts.js'
 import { validYear } from './web/js/truck-year.js'
 import { validHills } from './web/js/hills.js'
 import { validEngine } from './web/js/engine.js'
+import { validTrends } from './web/js/trends.js'
 import { validChecklist } from './web/js/checklist.js'
 import { validRoutes } from './web/js/usual-routes.js'
 const check = { longtrips: validLongTrips, health: validHealth, towing: validTowing, fuel: validFuel, trailers: validTrailers, service: validService }
@@ -828,6 +926,7 @@ check.coldstarts = validColdStarts
 check.hills = validHills
 check.routes = validRoutes
 check.engine = validEngine
+check.trends = validTrends
 for (const [name, answer] of JSON.parse(readFileSync(0, 'utf8'))) if (!check[name](answer)) { console.log(name, JSON.stringify(answer)); process.exit(1) }"""
     result = subprocess.run([node, '--input-type=module', '-e', script], cwd=Path(truck_pages.__file__).parent, input=json.dumps(answers, allow_nan=False),
                             capture_output=True,
@@ -911,7 +1010,8 @@ class MergeTest(unittest.TestCase):
     self.assertEqual(('course' in json.loads(record['truck']), record['version']), (True, TRIP_VERSION - 1))
 
   def test_a_value_that_came_later_without_another_version_is_added_and_nothing_else(self):
-    warming, later = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}, {'hills': {'miles': 9.0, 'towMiles': 0.0, 'hills': []}}
+    warming, later = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}, {
+      'hills': {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, 'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30, *[1.0] * 10]]}
     mine = line(1, marks=[self.mark], miles=10.1, truck=truck(course={'step': .3}, oilLife=None)) | {'version': TRIP_VERSION, 'report': report()}
     theirs = line(1, miles=9.9, truck=truck(course={'step': .5}, oilLife=3, warming=warming, **later), cruiseSeconds=1.0) | {'version': TRIP_VERSION}
     for version in (TRIP_VERSION - 1, TRIP_VERSION):  # a file without the driver's steering has the version before

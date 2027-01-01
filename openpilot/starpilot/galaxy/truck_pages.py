@@ -21,7 +21,9 @@ from openpilot.starpilot.galaxy.fuel_range import COUNTED, averages, counted_per
 from openpilot.starpilot.galaxy.hills import overview as hills_overview, parse_hills
 from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
-from openpilot.starpilot.galaxy.service_log import ServiceLog, service, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
+from openpilot.starpilot.galaxy.service_log import ServiceLog, service, work_done, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
+from openpilot.starpilot.galaxy.tow_engine import parse_at_speed, side_by_side
+from openpilot.starpilot.galaxy.trends import PLACED, overview as trends_overview, parse_rise, slim
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import (MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of,
                                                  valid_name)
@@ -127,7 +129,8 @@ def _facts(value: dict) -> dict:
     'steady': _list(value.get('steady'), len(SPEEDS) - 1, pair), 'steadyTow': _list(value.get('steadyTow'), len(SPEEDS) - 1, pair),
     'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
     'warming': parse_warming(value.get('warming')), 'hills': parse_hills(value.get('hills')),
-    'engine': parse_engine(value.get('engine')),
+    'engine': parse_engine(value.get('engine')), 'atSpeed': parse_at_speed(value.get('atSpeed')),
+    'rise': parse_rise(value.get('course')),
     'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
   }
 
@@ -138,21 +141,31 @@ KEPT = ('when', 'truck', 'report', 'marks',
         'odometer', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt', 'outsideMinF', 'outsideMaxF')
 
 
+def _placed(records: Iterable[dict]) -> list[dict]:
+  """The trip log goes by the odometer, so a drive with a clock that was behind stands between others there. Here the days have to follow each other.
+  A drive that knows neither its time nor the odometer can't be put anywhere."""
+  return sorted((trip for trip in _dated(records) if trip['startTime'] is not None or trip['counterStart'] is not None), key=lambda trip: trip['when'])
+
+
+def _when(trip, moment) -> dict:
+  return {'day': moment.date(), 'time': moment.strftime('%H:%M') if trip['startTime'] is not None else None}
+
+
+def _read(trip, moment) -> dict:
+  facts = parse_facts(trip['truck']) or NOTHING
+  tow = facts['tow'] if facts['tow'] is not None and (facts['tow']['miles'] or 0) >= MIN_TOW_MILES else None
+  towed = tow['miles'] if tow is not None else trip['towMiles'] if (trip['towMiles'] or 0) >= MIN_TOW_MILES else 0.0
+  return {'id': trip['routeId'], **_when(trip, moment), 'facts': facts, 'tow': tow, 'towMiles': towed, **{key: trip[key] for key in KEPT}}
+
+
 def drives(records: Iterable[dict], zone: ZoneInfo, year: int | None = None) -> list[dict]:
   """The newest drives, or all of one year, in the order they happened, with their facts and their day by the phone's calendar."""
   result = []
-  # The trip log goes by the odometer, so a drive with a clock that was behind stands between others there. Here the days have to follow each other.
-  # A drive that knows neither its time nor the odometer can't be put anywhere.
-  dated = sorted((trip for trip in _dated(records) if trip['startTime'] is not None or trip['counterStart'] is not None), key=lambda trip: trip['when'])
-  for trip in dated[-MAX_DRIVES if year is None else 0:]:
+  for trip in _placed(records)[-MAX_DRIVES if year is None else 0:]:
     moment = datetime.fromtimestamp(trip['when'], zone)
     if year not in (None, moment.year):
       continue
-    facts = parse_facts(trip['truck']) or NOTHING
-    tow = facts['tow'] if facts['tow'] is not None and (facts['tow']['miles'] or 0) >= MIN_TOW_MILES else None
-    towed = tow['miles'] if tow is not None else trip['towMiles'] if (trip['towMiles'] or 0) >= MIN_TOW_MILES else 0.0
-    result.append({'id': trip['routeId'], 'day': moment.date(), 'time': moment.strftime('%H:%M') if trip['startTime'] is not None else None,
-                   'facts': facts, 'tow': tow, 'towMiles': towed, **{key: trip[key] for key in KEPT}})
+    result.append(_read(trip, moment))
   return result
 
 
@@ -759,7 +772,7 @@ ONLY_HERE = {'onlyOnTheComma': True}  # the copy of these pages elsewhere leaves
 
 
 class TruckPages:
-  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year', 'hills', 'engine', 'routes')
+  NAMES = ('health', 'towing', 'fuel', 'trailers', 'service', 'longtrips', 'checklist', 'coldstarts', 'year', 'hills', 'engine', 'trends', 'routes')
   CHANGES = {'add': {'name'}, 'rename': {'trailer', 'name'}, 'remove': {'trailer'}, 'restore': {'trailer'}, 'now': {'trailer'}, 'drives': {'trailer', 'drives'}}
   SERVICE_CHANGES = {'done': {'job', 'name', 'day', 'time'}, 'add': {'job', 'name', 'day', 'odometer', 'note', 'cost', 'today'},
                      'edit': {'entry', 'name', 'day', 'odometer', 'note', 'cost', 'today', 'before'}, 'remove': {'entry'}, 'restore': {'entry'},
@@ -778,6 +791,8 @@ class TruckPages:
     self.averages: dict | None = None  # for the miles left
     self.filter: tuple[dict | None, float | None] | None = None  # the same for the exhaust filter, and the odometer after the last drive
     self.looked = -math.inf
+    self.trends_lock = threading.Lock()  # always taken before the other one
+    self.slims: dict[str, tuple[str | None, dict]] = {}
 
   def _prices(self) -> list[tuple[date, float]]:
     return sorted((date.fromisoformat(record['day']), record['price']) for record in self.prices.records.values())
@@ -791,6 +806,8 @@ class TruckPages:
       raise ValueError('Invalid year')
     zone = self.trips._zone(timezone)
     today = datetime.fromtimestamp(self.clock(), UTC).astimezone(zone).date()
+    if name == 'trends':
+      return self._trends(zone, timezone, today)
     with self.lock:  # one phone after the other: the second one finds the numbers made
       records, state = self._records()
       key = ' '.join(part for part in (name, trip, year) if part is not None), timezone, today
@@ -865,6 +882,36 @@ class TruckPages:
     names, behind = self.trailers.names(), self.trailers.behind(with_tow_haul(trips))
     return hills_overview(trips, zone, lambda trip: names.get(behind.get(trip['id'])))
 
+  def _trends(self, zone, timezone, today) -> dict:
+    """All drives there are, not only the newest. With years of them that takes seconds, so it is worked out without the lock: no other page waits."""
+    key = 'trends', timezone, today
+    with self.trends_lock:  # one phone after the other, also here
+      with self.lock:
+        records, state = self._records()
+        kept, log = self.kept, self.services.still()
+        found = self.made.get(key)
+      if found is None:
+        trips = self._slims(records, zone)
+        found = {'since': trips[0]['day'].isoformat() if trips else None, 'until': trips[-1]['day'].isoformat() if trips else None,
+                 'trends': trends_overview(trips, work_done(trips, log), COLD_COOLANT_F, today)}
+        with self.lock:
+          if kept == self.kept and log.store.records == self.services.store.records:  # else this is an old one already
+            self.made = {old: value for old, value in self.made.items() if old[0] != 'trends' or old[2] == today} | {key: found}
+    return state | found
+
+  def _slims(self, records, zone) -> list[dict]:
+    """The little that Trends needs of every drive, the oldest first. Reading a drive takes the time, so that is done once, until it is written again."""
+    found, trips = {}, []
+    for trip in _placed(records):
+      name, text = trip['routeId'], trip['truck']
+      known, moment = self.slims.get(name), datetime.fromtimestamp(trip['when'], zone)
+      if known is None or known[0] is not text:  # the same text as long as nobody has written the drive again
+        known = text, slim(_read(trip, moment))
+      found[name] = known
+      trips.append(known[1] | _when(trip, moment) | {key: trip[key] for key in PLACED})
+    self.slims = found
+    return trips
+
   def _year(self, records, chosen, zone, today) -> dict | None:
     prices = self._prices()
     return year_overview(records, None if chosen is None else int(chosen), zone, today, drives, mpg=_mpg, money=lambda trips: _money(trips, prices),
@@ -895,6 +942,7 @@ class TruckPages:
     result, own = towing(trips, self._prices()), self._trailers(trips)
     behind = {drive['id']: drive['trailer'] for drive in own['drives']}
     return result | {'drives': [drive | {'trailer': behind.get(drive['id'])} for drive in result['drives']], 'now': self.trailers.now(),
+                     'engine': side_by_side(trips),
                      'trailers': [{key: trailer[key] for key in ('id', 'name', 'count', 'miles', 'mpg', 'last')} for trailer in own['trailers']]}
 
   def trailer(self, payload, odometer: float | None = None) -> dict:
@@ -942,7 +990,7 @@ class TruckPages:
           entry = self.services.add(self.services.work(payload['job'], payload['name']), *content)
         else:
           entry = self.services.edit(payload['entry'], payload['name'], *content, payload['before'])
-      self.made = {key: value for key, value in self.made.items() if key[0] not in ('service', 'engine')}  # a repair starts a line of Engine anew
+      self.made = {key: value for key, value in self.made.items() if key[0] not in ('service', 'engine', 'trends')}  # a repair starts a line of Engine anew
     return {'saved': True, 'entry': entry}
 
   def check(self, payload) -> dict:

@@ -58,6 +58,7 @@ const HillsPage = page(() => import("./hills.js").then((module) => module.HillsP
 const YearPage = page(() => import("./truck-year.js").then((module) => module.YearPage))
 const RoutesPage = page(() => import("./usual-routes.js").then((module) => module.RoutesPage))
 const EnginePage = page(() => import("./engine.js").then((module) => module.EnginePage))
+const TrendsPage = page(() => import("./trends.js").then((module) => module.TrendsPage))
 const SpotifyPage = page(() => import("./spotify.js").then((module) => module.SpotifyPage))
 const OnroadLayoutPage = page(() => import("./onroad-layout.js").then((module) => module.OnroadLayoutPage))
 const GalaxyPage = page(() => import("./galaxy.js").then((module) => module.GalaxyPage))
@@ -110,7 +111,7 @@ const auth = new LocalAuth({ publish: (update) => {
 
 
 createApp({
-  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, ChecklistPage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, ColdStartsPage, HillsPage, EnginePage, YearPage, RoutesPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
+  components: { AppDownloadReminder, BottomNav, Home, LocalAccess, Tools, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, FlmPage, LocalRecordingsPage, CamerasPage, SentryEventsPage, VasmPage, PipPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, TruckPage, DashboardPage, ReportPage, TripsPage, ParkedPage, ServicePage, ChecklistPage, HealthPage, TowingPage, TrailerPage, SideBySidePage, FuelPage, LongTripPage, ColdStartsPage, HillsPage, EnginePage, TrendsPage, YearPage, RoutesPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState, MenuTile },
   data: () => ({ state, authState, authForm, route, NAV, routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
@@ -306,6 +307,7 @@ createApp({
         <YearPage v-else-if="route.path === '/truck/year' || route.path.startsWith('/truck/year/')" :key="'year ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :year="route.path.slice('/truck/year/'.length)" />
         <RoutesPage v-else-if="route.path === '/truck/routes'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :direct="authState.localAccess" />
         <EnginePage v-else-if="route.path === '/truck/engine'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
+        <TrendsPage v-else-if="route.path === '/truck/trends'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <ReportPage v-else-if="route.path === '/truck/drive' || route.path.startsWith('/truck/drive/')" :key="'report ' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :drive="route.path.slice('/truck/drive/'.length)" />
         <SpotifyPage v-else-if="['/starport/audio', '/spotify'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <SettingsPage @nested="ensureBackEntry" ref="activeSettings" v-else-if="route.path === '/settings/vehicle'" :mode="state.monitorMode" :unauthorized="sessionExpired" initial-section="vehicle" />

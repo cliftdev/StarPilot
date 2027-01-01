@@ -14,14 +14,17 @@ What is kept of a drive, always sums and peaks, never a list of moments:
 - pull: the two seconds with the most fuel. Not with the most horsepower: in a gear change the torque and the engine's speed don't belong together
   for a moment, and that would always win.
 - cruise: the same values at a steady 65 to 75 mph. peaks: the highest of the drive.
+- at_speed: the same values for each ten mph, with tow/haul on and off, for the Towing log. Only at a steady speed on a road that is about level.
 
 It must survive anything on that address: halves of long answers, refusals, another device that asks for other things, a gauge that asks for less or
 is unplugged on the way. What isn't there costs only what is made of it.
 """
 
+from bisect import bisect_right
 from collections import deque
 import functools
 
+from openpilot.starpilot.galaxy.truck_course import TOO_STEEP
 from openpilot.starpilot.galaxy.truck_live import KPA_PER_PSI, LITERS_PER_GALLON, TRUCK_BUS
 
 
@@ -68,6 +71,11 @@ PULL_LOOKS, PULL_LITERS_PER_HOUR = 4, 20.0
 SHOWN = {'rpm': 0, 'mph': 0, 'boost': 1, 'turbo': 1, 'vanes': 0, 'exhaust': 1, 'asked': 0, 'rail': 0, 'exhaustF': 0, 'timing': 1}
 PEAKS = {'boost': 1, 'turbo': 1, 'exhaust': 1, 'rail': 0, 'exhaustF': 0}
 DIGITS = {'turbo': 2, 'compressor': 1, 'vanes': 1, 'air': 1, 'cooler': 1, 'exhaust': 3, 'filter': 3, 'fluid': 1, 'rail': 0, 'line': 1, 'converter': 1}
+# At a steady speed: within so much for three seconds, and a pitch of one percent at most, without what it always shows too much. 97% of these moments
+# were on a grade of less than 1.5% by the heights, in 90 drives.
+EVEN_MPH, LEVEL_PITCH, LEAST_LOOKS = 1.5, .01, 10
+AT_SPEED = {'boost': 1, 'turbo': 1, 'exhaust': 1, 'exhaustF': 0, 'rail': 0, 'vanes': 0, 'line': 0, 'rpm': 0, 'horsepower': 0, 'gallonsPerHour': 2}
+CLASSES = 25, 35, 45, 55, 65, 75, 85  # mph, as in truck_facts
 
 
 def kelvin(fahrenheit: float) -> float:
@@ -121,6 +129,8 @@ class Engine:
     self.peaks: dict[str, float] = {}
     self.window: deque[tuple[dict[str, float], float, float | None, bool | None]] = deque(maxlen=PULL_LOOKS)
     self.hardest, self.pull = PULL_LITERS_PER_HOUR, None
+    self.speeds: deque[float] = deque(maxlen=HELD_LOOKS)
+    self.even: dict[tuple[int, int], dict[str, list[float]]] = {}  # by the class of the speed and tow/haul
 
   @_extra
   def answer(self, stamp: int, data: bytes):
@@ -128,8 +138,8 @@ class Engine:
       self.values[found[0]] = stamp, found[1]
 
   @_extra
-  def truck(self, stamp: int, step: float, gallons: float | None, values: dict, power: list | None, fluids: bytes | None):
-    """Ten times a second, with what the truck says itself. fluids: the message that knows whether the filter cleans itself."""
+  def truck(self, stamp: int, step: float, gallons: float | None, values: dict, power: list | None, fluids: bytes | None, pitch: float | None = None):
+    """Ten times a second, with what the truck says itself. fluids: the message that knows whether the filter cleans itself. pitch: openpilot's own."""
     self.burned[0] += step
     self.burned[1] += gallons or 0.0
     self.complete &= gallons is not None and step > 0
@@ -145,6 +155,7 @@ class Engine:
       self.before = {}
       self.held.clear()
       self.window.clear()
+      self.speeds.clear()
       if not now:
         return
     self.seconds += seconds if self.before else 0.0
@@ -152,8 +163,9 @@ class Engine:
       now['exhaust'] = now['beforeTurbo'] - now['outsidePsi']
     cleaning = None if not fluids else fluids[0] != 0
     self._look(now, values, cleaning)
-    self._pull(now, power, burned * LITERS_PER_GALLON * 3600 / seconds if complete and seconds else None,
-               cleaning, (values['coolantF'] or 0) >= WARM_F)
+    warm = (values['coolantF'] or 0) >= WARM_F
+    self._pull(now, power, burned * LITERS_PER_GALLON * 3600 / seconds if complete and seconds else None, cleaning, warm)
+    self._at_speed(now, power, burned * 3600 / seconds if complete and seconds else None, warm and cleaning is False, values.get('towHaul'), pitch)
     self.before = now
     if 'boost' in now:
       self.held.append(now['boost'])
@@ -245,6 +257,22 @@ class Engine:
       self.pull = self._shown(means, fuel) | {'horsepower': round(sum(powers) / len(powers)) if powers else None,
                                               'cleaning': any(look[3] for look in self.window)}
 
+  def _at_speed(self, now: dict, power: list | None, per_hour: float | None, usual: bool, tow: bool | None, pitch: float | None):
+    if (mph := now.get('mph')) is None:
+      self.speeds.clear()
+      return
+    self.speeds.append(mph)
+    if not usual or tow is None or not pitch or abs(pitch - TOO_STEEP) > LEVEL_PITCH or not CLASSES[0] <= mph < CLASSES[-1] or \
+       len(self.speeds) < HELD_LOOKS or max(self.speeds) - min(self.speeds) > EVEN_MPH:
+      return
+    own = self.even.setdefault((bisect_right(CLASSES, mph) - 1, int(tow)), {'looks': [0.0, 0]})
+    own['looks'][1] += 1
+    for name in AT_SPEED:
+      if (value := power and power[0] if name == 'horsepower' else per_hour if name == 'gallonsPerHour' else now.get(name)) is not None:
+        total = own.setdefault(name, [0.0, 0])
+        total[0] += value
+        total[1] += 1
+
   @staticmethod
   def _shown(means: dict, liters: float | None) -> dict:
     shown = {name: round(means[name], digits or None) if name in means else None for name, digits in SHOWN.items()}
@@ -265,3 +293,10 @@ class Engine:
             'pull': self.pull, 'cruise': self._shown(means, means.pop('liters')) | {'looks': looks} if looks else None,
             'peaks': {name: round(self.peaks[name], digits or None) if name in self.peaks else None for name, digits in PEAKS.items()},
             'locked': self.locked[:]}
+
+  @_extra
+  def at_speed(self) -> list[list]:
+    """A line for each class of speed, without and with tow/haul: the class, tow/haul, how many looks, and the means of AT_SPEED in that order."""
+    mean = lambda own, name, digits: round(own[name][0] / own[name][1], digits or None) if name in own else None  # noqa: E731
+    return [[index, tow, own['looks'][1], *(mean(own, name, digits) for name, digits in AT_SPEED.items())]
+            for (index, tow), own in sorted(self.even.items()) if own['looks'][1] >= LEAST_LOOKS]
