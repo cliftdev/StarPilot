@@ -23,7 +23,7 @@ from openpilot.starpilot.galaxy.long_trips import overview
 from openpilot.starpilot.galaxy.pump_gallons import PumpGallons, compared, correction
 from openpilot.starpilot.galaxy.service_log import ServiceLog, service, work_done, valid_cost, valid_day, valid_interval, valid_miles, valid_note, valid_time
 from openpilot.starpilot.galaxy.tow_engine import parse_at_speed, side_by_side
-from openpilot.starpilot.galaxy.trends import PLACED, overview as trends_overview, parse_rise, slim
+from openpilot.starpilot.galaxy.trends import PLACED, overview as trends_overview, parse_rise, parse_shakes, parse_shifts, slim
 from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, TripLog, TripStore, _dated, _months_back, _number, parse_json
 from openpilot.starpilot.galaxy.trailers import (MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of,
                                                  valid_name)
@@ -130,7 +130,7 @@ def _facts(value: dict) -> dict:
     'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
     'warming': parse_warming(value.get('warming')), 'hills': parse_hills(value.get('hills')),
     'engine': parse_engine(value.get('engine')), 'atSpeed': parse_at_speed(value.get('atSpeed')),
-    'rise': parse_rise(value.get('course')),
+    'rise': parse_rise(value.get('course')), **parse_shakes(value.get('shakes')), **parse_shifts(value.get('shifts')),
     'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
   }
 

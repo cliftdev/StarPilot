@@ -16,6 +16,10 @@ middle of a week scatters with nothing changed):
   hours. So it is shown as if the truck always had stood for a day. The truck counts no more than 68 hours, after that it isn't known.
 - Turbo speed .2%, charge cooler 1%, injection 33 psi, converter .3 rpm, line pressure .1%, exhaust filter when empty 4%: see truck_engine. The turbo
   was .3 to .5% faster or slower with much fast driving or tow/haul, so less than that isn't told.
+- Shift time 1.2%: see truck_shifts. The shakes of wheels and driveshaft 9%: see truck_shakes. Speed is taken out of them. Roughness of the road,
+  temperature and tire pressure explain nothing of what is left. Weeks beside each other are more alike here than others (the wheels' first four were 10%
+  above the middle, the next four 9% below it, and nobody knows why), so they count with 14 and 11%. With 9% one of four made-up histories of three years
+  out of runs of these weeks told a change that wasn't there.
 Left out, because nothing slow would show: temperatures of the oil and the transmission (5 to 9 F from drive to drive, by how it is driven), fuel while
 idling (19%), charging (the truck sets it by the battery and the cold), the DEF pump (held at 72.5 psi until it can't), DEF for a gallon of fuel (whole
 percents). Compressor, vanes, fresh air and exhaust pressure say the same as the turbo's speed, less clearly: they stay on Engine.
@@ -36,22 +40,26 @@ from openpilot.starpilot.galaxy.cold_starts import LONGEST_STAND, starts
 from openpilot.starpilot.galaxy.engine import empty
 from openpilot.starpilot.galaxy.filter_live import filter_cleanings
 from openpilot.starpilot.galaxy.trailers import _same
+from openpilot.starpilot.galaxy.truck_shakes import ENOUGH, LEAST
 
 
 # For each line: the least change worth a word, by how much the middle of a week scatters (both in its unit, see above), and digits.
 LINES = {'oil': (.8, .12, 2), 'coolant': (1.0, .6, 1), 'warmup': (.005, .003, 3), 'economy': (.3, .5, 1),
          'turbo': (.5, .16, 2), 'cooler': (1.0, .9, 1), 'rail': (40, 35, 0), 'filter': (.03, .027, 3), 'cleanings': (20, 30, 0),
-         'line': (1.0, .2, 1), 'converter': (1.5, .3, 1), 'battery': (.1, .07, 2)}
+         'line': (1.0, .2, 1), 'converter': (1.5, .3, 1), 'shifting': (.01, .006, 3),
+         'battery': (.1, .07, 2), 'wheels': (.3, .5, 2), 'shaft': (10, 16, 1)}
 # An entry in the Service log with one of these names starts a line anew, as on Engine: a new part isn't compared with the old one. The page names the first.
 # Not "Coolant": that is a usual job in the Service log, and new coolant doesn't change how warm the engine gets.
 ENTRIES = {'oil': ('Oil pressure',), 'coolant': ('Thermostat',), 'warmup': ('Fuel to warm up',), 'economy': ('Mpg at speed',), 'turbo': ('Turbo speed',),
            'cooler': ('Charge cooler',), 'rail': ('Injection',), 'filter': ('Exhaust filter', 'Exhaust filter, empty'),
            'cleanings': ('Exhaust filter', 'Between cleanings'), 'line': ('Transmission', 'Transmission pressure'),
-           'converter': ('Converter', 'Converter slip'), 'battery': ('Battery', 'Battery before charging')}
+           'converter': ('Converter', 'Converter slip'), 'battery': ('Battery', 'Battery before charging'), 'shifting': ('Transmission', 'Shift time'),
+           'wheels': ('Tires balanced', 'New tires', 'Wheel shake'), 'shaft': ('Driveshaft', 'U-joints', 'Driveshaft shake')}
 OIL_PER_F, SAME_OIL_F, OIL_FAST, SAME_FAST, FAST_MILES = .022, 190, .8, .5, 1.0
 COOLANT_PER_F, SAME_OUTSIDE_F = .09, 45
 WARMUP_PER_MPH, SAME_MPH = .0005, 40
 STOOD_MINUTES, VOLTS_PER_LOG_HOUR, SAME_STAND_HOURS = 360, .30, 24
+MIN_SHIFTS, USUAL_SHIFT_S = 8, .5  # the usual shift of each pair of gears takes .37 to .62 s
 ECONOMY_CLASSES, ECONOMY_MILES, PER_FOOT = (4, 5), 3.0, .0043  # of truck_facts.SPEEDS: 65 to 85 mph
 
 # The last drives against the first ones: a third of all the time each, at most three months and a year. So in the long run a year with all its seasons
@@ -87,7 +95,7 @@ def slim(trip: dict) -> dict:
   facts, whole = trip['facts'], trip['facts']['whole'] or {}
   kept = {key: facts[key] for key in ('cleaningSeconds', 'cleaningMiles', 'cleaningFrom', 'cleaningUntil', 'filterStart', 'filterEnd', 'coolantF',
                                       'oilF', 'oilCruise', 'batteryStartV', 'parkedMinutes', 'outsideStartF', 'cold', 'hot', 'warming', 'steady',
-                                      'oilMiles', 'oilLife', 'oilHours')}
+                                      'oilMiles', 'oilLife', 'oilHours', 'wheels', 'shaft', 'shifting', 'raced')}
   kept |= {'climb': facts['rise'] / trip['miles'] if facts['rise'] is not None and trip['miles'] else None,
            'whole': {key: whole.get(key) for key in ('outsideF', 'coolantMaxF')}, 'engine': facts['engine'] and facts['engine']['systems']}
   return {key: trip[key] for key in ('id', 'day', 'time', 'towMiles', *PLACED)} | {'facts': kept}
@@ -99,6 +107,31 @@ def parse_rise(course) -> float | None:
   last = points[-1] if isinstance(points, list) and points else None
   ends = (course.get('startFeet'), last[1]) if isinstance(last, list) and len(last) == 5 else (None,)
   return ends[1] - ends[0] if all(type(feet) in (int, float) and -2000 <= feet <= 30_000 for feet in ends) else None
+
+
+def _part(value, low: float, high: float) -> float | None:
+  return value if type(value) in (int, float) and low <= value <= high else None
+
+
+def parse_shakes(value) -> dict:
+  """Both sizes out of truck_shakes' result, None for what didn't stand out. If the wheels don't, what was listened to wasn't the wheels' turns, and the
+  driveshaft is none either."""
+  found = dict.fromkeys(LEAST)
+  if isinstance(value, dict) and (_part(value.get('stretches'), 0, 1e6) or 0) >= ENOUGH:
+    for name, least in LEAST.items():
+      item = value.get(name)
+      if not isinstance(item, list) or len(item) != 2 or _part(item[0], 0, 1e4) is None or _part(item[1], least, 1e6) is None:
+        break
+      found[name] = item[0]
+  return found
+
+
+def parse_shifts(value) -> dict:
+  """Out of truck_shifts' result: seconds of an upshift, as if the truck always shifted alike, and in how many of all upshifts the engine raced."""
+  value = value if isinstance(value, dict) else {}
+  percent, raced, ups = _part(value.get('wait'), 20, 1000), value.get('raced'), value.get('ups')
+  return {'shifting': percent / 100 * USUAL_SHIFT_S if percent is not None and (_part(value.get('shifts'), 0, 1e6) or 0) >= MIN_SHIFTS else None,
+          'raced': [raced, ups] if type(raced) is type(ups) is int and 0 <= raced <= ups <= 1e6 else None}
 
 
 def _economy(facts) -> float | None:
@@ -133,7 +166,7 @@ def values(trips: list[dict], cold_f: float) -> dict[str, list[tuple]]:
     own = {'oil': _oil(facts), 'coolant': None if coolant is None or outside is None else coolant - COOLANT_PER_F * (outside - SAME_OUTSIDE_F),
            'warmup': None if trip['id'] not in warm or not trip['seconds'] else
                      warm[trip['id']] - WARMUP_PER_MPH * (trip['miles'] / trip['seconds'] * 3600 - SAME_MPH),
-           'economy': _economy(facts), 'battery': _stood(facts),
+           'economy': _economy(facts), 'battery': _stood(facts), **{name: facts[name] for name in ('wheels', 'shaft', 'shifting')},
            'filter': engine.get('filter') if empty(trip) else None, **{name: engine.get(name) for name in ('turbo', 'cooler', 'rail', 'line', 'converter')}}
     for name, value in own.items():
       if value is not None:
@@ -362,6 +395,13 @@ def line(name: str, points: list[tuple], step: str, work: list[dict], driven: li
           'around': [None if (item := around(same, mark['day'], least, week, unsure)) is None else [*map(number, item[:2]), item[2]] for mark in marks]}
 
 
+def racing(trips: list[dict]) -> dict | None:
+  """How often the engine raced between two gears, in how many upshifts, and on which day the last time."""
+  known = [(trip['day'], *trip['facts']['raced']) for trip in trips if trip['facts']['raced'] is not None]
+  newest = max((day for day, times, _ in known if times), default=None)
+  return {'times': sum(item[1] for item in known), 'shifts': sum(item[2] for item in known), 'newest': newest and newest.isoformat()} if known else None
+
+
 def begun(trips: list[dict]) -> int:
   """The first drive that others follow. The very first one if there are none like that yet."""
   return next((index for index, (trip, later) in enumerate(zip(trips, trips[FOLLOWING:], strict=False))
@@ -401,5 +441,5 @@ def overview(trips: list[dict], work: list[dict], cold_f: float, today: date | N
   known = [trip['odometer'] for trip in trips if trip['odometer'] is not None]
   return {'from': driven[0].isoformat(), 'until': driven[-1].isoformat(), 'miles': [min(known), max(known)] if known else None, 'drives': len(trips),
           'step': step, 'work': [mark | {'day': mark['day'].isoformat()} for mark in marks],
-          'lines': [line(name, found[name], step, work, driven, marks) for name in LINES],
+          'lines': [line(name, found[name], step, work, driven, marks) for name in LINES], 'racing': racing(trips),
           'limits': {'outside': SAME_OUTSIDE_F, 'oil': SAME_OIL_F, 'stand': SAME_STAND_HOURS, 'around': AROUND_DAYS}}

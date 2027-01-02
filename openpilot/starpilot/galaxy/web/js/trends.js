@@ -13,7 +13,7 @@ const dot = item => Array.isArray(item) && item.length === 4 && DAY_TEXT.test(it
 const pair = item => item === null || Array.isArray(item) && item.length === 3 && finite(item[0]) && finite(item[1]) && typeof item[2] === "boolean"
 export const validTrends = valid("trends", {
   from: "day", until: "day", drives: "number", step: "text", miles: maybe(["number"]), work: [{ day: "day", name: "text", miles: "number?" }], lines: [LINE],
-  limits: { outside: "number", oil: "number", stand: "number", around: "number" },
+  racing: maybe({ times: "number", shifts: "number", newest: "day?" }), limits: { outside: "number", oil: "number", stand: "number", around: "number" },
 }, ({ trends }) => trends.lines.every(line => NAMES[line.id] && Array.isArray(line.dots) && line.dots.length <= 1000 && line.dots.every(dot) && (line.dots.length === 0) === (line.usual === null) && (line.state === "compared") === (line.compared !== null) &&
   Array.isArray(line.around) && line.around.length === trends.work.length && line.around.every(pair)))
 
@@ -31,7 +31,10 @@ export const NAMES = {
   cleanings: { name: "Between cleanings", entry: "Exhaust filter", unit: "mi", digits: 0, more: "further", less: "shorter", what: () => "How far the truck drives from one cleaning of the exhaust filter to the next. More soot or less room in the filter would make it shorter." },
   line: { name: "Transmission pressure", entry: "Transmission", unit: "psi", digits: 0, more: "higher", less: "lower", what: () => "The oil pressure that holds its clutches while the engine pulls with 400 lb-ft or more." },
   converter: { name: "Converter slip", entry: "Converter", unit: "rpm", digits: 1, more: "more", less: "less", what: () => "How much faster the engine turns than the transmission, locked and pulling. A worn clutch in it would slip more." },
+  shifting: { name: "Shift time", entry: "Transmission", unit: "s", digits: 2, more: "longer", less: "shorter", what: () => "From the moment the transmission decides until the next gear begins to take over. Only shifting up and warm, each shift against the usual one of its kind and pull. Worn clutches or a leak inside would make it longer. It adjusts itself, so it can hide the first wear." },
   battery: { name: "Battery before charging", entry: "Battery", unit: "V", digits: 1, more: "higher", less: "lower", what: ({ stand }) => `The lowest value in the first seconds, with the heater for the air on, as if the truck always had stood for ${stand} hours. An old battery would fall lower.` },
+  wheels: { name: "Wheel shake", entry: "Tires balanced", unit: "%", of: true, digits: 0, more: "more", less: "less", what: () => "How much the truck shakes once for each turn of its wheels at 64 to 80 mph, as if you always drove 76. In percent of the first months. One wheel that shakes twice as much makes it about a third more, a small lost weight doesn't show. It can't say which wheel it is. Death wobble can't be seen here." },
+  shaft: { name: "Driveshaft shake", entry: "Driveshaft", unit: "%", of: true, digits: 0, more: "more", less: "less", what: () => "The same for each turn of the driveshaft. In percent of the first months. Worn U-joints or a shaft that is bent or out of balance would make it more." },
 }
 const DAY = 86400000, at = day => Date.parse(day + "T00:00:00Z") / DAY
 const named = (day, form) => new Intl.DateTimeFormat(displayLocale(), { ...form, timeZone: "UTC" }).format(new Date(at(day) * DAY))
@@ -45,8 +48,8 @@ export const shown = (line, value) => { const { of, times = 1, digits } = NAMES[
 export const apart = (line, value, up = false) => {
   const { of, times = 1, digits, unit } = NAMES[line.id], short = unit.replace(" under", "")
   if (!known(value)) return "—"
-  const least = of ? 1 : digits, one = times > 1 ? 100 : 10 ** -least, size = Math.abs(of ? value / base(line) * 100 : value) * times / one
-  return `${number(Math.max(1, up ? Math.ceil(size - 1e-6) : Math.round(size)) * one, times > 1 ? 0 : least)}${short === "%" ? "%" : " " + short}`
+  const one = times > 1 ? 100 : 10 ** -digits, size = Math.abs(of ? value / base(line) * 100 : value) * times / one
+  return `${number(Math.max(1, up ? Math.ceil(size - 1e-6) : Math.round(size)) * one, times > 1 ? 0 : digits)}${short === "%" ? "%" : " " + short}`
 }
 const stretch = ({ from, until }, years) => when(from, years) === when(until, years) ? when(from, years) : `${when(from, years)} to ${when(until, years)}`
 const WEEKS = trends => Math.max(1, Math.round((at(trends.until) - at(trends.from)) / 7))
@@ -85,6 +88,9 @@ export function about(line, trends) {
   else if (compared.verdict !== "same") parts.push(`After a repair, an entry “${entry}” in the Service log starts this line anew.`)
   return parts.join(" ")
 }
+
+// Between two gears the engine has nothing to push. What it does then belongs to the time of the shift.
+export const raced = ({ racing }, years) => !racing?.shifts ? "" : `The engine raced between two gears ${racing.times === 1 ? "once" : `${number(racing.times)} times`} in ${number(racing.shifts)} upshifts, by 200 rpm or more.${racing.newest ? ` The last time: ${when(racing.newest, years)}.` : ""}`
 
 // ---- One strip: a dot for each week, month or quarter. Gray band: what one dot can be off by chance. All strips have the same stretch of time.
 const WIDTH = 330
@@ -145,15 +151,16 @@ export const TrendsView = {
     work() { return this.page.work.map((item, index) => ({ ...item, index })).reverse() },
     marks() { const x = place(this.page, this.by); return this.page.work.map((item, index) => ({ at: spot(item, this.by), index })).filter(item => known(item.at)).map(item => ({ x: x(item.at), index: item.index })) },
   },
-  methods: { known, number, shown, newest, told, about, when, honest, age,
+  methods: { known, number, shown, newest, told, about, when, honest, age, raced,
     pick(index) { this.chosen = this.chosen === index ? null : index },
     // Before and after the work that was tapped
     pair(line) { return line.around[this.chosen] },
     after(line) {
       const found = this.pair(line)
       if (!found) return `too few drives within ${this.page.limits.around} days of it`
-      const [before, now, clear] = found, { more, less } = this.names[line.id]
-      return clear ? `${apart(line, now - before)} ${now > before ? more : less} after it` : "no more than chance"
+      const [before, now, clear] = found, { more, less, of } = this.names[line.id]
+      // In percent: of what it was just before, and not of the first months
+      return clear ? `${apart(line, (now - before) * (of ? base(line) / before : 1))} ${now > before ? more : less} after it` : "no more than chance"
     } },
   template: `
     <div class="gx-facts gx-trips gx-trends">
@@ -165,7 +172,7 @@ export const TrendsView = {
             <span v-if="chosen === null || !pair(line)" class="is-value"><strong>{{ shown(line, newest(line)) }}</strong><small>{{ known(newest(line)) ? names[line.id].unit : '' }}</small></span>
             <span v-else class="is-value"><strong>{{ shown(line, pair(line)[0]) }} <i>→</i> {{ shown(line, pair(line)[1]) }}</strong><small>{{ names[line.id].unit }}</small></span>
             <Strip :line="line" :trends="page" :by="by" :chosen="chosen" /></button>
-          <div v-if="open === line.id" class="gx-trends__more"><small>{{ names[line.id].what(page.limits) }}</small><small role="status">{{ about(line, page) }}</small></div></template>
+          <div v-if="open === line.id" class="gx-trends__more"><small>{{ names[line.id].what(page.limits) }}</small><small role="status">{{ about(line, page) }}</small><small v-if="line.id === 'shifting' && raced(page, years)">{{ raced(page, years) }}</small></div></template>
         <svg class="gx-trends__strip gx-trends__axis" viewBox="0 0 330 16" aria-hidden="true"><text v-for="tick in ticks" :key="tick.x" :x="tick.x" y="12" :text-anchor="tick.anchor ?? (tick.x < 20 ? 'start' : tick.x > 305 ? 'end' : 'middle')">{{ tick.name }}</text></svg>
         <small>Each dot is the middle of a {{ page.step }}. Inside the band a dot can lie by chance. Tap a line for more.</small></section>
       <section class="gx-card"><h3>Work on the truck</h3>

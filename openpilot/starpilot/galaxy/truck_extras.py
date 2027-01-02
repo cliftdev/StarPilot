@@ -11,9 +11,11 @@ holds nothing but numbers, lists and dicts. A part has result(), None without en
 """
 
 from openpilot.starpilot.galaxy.truck_live import TRUCK_BUS
+from openpilot.starpilot.galaxy.truck_shakes import Shakes
+from openpilot.starpilot.galaxy.truck_shifts import Shifts
 
 
-PARTS: dict[str, type] = {}  # by their name in the trip log
+PARTS: dict[str, type] = {'shakes': Shakes, 'shifts': Shifts}  # by their name in the trip log
 FRAMES = {(TRUCK_BUS, address): length for part in PARTS.values() for address, length in getattr(part, 'FRAMES', {}).items()}
 
 

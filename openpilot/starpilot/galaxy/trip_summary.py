@@ -56,6 +56,7 @@ SIGNALS = {
   (TRUCK_BUS, FLUIDS): ('exhaust cleaning, steps of its filter and DEF in percent, bytes 0, 1 and 5', 'see truck_facts'),
   (TRUCK_BUS, SERVICE): ('kilometers, percent of oil life and engine hours since the oil change, bytes 0-4', 'see truck_facts'),
   (TRUCK_BUS, PARKED): ('minutes the truck stood before this start, bytes 6-7', "the comma's clock, see truck_facts"),
+  (TRUCK_BUS, 0x144): ('the gear the transmission wants and is in, byte 1, and the speeds of its output and input, bytes 3-6', 'see truck_shifts'),
   ANSWERS: ('what a gauge in the OBD port asked the engine computer, never asked by the comma', 'see truck_engine'),
 }
 # The fuel scale that fits the dash's own average best, over three chains of drives: (miles, milliliters per hour and unit).

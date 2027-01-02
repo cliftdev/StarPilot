@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import random
+import re
 import unittest
 
 from openpilot.starpilot.galaxy import trends
@@ -89,7 +90,7 @@ class CompareTest(unittest.TestCase):
   def test_just_under_and_just_over_what_it_takes(self):
     """Three quiet years of each line, and how much a change has to be: the least worth a word, or what two such stretches differ by chance."""
     takes = {'oil': .8, 'coolant': 1.0, 'warmup': .005, 'economy': .51, 'turbo': .5, 'cooler': 1.0, 'rail': 40, 'filter': .03, 'line': 1.0, 'converter': 1.5,
-             'battery': .1}
+             'battery': .1, 'shifting': .01, 'wheels': .5, 'shaft': 16}
     for name, size in takes.items():
       quiet = lambda at, by, scatter=size / 1000, name=name: line(made(1095, lambda day: by * (day >= at), scatter=scatter, level=300), name)  # noqa: E731
       self.assertAlmostEqual(quiet(0, 0)['compared']['takes'], size, delta=size * .03, msg=name)
@@ -187,6 +188,12 @@ class AnewTest(unittest.TestCase):
   def entry(self, day, name='charge COOLER'):
     return [{'day': START + timedelta(days=day), 'name': name, 'miles': 120_000.0}]
 
+  def test_the_page_names_the_entry_that_counts(self):
+    page = (Path(trends.__file__).parent / 'web/js/trends.js').read_text()
+    named = dict(re.findall(r'^  (\w+): \{ name: "[^"]+", entry: "([^"]+)"', page, re.M))
+    self.assertEqual(named, {name: names[0] for name, names in ENTRIES.items()})
+    self.assertEqual(list(named), list(LINES))
+
   def test_an_entry_with_the_name_of_the_line(self):
     """A new part, five points better: only compared with itself, and when it gets worse that is told."""
     points = made(1000, lambda at: 5.0 * (at >= 600) - 4.0 * (at >= 850))
@@ -275,7 +282,9 @@ def truck(number, **changes):
            'steady': [[0, 0]] * 4 + [[4.0, .2], [4.0, .2]], 'cleaningSeconds': 0, 'filterStart': 0, 'filterEnd': 0,
            'course': ends_at(4000),
            'engine': {'seconds': 900, 'systems': {'turbo': [94.8, 90], 'cooler': [89.0, 90], 'rail': [370, 90], 'filter': [.56, 90], 'line': [158.0, 90],
-                                                  'converter': [5.0, 90]}}} | changes
+                                                  'converter': [5.0, 90]}},
+           'shakes': {'stretches': 30, 'mph': 76.0, 'wheels': [3.6, 40.0], 'shaft': [140.0, 12.0]},
+           'shifts': {'shifts': 20, 'wait': 102.0, 'pairs': [], 'ups': 25, 'raced': 0}} | changes
   return drive(number, changes=facts)
 
 
@@ -295,7 +304,9 @@ def years() -> dict:
       systems['rail'] = near(370, 30)
     lines.append(truck(number, oilCruise=near(87.0 - 2.0 * (number >= 200), .1), coolantF=near(191.0 + .09 * (outside - 45), .5), whole={'outsideF': outside},
                        batteryStartV=near(11.5 + .4 * (number >= 501), .03), outsideStartF=outside, cold=[300, 2.0, near(.3, .002)], hot=[900, 8.0, .4],
-                       engine={'seconds': 900, 'systems': {name: [value, 90] for name, value in systems.items()}}))
+                       engine={'seconds': 900, 'systems': {name: [value, 90] for name, value in systems.items()}},
+                       shakes={'stretches': 20, 'wheels': [near(3.6 * (1.34 if number >= 800 else 1), .5), 40.0], 'shaft': [near(140, 20), 12.0]},
+                       shifts={'shifts': 20, 'wait': near(100, 2.5), 'ups': 25, 'raced': 0}))
   return page(*lines, work=[{'day': START + timedelta(days=501), 'name': 'battery', 'miles': None}])
 
 
@@ -308,7 +319,7 @@ class PageTest(unittest.TestCase):
   def test_by_hand(self):
     self.assertEqual({name: self.value(name) for name in LINES if name not in ('warmup', 'cleanings')},
                      {'oil': 87.0, 'coolant': 191.0, 'economy': 20.0, 'turbo': 94.8, 'cooler': 89.0, 'rail': 370, 'filter': .56, 'line': 158.0,
-                      'converter': 5.0, 'battery': 11.5})
+                      'converter': 5.0, 'battery': 11.5, 'shifting': .51, 'wheels': 3.6, 'shaft': 140.0})
     self.assertEqual(self.value('oil', oilF=200.0), 87.22)  # thinner when hot
     self.assertEqual([self.value('oil', steady=[[0, 0]] * 4 + [[slow, .2], [fast, .2]]) for slow, fast in ((4.0, 0.0), (1.0, 3.0))], [87.4, 86.8])  # by the rpm
     self.assertEqual(self.value('coolant', whole={'outsideF': 65.0}), 189.2)
@@ -332,13 +343,25 @@ class PageTest(unittest.TestCase):
                           ('filter', {'cleaningSeconds': 200}), ('oil', {'oilF': None}), ('coolant', {'whole': {'outsideF': None}}),
                           ('turbo', {'engine': {'seconds': 0}}), ('turbo', {'engine': None}), ('oil', {'oilCruise': None}),
                           ('oil', {'steady': None}), ('oil', {'steady': [[0, 0]] * 4 + [[.5, .05], [.4, .05]]}), ('coolant', {'drive': {'towMiles': 3.0}}),
-                          ('warmup', {'drive': {'seconds': None}})):
+                          ('warmup', {'drive': {'seconds': None}}), ('wheels', {'shakes': None}), ('shaft', {'shakes': None}), ('shifting', {'shifts': None}),
+                          ('wheels', {'shakes': {'stretches': 7, 'wheels': [3.6, 40.0], 'shaft': [140.0, 12.0]}}),
+                          ('shifting', {'shifts': {'shifts': 7, 'wait': 102.0, 'ups': 25, 'raced': 0}})):
       self.assertIsNone(self.value(name, **changes), (name, changes))
 
   def test_how_warm_it_was(self):
     """On the road, but for the battery where the truck stood."""
     found = values([slim(trip) for trip in ready(truck(1, whole={'outsideF': 60.0}, outsideStartF=30))], COLD_COOLANT_F)
     self.assertEqual((found['battery'][0][2], found['turbo'][0][2]), (30, 60.0))
+
+  def test_racing(self):
+    """Counted over all drives, also those with too few shifts for a time."""
+    shifts = lambda raced, ups, count=20: {'shifts': {'shifts': count, 'wait': 100.0, 'pairs': [], 'ups': ups, 'raced': raced}}  # noqa: E731
+    quiet = page(*[truck(number) for number in range(30)], truck(30, shifts=None))
+    self.assertEqual(quiet['racing'], {'times': 0, 'shifts': 750, 'newest': None})
+    some = page(*[truck(number, **shifts(2 if number in (3, 20) else 0, 10, count=2)) for number in range(30)])
+    self.assertEqual(some['racing'], {'times': 4, 'shifts': 300, 'newest': (START + timedelta(days=20)).isoformat()})
+    wrongs = None, {}, {'raced': 3, 'ups': 2}, {'raced': -1, 'ups': 2}, {'raced': True, 'ups': 2}, {'raced': 1.5, 'ups': 2}, {'raced': 0}
+    self.assertIsNone(page(*[truck(number, shifts=wrong) for number, wrong in enumerate(wrongs)])['racing'])
 
   def test_between_two_cleanings(self):
     """A cleaning of two drives, then ten drives of ten miles without one, then the next."""
@@ -398,12 +421,12 @@ class PageTest(unittest.TestCase):
     own = {line['id']: line for line in answer['lines']}
     self.assertEqual({name: line['compared'] and line['compared']['verdict'] for name, line in own.items()},
                      {'oil': 'less', 'coolant': 'same', 'warmup': 'same', 'economy': 'same', 'turbo': 'same', 'cooler': 'same', 'rail': None, 'filter': 'same',
-                      'cleanings': None, 'line': 'same', 'converter': 'same', 'battery': 'same'})
+                      'cleanings': None, 'line': 'same', 'converter': 'same', 'battery': 'same', 'shifting': 'same', 'wheels': 'more', 'shaft': 'same'})
     self.assertEqual((own['rail']['state'], own['rail']['newest']), ('silent', (START + timedelta(days=699)).isoformat()))
     self.assertEqual(own['battery']['anew'], {'day': (START + timedelta(days=501)).isoformat(), 'miles': None})
     self.assertAlmostEqual(own['turbo']['perDegree'], .03, delta=.005)
     self.assertLess(max(abs(item[2] - 94.8) for item in own['turbo']['dots']), .3)
-    self.assertEqual([line['around'][0][2] for line in answer['lines'] if line['around'][0]], [False] * 2 + [False] * 8 + [True])
+    self.assertEqual([line['around'][0][2] for line in answer['lines'] if line['around'][0]], [False] * 11 + [True] + [False] * 2)
     low, high = own['converter']['usual']  # of a month with 2.6 times its chance
     self.assertAlmostEqual(high - low, 2 * 2.6 * .3 / 2, delta=.02)
 

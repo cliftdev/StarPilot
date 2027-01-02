@@ -24,6 +24,7 @@ from openpilot.starpilot.galaxy.trip_log import PERIODS, READ_WHILE_DRIVING, Tri
 from openpilot.starpilot.galaxy.trip_reader import read_drive
 from openpilot.starpilot.galaxy.trip_summary import (COUNTER_ZERO, DASH_FITS, DASH_TOLERANCE, FUEL_FLOW, FUEL_FLOW_LITERS_PER_HOUR, GAUGE_FELL_FASTER,
                                                      SENT_BUS, SIGNALS, SUMMARY_KEYS, TRIP_VERSION, WANTED, OtherVehicle, TripSummary, counter_of)
+from openpilot.starpilot.galaxy.truck_extras import PARTS
 from openpilot.starpilot.galaxy.truck_live import (BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, OUTSIDE, SPEED, TEMPERATURES, TIRES,
                                                    TRANSMISSION, TRUCK_BUS)
 
@@ -858,7 +859,7 @@ class LogTest(unittest.TestCase):
   def test_an_older_version_of_the_same_lines_costs_none_of_the_later_values(self):
     """After the way back the last drive is read once more at the next start, by a program that doesn't know them."""
     hills, warming = {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, {'oil': [59, 640, 1], 'transmission': None}
-    more = {'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30]]}
+    more = {'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30]], **{name: {'some': 1} for name in PARTS}}
     mine = {'routeId': name(1), 'miles': 29.0, 'seconds': 1740.0, 'version': TRIP_VERSION, 'segments': 29,
             'truck': {'oilLife': 75, 'hills': hills, 'warming': warming} | more}
     own = {'miles': 1.0}
