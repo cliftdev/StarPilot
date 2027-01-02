@@ -6,21 +6,22 @@ import { scale } from "./trips.js"
 // A change is only a line of text: no color, no other order, no sound. How much would show at all stands beside everything that hasn't changed.
 const maybe = shape => ({ maybe: shape })
 const SPAN = { from: "day", until: "day", drives: "number" }
-const LINE = { id: "text", drives: "number", step: "text", state: "text", newest: "day?", perDegree: "number?", usual: maybe(["number"]), anew: maybe({ day: "day", miles: "number?" }),
+const LINE = { id: "text", drives: "number", step: "text", state: "text", newest: "day?", perDegree: "number?", usual: maybe(["number"]), anew: maybe({ day: "day", name: "text", miles: "number?" }), known: "day?",
   compared: maybe({ before: "number", now: "number", change: "number", takes: "number?", shows: "number?", verdict: "text", weather: "flag", warmer: "number", first: SPAN, last: SPAN }) }
 const DAY_TEXT = /^\d{4}-\d\d-\d\d$/, finite = Number.isFinite
 const dot = item => Array.isArray(item) && item.length === 4 && DAY_TEXT.test(item[0]) && (item[1] === null || finite(item[1])) && finite(item[2]) && finite(item[3])
 const pair = item => item === null || Array.isArray(item) && item.length === 3 && finite(item[0]) && finite(item[1]) && typeof item[2] === "boolean"
 export const validTrends = valid("trends", {
   from: "day", until: "day", drives: "number", step: "text", miles: maybe(["number"]), work: [{ day: "day", name: "text", miles: "number?" }], lines: [LINE],
-  racing: maybe({ times: "number", shifts: "number", newest: "day?" }), limits: { outside: "number", oil: "number", stand: "number", around: "number" },
+  racing: maybe({ times: "number", shifts: "number", newest: "day?" }), rotated: "day?", limits: { outside: "number", oil: "number", stand: "number", around: "number" },
 }, ({ trends }) => trends.lines.every(line => NAMES[line.id] && Array.isArray(line.dots) && line.dots.length <= 1000 && line.dots.every(dot) && (line.dots.length === 0) === (line.usual === null) && (line.state === "compared") === (line.compared !== null) &&
   Array.isArray(line.around) && line.around.length === trends.work.length && line.around.every(pair)))
 
-// ---- Words. of: shown in percent of the first months. more and less: which way it went. entry: what starts the line anew in the Service log, as in trends.py.
+// ---- Words. of: shown in percent of what it was at first. up: only told when it is more. more and less: which way it went.
+// entry: what starts the line anew in the Service log, as in trends.py.
 export const NAMES = {
   oil: { name: "Oil pressure", entry: "Oil pressure", unit: "%", of: true, digits: 1, more: "higher", less: "lower",
-    what: ({ oil }) => `At 1,600 to 1,800 rpm, as if the oil always had ${oil} °F and you always drove as fast. The truck's number has no unit that is proven, so this is in percent of the first months. Worn bearings or a tired pump would make it less.` },
+    what: ({ oil }, than) => `At 1,600 to 1,800 rpm, as if the oil always had ${oil} °F and you always drove as fast. The truck's number has no unit that is proven, so this is in percent of ${than}. Worn bearings or a tired pump would make it less.` },
   coolant: { name: "Coolant", entry: "Thermostat", unit: "°F", digits: 1, more: "warmer", less: "cooler", what: ({ outside }) => `Usual while driving without tow/haul, as if it always were ${outside} °F outside. A radiator that clogs, a weak water pump or a thermostat that sticks would show.` },
   warmup: { name: "Fuel to warm up", entry: "Fuel to warm up", unit: "gal", digits: 3, more: "more", less: "less", what: () => "Until the engine has 160 °F, as if every start had been as cold. A thermostat that stays open would make it more. Driving faster while it is cold does too, a little." },
   economy: { name: "Mpg at speed", entry: "Mpg at speed", unit: "mpg", digits: 1, more: "more", less: "less", what: () => "Steady at 65 to 85 mph, as if the road were level, without tow/haul and while the filter isn't cleaned. Wind is what scatters most here. Tires, brakes that drag and injectors would show." },
@@ -33,8 +34,10 @@ export const NAMES = {
   converter: { name: "Converter slip", entry: "Converter", unit: "rpm", digits: 1, more: "more", less: "less", what: () => "How much faster the engine turns than the transmission, locked and pulling. A worn clutch in it would slip more." },
   shifting: { name: "Shift time", entry: "Transmission", unit: "s", digits: 2, more: "longer", less: "shorter", what: () => "From the moment the transmission decides until the next gear begins to take over. Only shifting up and warm, each shift against the usual one of its kind and pull. Worn clutches or a leak inside would make it longer. It adjusts itself, so it can hide the first wear." },
   battery: { name: "Battery before charging", entry: "Battery", unit: "V", digits: 1, more: "higher", less: "lower", what: ({ stand }) => `The lowest value in the first seconds, with the heater for the air on, as if the truck always had stood for ${stand} hours. An old battery would fall lower.` },
-  wheels: { name: "Wheel shake", entry: "Tires balanced", unit: "%", of: true, digits: 0, more: "more", less: "less", what: () => "How much the truck shakes once for each turn of its wheels at 64 to 80 mph, as if you always drove 76. In percent of the first months. One wheel that shakes twice as much makes it about a third more, a small lost weight doesn't show. It can't say which wheel it is. Death wobble can't be seen here." },
-  shaft: { name: "Driveshaft shake", entry: "Driveshaft", unit: "%", of: true, digits: 0, more: "more", less: "less", what: () => "The same for each turn of the driveshaft. In percent of the first months. Worn U-joints or a shaft that is bent or out of balance would make it more." },
+  wheels: { name: "Wheel shake", entry: "Tires balanced", unit: "%", of: true, up: true, digits: 0, more: "more", less: "less",
+    what: (_, than) => `How much the truck shakes once for each turn of its wheels at 64 to 80 mph, as if you always drove 76, in percent of ${than}. It wanders by 10 to 20% for weeks with nothing done to the truck. One wheel that shakes twice as much makes it about a third more, and less than that doesn't show. It can't say which wheel it is. Death wobble can't be seen here.` },
+  shaft: { name: "Driveshaft shake", entry: "Driveshaft", unit: "%", of: true, up: true, digits: 0, more: "more", less: "less",
+    what: (_, than) => `The same for each turn of the driveshaft, in percent of ${than}. It wanders by 10 to 20% for weeks with nothing done to the truck. A shaft that is out of balance or bent would make it more. A worn U-joint can shake twice a turn. That can't be seen here, so this line says nothing about the joints.` },
 }
 const DAY = 86400000, at = day => Date.parse(day + "T00:00:00Z") / DAY
 const named = (day, form) => new Intl.DateTimeFormat(displayLocale(), { ...form, timeZone: "UTC" }).format(new Date(at(day) * DAY))
@@ -56,16 +59,19 @@ const WEEKS = trends => Math.max(1, Math.round((at(trends.until) - at(trends.fro
 const inYears = weeks => { const years = Math.round(weeks / 5.218) / 10; return `${number(years, Number.isInteger(years) ? 0 : 1)} years` }
 export const age = trends => WEEKS(trends) < 14 ? `${WEEKS(trends)} weeks` : WEEKS(trends) < 104 ? `${Math.round(WEEKS(trends) / 4.348)} months` : inYears(WEEKS(trends))
 const first = trends => { const days = at(trends.until) - at(trends.from); return days < 200 ? "in the first weeks" : days < 1080 ? "in the first months" : "in the first year" }
+// What a line is, with what its percents are of.
+export const what = (line, trends) => NAMES[line.id].what(trends.limits, !line.compared ? "the middle so far" : line.anew ? `what it was right after ${when(line.anew.day, long(trends))}` : "the first months")
 // What stands under the name.
 export function told(line, trends) {
-  const { compared, drives, id, state, anew } = line, { more, less } = NAMES[id], years = long(trends)
+  const { compared, drives, id, state, anew } = line, { more, less, up } = NAMES[id], years = long(trends)
   const count = `${number(drives)} ${id === "cleanings" ? drives === 1 ? "time" : "times" : drives === 1 ? "drive" : "drives"}`
   if (state === "silent") return `no value since ${when(line.newest, years)}`
   if (anew && !compared) return `begun anew ${when(anew.day, years)}, ${count}`
   if (!drives) return "nothing yet"
+  if (known(line.known)) return `compared from ${when(line.known, years)} on`
   if (!compared) return state === "few" ? "too few lately to compare" : `not enough yet, ${count}`
   if (compared.verdict !== "same") return `${apart(line, compared.change)} ${compared.verdict === "more" ? more : less} than ${anew ? `right after ${when(anew.day, years)}` : first(trends)}`
-  return known(compared.shows) ? `no change, ${apart(line, compared.shows, true)} would show` : "the weather hides any change so far"
+  return known(compared.shows) ? `${up ? "no rise" : "no change"}, ${apart(line, compared.shows, true)} would show` : "the weather hides any change so far"
 }
 export function title(trends) {
   const judged = trends.lines.filter(line => line.compared), changed = judged.filter(line => line.compared.verdict !== "same")
@@ -77,16 +83,18 @@ export const honest = trends => WEEKS(trends) < 52 ? `${age(trends)} are little:
   : `The last three months against ${WEEKS(trends) < 154 ? "the first ones" : "the first year"}, with the weather taken out. What lasts that long would show.`
 // Everything about one line, in sentences.
 export function about(line, trends) {
-  const { compared, state, anew } = line, years = long(trends), { unit, entry } = NAMES[line.id], from = anew ? `From ${when(anew.day, years)} on, the entry in the Service log.` : ""
-  if (state === "silent") return "No drive since then has this value, so nothing can be said about today."
-  if (!compared) return `${from} ${line.id === "cleanings" ? "It takes at least three in the first and in the last months." : "It takes at least five drives in two weeks, both in the first and in the last months."}`.trim()
+  const { compared, state, anew } = line, years = long(trends), { unit, entry, up } = NAMES[line.id], more = up ? " more" : ""
+  // What it counts from, and what moves it without beginning it anew
+  const from = [anew ? `It counts from ${when(anew.day, years)} on: “${anew.name}” in the Service log.` : `An entry “${entry}” in the Service log would start this line anew.`]
+  if (line.id === "wheels") from.push(known(trends.rotated) ? `Tires last rotated ${when(trends.rotated, at(trends.until) - at(trends.rotated) > 300)}: that puts other wheels near the comma and can move this line.` : "No tire rotation is in the Service log. One can move this line.")
+  if (state === "silent") return ["No drive since then has this value, so nothing can be said about today.", ...from].join(" ")
+  if (known(line.known)) return [`A change is told from ${when(line.known, years)} on, after nine months: until then nobody knows how far it wanders by itself.`, ...from].join(" ")
+  if (!compared) return [line.id === "cleanings" ? "It takes at least three in the first and in the last months." : "It takes at least five drives in two weeks, both in the first and in the last months.", ...from].join(" ")
   const parts = [`${stretch(compared.last, years)}: ${shown(line, compared.now)}${unit === "%" ? "" : " "}${unit}. ${stretch(compared.first, years)}: ${shown(line, compared.before)}${unit === "%" ? "" : " "}${unit}. ${number(compared.last.drives)} and ${number(compared.first.drives)} drives.`]
-  if (compared.verdict === "same" && known(compared.takes)) parts.push(`Less than ${apart(line, compared.takes)} can be chance${compared.weather ? ` or the weather, it was ${Math.abs(compared.warmer)} °F ${compared.warmer < 0 ? "colder" : "warmer"}` : ""}.`)
-  if (compared.verdict === "same" && known(compared.shows)) parts.push(`${apart(line, compared.shows, true)} in all drives since ${when(compared.last.from, years)} would show.`)
+  if (compared.verdict === "same" && known(compared.takes)) parts.push(`Less than ${apart(line, compared.takes)}${more} can be chance${compared.weather ? ` or the weather, it was ${Math.abs(compared.warmer)} °F ${compared.warmer < 0 ? "colder" : "warmer"}` : ""}.`)
+  if (compared.verdict === "same" && known(compared.shows)) parts.push(`${apart(line, compared.shows, true)}${more} in all drives since ${when(compared.last.from, years)} would show.`)
   if (known(line.perDegree)) parts.push("It follows the weather, that is taken out.")
-  if (from) parts.push(from)
-  else if (compared.verdict !== "same") parts.push(`After a repair, an entry “${entry}” in the Service log starts this line anew.`)
-  return parts.join(" ")
+  return [...parts, ...from].join(" ")
 }
 
 // Between two gears the engine has nothing to push. What it does then belongs to the time of the shift.
@@ -151,7 +159,7 @@ export const TrendsView = {
     work() { return this.page.work.map((item, index) => ({ ...item, index })).reverse() },
     marks() { const x = place(this.page, this.by); return this.page.work.map((item, index) => ({ at: spot(item, this.by), index })).filter(item => known(item.at)).map(item => ({ x: x(item.at), index: item.index })) },
   },
-  methods: { known, number, shown, newest, told, about, when, honest, age, raced,
+  methods: { known, number, shown, newest, told, about, what, when, honest, age, raced,
     pick(index) { this.chosen = this.chosen === index ? null : index },
     // Before and after the work that was tapped
     pair(line) { return line.around[this.chosen] },
@@ -172,7 +180,7 @@ export const TrendsView = {
             <span v-if="chosen === null || !pair(line)" class="is-value"><strong>{{ shown(line, newest(line)) }}</strong><small>{{ known(newest(line)) ? names[line.id].unit : '' }}</small></span>
             <span v-else class="is-value"><strong>{{ shown(line, pair(line)[0]) }} <i>→</i> {{ shown(line, pair(line)[1]) }}</strong><small>{{ names[line.id].unit }}</small></span>
             <Strip :line="line" :trends="page" :by="by" :chosen="chosen" /></button>
-          <div v-if="open === line.id" class="gx-trends__more"><small>{{ names[line.id].what(page.limits) }}</small><small role="status">{{ about(line, page) }}</small><small v-if="line.id === 'shifting' && raced(page, years)">{{ raced(page, years) }}</small></div></template>
+          <div v-if="open === line.id" class="gx-trends__more"><small>{{ what(line, page) }}</small><small role="status">{{ about(line, page) }}</small><small v-if="line.id === 'shifting' && raced(page, years)">{{ raced(page, years) }}</small></div></template>
         <svg class="gx-trends__strip gx-trends__axis" viewBox="0 0 330 16" aria-hidden="true"><text v-for="tick in ticks" :key="tick.x" :x="tick.x" y="12" :text-anchor="tick.anchor ?? (tick.x < 20 ? 'start' : tick.x > 305 ? 'end' : 'middle')">{{ tick.name }}</text></svg>
         <small>Each dot is the middle of a {{ page.step }}. Inside the band a dot can lie by chance. Tap a line for more.</small></section>
       <section class="gx-card"><h3>Work on the truck</h3>

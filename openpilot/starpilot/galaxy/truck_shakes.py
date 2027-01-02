@@ -35,6 +35,7 @@ CURVE_MPH = range(65, 80, 2)
 CURVE = {'wheels': (.559, 1.028, 1.268, 1.213, 1.234, 1.158, .842, .989), 'shaft': (.430, .496, .654, .629, .840, 1.061, .939, .639)}
 SHOWN = {'wheels': 1e3, 'shaft': 1e3}  # thousandths of a radian a second and of a meter a second squared
 ENOUGH, LEAST = 8, {'wheels': 3.0, 'shaft': 2.0}
+MOST_VALUES = 5000  # of each sensor, three times what a stretch has. More come only while the truck's own messages are missing
 
 
 class Shakes:
@@ -49,6 +50,8 @@ class Shakes:
   def motion(self, at, kind, x, y, z):
     if self.listening:
       when, what = self.sensors[kind]
+      if len(when) >= MOST_VALUES:
+        del when[:], what[:]
       when.append(at)
       what.append(x)
 
@@ -90,7 +93,7 @@ class Shakes:
       at, what = (np.array(own) for own in self.sensors[kind])
       inside = (at >= when[0]) & (at < when[-1])
       at, what = at[inside], what[inside]
-      if len(at) < LEAST_A_SECOND * (when[-1] - when[0]) or np.diff(at).max() > HOLE_S:
+      if len(at) < LEAST_A_SECOND * (when[-1] - when[0]) or np.diff(at).max() > HOLE_S or not np.isfinite(what).all():
         return
       found[name] = power_around(at, what, np.interp(at, when, turns) - turns[0], often)
     self.stretches += 1

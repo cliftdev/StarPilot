@@ -16,10 +16,12 @@ middle of a week scatters with nothing changed):
   hours. So it is shown as if the truck always had stood for a day. The truck counts no more than 68 hours, after that it isn't known.
 - Turbo speed .2%, charge cooler 1%, injection 33 psi, converter .3 rpm, line pressure .1%, exhaust filter when empty 4%: see truck_engine. The turbo
   was .3 to .5% faster or slower with much fast driving or tow/haul, so less than that isn't told.
-- Shift time 1.2%: see truck_shifts. The shakes of wheels and driveshaft 9%: see truck_shakes. Speed is taken out of them. Roughness of the road,
-  temperature and tire pressure explain nothing of what is left. Weeks beside each other are more alike here than others (the wheels' first four were 10%
-  above the middle, the next four 9% below it, and nobody knows why), so they count with 14 and 11%. With 9% one of four made-up histories of three years
-  out of runs of these weeks told a change that wasn't there.
+- Shift time 1.2%: see truck_shifts.
+- The shakes of wheels and driveshaft 9%, with their speed taken out: see truck_shakes. Roughness of the road, temperature and tire pressure explain
+  nothing of what is left. Weeks beside each other are alike: the wheels' first four were 10% above the middle and the next four 9% below it, the driveshaft
+  the other way round, and nobody knows why. So nine weeks don't say how far they wander in years, and they have a rule of their own, see WANDERS. It was
+  tried on made-up histories of three years that wander as slowly and as far as these weeks allow. In one of ten a change was told with nothing changed, and
+  a third more was told in seven of ten within a year. How it is in earnest shows when there are years of drives.
 Left out, because nothing slow would show: temperatures of the oil and the transmission (5 to 9 F from drive to drive, by how it is driven), fuel while
 idling (19%), charging (the truck sets it by the battery and the cold), the DEF pump (held at 72.5 psi until it can't), DEF for a gallon of fuel (whole
 percents). Compressor, vanes, fresh air and exhaust pressure say the same as the turbo's speed, less clearly: they stay on Engine.
@@ -34,6 +36,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from datetime import date, timedelta
 import math
+import re
 from statistics import median
 
 from openpilot.starpilot.galaxy.cold_starts import LONGEST_STAND, starts
@@ -48,13 +51,25 @@ LINES = {'oil': (.8, .12, 2), 'coolant': (1.0, .6, 1), 'warmup': (.005, .003, 3)
          'turbo': (.5, .16, 2), 'cooler': (1.0, .9, 1), 'rail': (40, 35, 0), 'filter': (.03, .027, 3), 'cleanings': (20, 30, 0),
          'line': (1.0, .2, 1), 'converter': (1.5, .3, 1), 'shifting': (.01, .006, 3),
          'battery': (.1, .07, 2), 'wheels': (.3, .5, 2), 'shaft': (10, 16, 1)}
+# These wander by themselves for weeks, however many drives there are, and nobody knows yet how far over the years. So for them a change also has to be this
+# part of what it was before, their scatter is measured on longer stretches too, nothing is compared before these are known, and only "more" is told: less is
+# never wear. Before and after an entry in the Service log both are, and these few weeks wander less.
+WANDERS, WANDERS_AROUND = {'wheels': .35, 'shaft': .35}, .25
+STRETCHES, MIN_STEPS, WANDER_DAYS = (4, 8, 13), 4, 39 * 7  # in weeks; of them
 # An entry in the Service log with one of these names starts a line anew, as on Engine: a new part isn't compared with the old one. The page names the first.
 # Not "Coolant": that is a usual job in the Service log, and new coolant doesn't change how warm the engine gets.
 ENTRIES = {'oil': ('Oil pressure',), 'coolant': ('Thermostat',), 'warmup': ('Fuel to warm up',), 'economy': ('Mpg at speed',), 'turbo': ('Turbo speed',),
            'cooler': ('Charge cooler',), 'rail': ('Injection',), 'filter': ('Exhaust filter', 'Exhaust filter, empty'),
            'cleanings': ('Exhaust filter', 'Between cleanings'), 'line': ('Transmission', 'Transmission pressure'),
            'converter': ('Converter', 'Converter slip'), 'battery': ('Battery', 'Battery before charging'), 'shifting': ('Transmission', 'Shift time'),
-           'wheels': ('Tires balanced', 'New tires', 'Wheel shake'), 'shaft': ('Driveshaft', 'U-joints', 'Driveshaft shake')}
+           'wheels': ('Tires balanced', 'Wheel shake'), 'shaft': ('Driveshaft', 'Driveshaft shake')}
+# For some also whatever has such words in it, as people write them. Not when it was only looked at or greased.
+SHAFT = r'\bdrive[ -]?shafts?\b|\bu[ -]?joints?\b|\buniversal joints?\b'
+WORDS = {'wheels': rf'(?:(?=.*\b(?:tires?|wheels?)\b)|(?!.*(?:{SHAFT}))).*\b(?:re)?balanc(?:e|ed|ing)\b|.*\bnew tires\b|.*\btires replaced\b',
+         'shaft': rf'.*(?:{SHAFT})',
+         'shifting': r'(?=.*\btrans(?:mission)?\b).*\b(?:fluid|filters?|new|(?:servic|flush|rebuil|replac|repair|overhaul)\w*)\b'}
+LOOKED, DONE = r'\b(?:check|inspect|greas|lub)', r'\b(?:new|(?:balanc|servic|flush|rebuil|replac|repair|chang)\w*)\b'
+ROTATED = r'\brotat(?:e|ed|ion|ing)\b'  # puts other wheels near the comma. The wheels' line goes on and names the last one
 OIL_PER_F, SAME_OIL_F, OIL_FAST, SAME_FAST, FAST_MILES = .022, 190, .8, .5, 1.0
 COOLANT_PER_F, SAME_OUTSIDE_F = .09, 45
 WARMUP_PER_MPH, SAME_MPH = .0005, 40
@@ -237,6 +252,24 @@ def week_scatter(points) -> float:
   return median(steps) * 1.4826 / math.sqrt(2) if len(steps) >= 5 else 0.0
 
 
+def stretch_scatter(*parts: list[tuple]) -> float:
+  """What week_scatter would be if weeks beside each other were no more alike than others: out of how much the middles of longer stretches differ from the next
+  one. Without the largest step, that may be a real change. parts: from before and after a repair, between them there is no step."""
+  found = 0.0
+  for weeks in STRETCHES:
+    steps: list[float] = []
+    for points in parts:
+      groups: dict[int, list[float]] = {}
+      for day, value, *_ in points:
+        groups.setdefault((day - points[0][0]).days // (7 * weeks), []).append(value)
+      middles = [median(own) for _, own in sorted(groups.items()) if len(own) >= 3]
+      steps += [abs(after - before) for before, after in zip(middles, middles[1:], strict=False)]
+    steps = sorted(steps)[:-1]
+    if len(steps) >= MIN_STEPS:
+      found = max(found, math.sqrt(sum(step * step for step in steps) / len(steps) / 2 * weeks))
+  return found
+
+
 def chance(one, other, week) -> float:
   """What the middles of two stretches can differ by with nothing changed."""
   return CERTAIN * week * math.sqrt(1 / _weeks(one) + 1 / _weeks(other))
@@ -248,13 +281,13 @@ def windows(begin: date, now: date) -> tuple[date, date]:
   return begin + timedelta(days=min(FIRST_DAYS, third)), now - timedelta(days=min(LAST_DAYS, third))
 
 
-def differ(one: list[tuple], other: list[tuple], least: float, week: float, unsure: float) -> dict:
-  """Two stretches of drives: their middles, and how much it takes until neither chance nor the weather can make the difference."""
+def differ(one: list[tuple], other: list[tuple], least: float, week: float, unsure: float, wanders: float = 0.0) -> dict:
+  """Two stretches of drives: their middles, and how much it takes until neither chance nor the weather can make the difference. wanders: see WANDERS."""
   outside = [[point[2] for point in own if point[2] is not None] for own in (one, other)]
   warmer = median(outside[1]) - median(outside[0]) if all(outside) else 0.0
   by_chance, by_weather = chance(one, other, week), abs(warmer) * unsure if warmer else 0.0
   before, now = median(point[1] for point in one), median(point[1] for point in other)
-  takes = max(least, by_chance + by_weather)
+  takes = max(least, by_chance + by_weather, wanders * before)
   return {'before': before, 'now': now, 'change': now - before, 'takes': takes, 'warmer': warmer, 'weather': by_weather > by_chance,
           'verdict': 'same' if abs(now - before) < takes else 'more' if now > before else 'less'}
 
@@ -263,12 +296,13 @@ def enough(own: list[tuple], needed: int = MIN_VALUES) -> bool:
   return len(own) >= needed and _weeks(own) >= MIN_WEEKS
 
 
-def sides(points: list[tuple], now: date, least: float, week: float, unsure: float, needed: int = MIN_VALUES) -> tuple[list[tuple], list[tuple]]:
+def sides(points: list[tuple], now: date, least: float, week: float, unsure: float, needed: int = MIN_VALUES,
+          wanders: float = 0.0) -> tuple[list[tuple], list[tuple]]:
   """The first drives and the last ones. What was told different when it was new is none of the first ones, however long ago that is. Else a fault of the
   first months would be most of them after a year or two, and "no change" again. points: with the weather taken out."""
   if not points:
     return [], []
-  days, begin, counts = [point[0] for point in points], points[0][0], [True] * len(points)
+  days, begin, counts, changed = [point[0] for point in points], points[0][0], [True] * len(points), ('more',) if wanders else ('more', 'less')
 
   def two(at: date):
     until, since = windows(begin, at)
@@ -278,21 +312,25 @@ def sides(points: list[tuple], now: date, least: float, week: float, unsure: flo
   # Later looks can't change any more which drives are the first ones.
   for number in range(1, (min((now - begin).days, FIRST_DAYS + LAST_DAYS + LOOK_DAYS) - 1) // LOOK_DAYS + 1):
     first, last = two(begin + timedelta(days=number * LOOK_DAYS))
-    if enough(first, needed) and enough(points[last], needed) and differ(first, points[last], least, week, unsure)['verdict'] != 'same':
+    if enough(first, needed) and enough(points[last], needed) and differ(first, points[last], least, week, unsure, wanders)['verdict'] in changed:
       counts[last] = [False] * (last.stop - last.start)
   first, last = two(now)
   return first, points[last]
 
 
-def lasting(points: list[tuple], first: list[tuple], last: list[tuple], least: float, scatter: float, size: float) -> float | None:
+def lasting(points: list[tuple], first: list[tuple], last: list[tuple], least: float, scatter: float, size: float, wanders: float = 0.0,
+            earlier: list[tuple] = (), now: date | None = None) -> float | None:
   """How large a change has to be that the page would tell, if it had been there in all of the last drives: tried with these drives, up and down.
-  points: as they are, with the weather in them."""
+  points: as they are, with the weather in them. wanders: see WANDERS, and earlier: the drives before an entry in the Service log that count for it."""
   since, before, after = last[0][0], {point[0] for point in first}, last[-1][0]
 
   def told(by: float) -> bool:
     same, _, unsure = as_if([(day, value + by, *more) if day >= since else (day, value, *more) for day, value, *more in points])
     one, other = [point for point in same if point[0] in before], [point for point in same if since <= point[0] <= after]
-    return bool(one and other) and differ(one, other, least, max(scatter, week_scatter(same)), unsure)['verdict'] == ('more' if by > 0 else 'less')
+    week = max(scatter, week_scatter(same), stretch_scatter(earlier, same) if wanders else 0.0)
+    if wanders:  # the change itself makes this scatter larger, and with it other drives can be the first ones
+      one, other = sides(same, now, least, week, unsure, wanders=wanders)
+    return bool(one and other) and differ(one, other, least, week, unsure, wanders)['verdict'] == ('more' if by > 0 else 'less')
 
   for _ in range(TRIES):
     if told(size) and told(-size):
@@ -342,7 +380,7 @@ def dots(points, step, digits) -> list[list]:
   return result
 
 
-def around(points, day: date, least: float, week: float, unsure: float) -> list | None:
+def around(points, day: date, least: float, week: float, unsure: float, wanders: float = 0.0) -> list | None:
   """Before and after some work on the truck: the middles of up to sixty days on both sides, and whether chance and the weather can't make the difference."""
   days = [point[0] for point in points]
   place = bisect_left(days, day)  # the day itself counts as after
@@ -350,7 +388,7 @@ def around(points, day: date, least: float, week: float, unsure: float) -> list 
   after = [point for point in points[place:] if (point[0] - day).days <= AROUND_DAYS]
   if not enough(before) or not enough(after):
     return None
-  found = differ(before, after, least, week, unsure)
+  found = differ(before, after, least, week, unsure, wanders)
   return [found['before'], found['now'], found['verdict'] != 'same']
 
 
@@ -362,37 +400,55 @@ def usual(points, found: dict | None, week: float, step: str) -> list[float]:
 
 
 def begun_anew(name: str, work: list[dict]) -> dict | None:
-  """The newest work on the truck that is called like the line."""
-  own = {_same(entry) for entry in ENTRIES[name]}
-  return max((mark for mark in work if _same(mark['name']) in own), key=lambda mark: mark['day'], default=None)
+  """The newest work on the truck that is called like the line, or has its words."""
+  own, words = {_same(entry) for entry in ENTRIES[name]}, WORDS.get(name)
+
+  def counts(called: str) -> bool:
+    return called in own or words is not None and bool(re.match(words, called)) and not (re.search(LOOKED, called) and not re.search(DONE, called))
+  return max((mark for mark in work if counts(_same(mark['name']))), key=lambda mark: mark['day'], default=None)
+
+
+def rotated(work: list[dict]) -> str | None:
+  """The day the tires were rotated last."""
+  newest = max((mark['day'] for mark in work if re.search(ROTATED, _same(mark['name']))), default=None)
+  return newest and newest.isoformat()
 
 
 def line(name: str, points: list[tuple], step: str, work: list[dict], driven: list[date], marks: list[dict]) -> dict:
   """driven: the day of each drive, the last one is today for this page. work: all there is, marks: what the page shows of it."""
-  least, scatter, digits = LINES[name]
+  (least, scatter, digits), wanders = LINES[name], WANDERS.get(name, 0.0)
   needed, now = FEW.get(name, MIN_VALUES), driven[-1]
   same, slope, unsure = as_if(points)
   anew = begun_anew(name, work)
   if anew is not None and not (points and points[0][0] <= anew['day']):  # nothing was compared before it
     anew = None
   alike = [point for point in same if anew is None or point[0] > anew['day']]
-  week = max(scatter, week_scatter(alike))
-  first, last = sides(alike, now, least, week, unsure, needed)
+  # Right before a repair it often was the fault, and not how it wanders
+  earlier = [] if anew is None or not wanders else [point for point in same if (anew['day'] - point[0]).days > 7 * STRETCHES[-1]]
+  near = max(scatter, week_scatter(alike))
+  week = max(near, stretch_scatter(earlier, alike)) if wanders else near
+  first, last = sides(alike, now, least, week, unsure, needed, wanders)
   quiet = bool(points) and (silent(points, driven, windows(driven[0], now)[1]) if anew is None else silent_since(anew['day'], points, driven))
-  state = 'silent' if quiet else 'early' if not enough(first, needed) else 'few' if not enough(last, needed) else 'compared'
-  found = differ(first, last, least, week, unsure) if state == 'compared' else None
+  known = points[0][0] + timedelta(days=WANDER_DAYS) if wanders and points else now  # how far it wanders
+  state = 'silent' if quiet else 'early' if now < known or not enough(first, needed) else 'few' if not enough(last, needed) else 'compared'
+  found = differ(first, last, least, week, unsure, wanders) if state == 'compared' else None
+  if found and wanders and found['verdict'] == 'less':
+    found['verdict'] = 'same'
   number = lambda value: None if value is None else round(value, digits + 1)  # noqa: E731
   span = lambda own: {'from': own[0][0].isoformat(), 'until': own[-1][0].isoformat(), 'drives': len(own)}  # noqa: E731
-  shows = found and (lasting([point for point in points if anew is None or point[0] > anew['day']], first, last, least, scatter, ROOM * found['takes'])
+  shows = found and (lasting([point for point in points if anew is None or point[0] > anew['day']], first, last, least, scatter, ROOM * found['takes'],
+                             wanders, earlier, now)
                      if found['takes'] < math.inf else None)
   return {'id': name, 'drives': len(alike), 'step': step, 'state': state, 'dots': dots(same, step, digits + 1),
-          'newest': points[-1][0].isoformat() if points else None, 'anew': anew and {'day': anew['day'].isoformat(), 'miles': anew['miles']},
+          'newest': points[-1][0].isoformat() if points else None,
+          'anew': anew and {'day': anew['day'].isoformat(), 'name': anew['name'], 'miles': anew['miles']}, 'known': known.isoformat() if now < known else None,
           'usual': [*map(number, usual(alike or same, found, week, step))] if points else None,
           'perDegree': slope or None,
           'compared': found and {key: number(found[key]) for key in ('before', 'now', 'change')} |
           {'takes': number(found['takes']) if found['takes'] < math.inf else None, 'shows': number(shows), 'verdict': found['verdict'],
            'weather': found['weather'], 'warmer': round(found['warmer']), 'first': span(first), 'last': span(last)},
-          'around': [None if (item := around(same, mark['day'], least, week, unsure)) is None else [*map(number, item[:2]), item[2]] for mark in marks]}
+          'around': [None if (item := around(same, mark['day'], least, near, unsure, WANDERS_AROUND if wanders else 0.0)) is None else
+                     [*map(number, item[:2]), item[2]] for mark in marks]}
 
 
 def racing(trips: list[dict]) -> dict | None:
@@ -441,5 +497,5 @@ def overview(trips: list[dict], work: list[dict], cold_f: float, today: date | N
   known = [trip['odometer'] for trip in trips if trip['odometer'] is not None]
   return {'from': driven[0].isoformat(), 'until': driven[-1].isoformat(), 'miles': [min(known), max(known)] if known else None, 'drives': len(trips),
           'step': step, 'work': [mark | {'day': mark['day'].isoformat()} for mark in marks],
-          'lines': [line(name, found[name], step, work, driven, marks) for name in LINES], 'racing': racing(trips),
+          'lines': [line(name, found[name], step, work, driven, marks) for name in LINES], 'racing': racing(trips), 'rotated': rotated(work),
           'limits': {'outside': SAME_OUTSIDE_F, 'oil': SAME_OIL_F, 'stand': SAME_STAND_HOURS, 'around': AROUND_DAYS}}

@@ -1,25 +1,25 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { NAMES, Strip, TrendsPage, TrendsView, about, age, apart, axis, honest, place, raced, shown, strip, title, told, validTrends } from "../web/js/trends.js"
+import { NAMES, Strip, TrendsPage, TrendsView, about, age, apart, axis, honest, place, raced, shown, strip, title, told, validTrends, what } from "../web/js/trends.js"
 
 const VALUE = { oil: 87.3, coolant: 191.2, warmup: .2104, economy: 20.1, turbo: 94.83, cooler: 88.9, rail: 371, filter: .561, cleanings: 292, line: 158.4, converter: 5.1, shifting: .497, battery: 11.55, wheels: 3.58, shaft: 142.9 }
 const day = (from, number) => new Date(Date.parse(from + "T00:00:00Z") + number * 86400000).toISOString().slice(0, 10)
 const FROM = "2026-10-31"
 const span = (from, until) => ({ from, until, drives: 27 })
-const line = (id, count, step = "week", changes = {}, compared = {}) => ({ id, drives: count * 8, step, state: changes.state ?? (changes.compared === null ? "early" : "compared"), anew: null, newest: count ? day(FROM, count * 7) : null, perDegree: null, usual: count ? [VALUE[id] * .99, VALUE[id] * 1.01] : null,
+const line = (id, count, step = "week", changes = {}, compared = {}) => ({ id, drives: count * 8, step, state: changes.state ?? (changes.compared === null ? "early" : "compared"), anew: null, known: null, newest: count ? day(FROM, count * 7) : null, perDegree: null, usual: count ? [VALUE[id] * .99, VALUE[id] * 1.01] : null,
   dots: Array.from({ length: count }, (_, index) => [day(FROM, index * (step === "week" ? 7 : 30)), 148500 + index * 120, VALUE[id] * (1 + .004 * (index % 5 - 2)), index % 7 ? 9 : 1]),
   compared: { before: VALUE[id], now: VALUE[id] * 1.001, change: VALUE[id] * .001, takes: VALUE[id] * .008, shows: VALUE[id] * .012, verdict: "same", weather: false, warmer: -9, first: span(FROM, "2026-11-16"), last: span("2026-12-02", "2026-12-18"), ...compared }, around: [], ...changes })
-const body = (changes = {}, lines = Object.keys(VALUE).map(id => line(id, 7))) => ({ from: FROM, until: "2026-12-18", miles: [148499, 149338], drives: 93, step: "week", work: [], racing: { times: 0, shifts: 2724, newest: null }, lines, limits: { outside: 45, oil: 190, stand: 24, around: 60 }, ...changes })
+const body = (changes = {}, lines = Object.keys(VALUE).map(id => line(id, 7))) => ({ from: FROM, until: "2026-12-18", miles: [148499, 149338], drives: 93, step: "week", work: [], racing: { times: 0, shifts: 2724, newest: null }, rotated: null, lines, limits: { outside: 45, oil: 190, stand: 24, around: 60 }, ...changes })
 const work = [{ day: "2027-06-01", name: "Engine oil and filter", miles: 153000 }, { day: "2028-02-10", name: "New batteries", miles: null }]
 const years = (changes = {}) => body({ until: "2029-10-31", miles: [148499, 162000], drives: 1500, step: "month", work, ...changes },
   Object.keys(VALUE).map(id => line(id, 36, "month", { around: [[VALUE[id], VALUE[id] * 1.03, true], null] }, { first: span(FROM, "2027-10-31"), last: span("2029-08-01", "2029-10-31") })))
 const answer = (trends = body(), changes = {}) => ({ schemaVersion: 1, state: "ready", pending: 0, since: FROM, until: trends?.until ?? FROM, trends, ...changes })
 
 const unknown = { compared: null, dots: [], usual: null, newest: null, drives: 0 }
-for (const good of [body(), years(), body({ miles: null }), body({ racing: null }), body({ racing: { times: 2, shifts: 30, newest: "2026-12-14" } }), body({}, [line("oil", 0, "week", unknown)]), body({}, [line("turbo", 2, "week", { compared: null })]), body({}, [line("oil", 3, "week", {}, { shows: null, takes: null })]), body({}, [line("oil", 3, "week", { compared: null, state: "silent" })]), body({}, [line("oil", 3, "week", { anew: { day: "2026-11-20", miles: null } })]), null])
+for (const good of [body(), years(), body({ miles: null }), body({ racing: null }), body({ racing: { times: 2, shifts: 30, newest: "2026-12-14" } }), body({}, [line("oil", 0, "week", unknown)]), body({}, [line("turbo", 2, "week", { compared: null })]), body({}, [line("oil", 3, "week", {}, { shows: null, takes: null })]), body({}, [line("oil", 3, "week", { compared: null, state: "silent" })]), body({}, [line("oil", 3, "week", { anew: { day: "2026-11-20", name: "Battery", miles: null } })]), body({ rotated: "2026-11-20" }, [line("wheels", 3, "week", { compared: null, known: "2027-07-31" })]), null])
   assert.equal(validTrends(answer(good)), true)
 for (const broken of [body({}, [line("oil", 3, "week", { id: "tires" })]), body({}, [line("oil", 3, "week", { dots: [["2026-11-01", 1, "2", 3]] })]), body({}, [line("oil", 3, "week", { usual: null })]), body({}, [line("oil", 3, "week", { state: "silent" })]), body({}, [line("oil", 3, "week", { compared: null, state: "compared" })]), body({}, [line("oil", 3, "week", { anew: {} })]), body({}, [line("oil", 3, "week", { around: [null] })]),
-  years({ work: [] }), body({ racing: undefined }), body({ racing: { times: "0", shifts: 3, newest: null } }), body({ racing: { times: null, shifts: 3, newest: null } }), body({ from: null }), body({}, [line("oil", 3, "week", { dots: null })]), body({}, [line("oil", 3, "week", { dots: [["yesterday", 1, 2, 3]] })]), body({ limits: {} })]) assert.equal(validTrends(answer(broken)), false)
+  years({ work: [] }), body({ rotated: undefined }), body({ rotated: "Nov 20" }), body({}, [line("wheels", 3, "week", { known: 9 })]), body({}, [line("wheels", 3, "week", { anew: { day: "2026-11-20", miles: null } })]), body({ racing: undefined }), body({ racing: { times: "0", shifts: 3, newest: null } }), body({ racing: { times: null, shifts: 3, newest: null } }), body({ from: null }), body({}, [line("oil", 3, "week", { dots: null })]), body({}, [line("oil", 3, "week", { dots: [["yesterday", 1, 2, 3]] })]), body({ limits: {} })]) assert.equal(validTrends(answer(broken)), false)
 
 // Words
 assert.deepEqual(body().lines.map(item => shown(item, VALUE[item.id])), ["100.0", "191.2", "0.210", "20.1", "94,800", "88.9", "371", "0.56", "292", "158", "5.1", "0.50", "11.6", "100", "100"])
@@ -38,20 +38,37 @@ assert.equal(raced(body(), false), "The engine raced between two gears 0 times i
 assert.equal(raced(body({ racing: { times: 1, shifts: 2724, newest: "2026-12-14" } }), false), "The engine raced between two gears once in 2,724 upshifts, by 200 rpm or more. The last time: Dec 14.")
 assert.deepEqual([raced(body({ racing: null }), false), raced(body({ racing: { times: 0, shifts: 0, newest: null } }), false)], ["", ""])
 // Nobody may think that this line watches the steering.
-assert.match(NAMES.wheels.what(), /Death wobble can't be seen here/)
+assert.match(what(line("wheels", 7), body()), /Death wobble can't be seen here\.$/)
+// Nor that the joints are fine, or that a few percent more are something.
+assert.match(what(line("shaft", 7), body()), /A worn U-joint can shake twice a turn\. That can't be seen here, so this line says nothing about the joints\.$/)
+for (const id of ["wheels", "shaft"]) assert.match(what(line(id, 7), body()), /It wanders by 10 to 20% for weeks with nothing done to the truck\./)
+const entry = { day: "2026-11-20", name: "Tires rotated and balanced", miles: 148800 }
+for (const id of ["oil", "wheels", "shaft"]) assert.deepEqual([{}, { anew: entry }, { compared: null }, { compared: null, anew: entry }].map(changes => what(line(id, 7, "week", changes), body()).match(/in percent of ([^.]+)\./)[1]),
+  ["the first months", "what it was right after Nov 20", "the middle so far", "the middle so far"])
+// They wait until it is known how far they wander, and then only more is told.
+const waiting = line("wheels", 7, "week", { compared: null, known: "2027-07-31" }), rotation = " No tire rotation is in the Service log. One can move this line."
+assert.equal(told(waiting, body()), "compared from Jul 31 on")
+assert.equal(about(waiting, body()), "A change is told from Jul 31 on, after nine months: until then nobody knows how far it wanders by itself. An entry “Tires balanced” in the Service log would start this line anew." + rotation)
+assert.equal(told(line("wheels", 7), body()), "no rise, 2% would show")
+assert.match(about(line("wheels", 7), body()), / Less than 1% more can be chance\. 2% more in all drives since Dec 2 would show\. An entry “Tires balanced”/)
+// The last rotation always stands there, the year with it when it is long ago.
+for (const [rotated, day] of [["2026-11-20", "Nov 20"], ["2025-11-20", "Nov 2025"]]) for (const own of [waiting, line("wheels", 7), line("wheels", 7, "week", { state: "silent", compared: null })])
+  assert.ok(about(own, body({ rotated })).endsWith(` Tires last rotated ${day}: that puts other wheels near the comma and can move this line.`))
+assert.doesNotMatch(about(line("shaft", 7), body({ rotated: "2026-11-20" })), /rotat/)
 assert.equal(told(line("turbo", 7, "week", {}, { verdict: "more", change: 1.24 }), body()), "1,200 rpm faster than in the first weeks")
 assert.equal(told(line("battery", 7, "week", {}, { verdict: "less", change: -.4 }), years()), "0.4 V lower than in the first year")
 assert.equal(told(line("oil", 7, "week", {}, { shows: null }), body()), "the weather hides any change so far")
 assert.deepEqual([told(line("oil", 0, "week", unknown), body()), told(line("oil", 1, "week", { compared: null }), body()), told(line("cleanings", 1, "week", { compared: null, drives: 1 }), body())], ["nothing yet", "not enough yet, 8 drives", "not enough yet, 1 time"])
 const mute = (id, newest = "2027-08-26") => line(id, 7, "month", { state: "silent", compared: null, newest })
 assert.deepEqual([told(mute("turbo"), years()), told(mute("turbo", "2026-11-26"), body())], ["no value since Aug 2027", "no value since Nov 26"])
-assert.equal(about(mute("turbo"), years()), "No drive since then has this value, so nothing can be said about today.")
+assert.equal(about(mute("turbo"), years()), "No drive since then has this value, so nothing can be said about today. An entry “Turbo speed” in the Service log would start this line anew.")
 assert.equal(told(line("filter", 7, "week", { state: "few", compared: null }), body()), "too few lately to compare")
-const anew = { day: "2028-11-20", miles: 157000 }
+const anew = { day: "2028-11-20", name: "New batteries", miles: 157000 }
 assert.equal(told(line("battery", 7, "month", { state: "early", compared: null, anew, drives: 5 }), years()), "begun anew Nov 2028, 5 drives")
 assert.equal(told(line("battery", 7, "month", { anew }, { verdict: "less", change: -.4 }), years()), "0.4 V lower than right after Nov 2028")
-assert.match(about(line("battery", 7, "month", { anew }), years()), / From Nov 2028 on, the entry in the Service log\.$/)
-assert.match(about(line("battery", 7, "month", {}, { verdict: "less", change: -.4 }), years()), / After a repair, an entry “Battery” in the Service log starts this line anew\.$/)
+assert.match(about(line("battery", 7, "month", { anew }), years()), / It counts from Nov 2028 on: “New batteries” in the Service log\.$/)
+assert.match(about(line("battery", 7, "month", { state: "early", compared: null, anew }), years()), /^It takes at least five drives .* It counts from Nov 2028 on: “New batteries” in the Service log\.$/)
+assert.match(about(line("battery", 7, "month", {}, { verdict: "less", change: -.4 }), years()), / An entry “Battery” in the Service log would start this line anew\.$/)
 assert.equal(title(body()), "No change that shows")
 assert.equal(title(body({}, [mute("turbo"), line("oil", 7)])), "No change that shows")  // only of the others
 assert.equal(title(body({}, [mute("turbo"), line("oil", 7, "week", { compared: null })])), "Nothing to compare")
@@ -60,12 +77,12 @@ assert.equal(title(body({}, [line("oil", 7, "week", { compared: null })])), "Too
 assert.deepEqual([age(body()), age(body({ until: "2027-05-01" })), age(years()), age(body({ until: "2029-05-15" }))], ["7 weeks", "6 months", "3 years", "2.5 years"])
 assert.match(honest(body()), /^7 weeks are little: only larger changes would show/)
 assert.match(honest(years()), /against the first year, with the weather taken out/)
-assert.equal(about(line("turbo", 7), body()), "Dec 2 to Dec 18: 94,900 rpm. Oct 31 to Nov 16: 94,800 rpm. 27 and 27 drives. Less than 800 rpm can be chance. 1,200 rpm in all drives since Dec 2 would show.")
-assert.match(about(line("turbo", 7, "week", { perDegree: .004 }, { weather: true }), body()), /can be chance or the weather, it was 9 °F colder\. 1,200 rpm in all drives since Dec 2 would show\. It follows the weather, that is taken out\.$/)
+assert.equal(about(line("turbo", 7), body()), "Dec 2 to Dec 18: 94,900 rpm. Oct 31 to Nov 16: 94,800 rpm. 27 and 27 drives. Less than 800 rpm can be chance. 1,200 rpm in all drives since Dec 2 would show. An entry “Turbo speed” in the Service log would start this line anew.")
+assert.match(about(line("turbo", 7, "week", { perDegree: .004 }, { weather: true }), body()), /can be chance or the weather, it was 9 °F colder\. 1,200 rpm in all drives since Dec 2 would show\. It follows the weather, that is taken out\. An entry/)
 assert.match(about(line("turbo", 36), years()), /^Dec 2026: /)
 for (const id of Object.keys(VALUE)) for (const trends of [body(), years()]) for (const verdict of ["same", "more", "less"]) {
   const own = line(id, 7, "week", {}, { verdict })
-  assert.doesNotMatch(told(own, trends) + about(own, trends) + NAMES[id].what(trends.limits), /undefined|null|NaN|—|=>|true|false/)
+  assert.doesNotMatch(told(own, trends) + about(own, trends) + what(own, trends), /undefined|null|NaN|—|=>|true|false/)
 }
 
 // Strips: every dot inside the frame, the same day at the same place in all of them, gaps stay gaps.

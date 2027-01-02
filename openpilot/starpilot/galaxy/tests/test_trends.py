@@ -6,12 +6,12 @@ import json
 import math
 from pathlib import Path
 import random
-import re
 import unittest
+from unittest import mock
 
 from openpilot.starpilot.galaxy import trends
 from openpilot.starpilot.galaxy.tests.test_truck_pages import line as drive, ready
-from openpilot.starpilot.galaxy.trends import (ENTRIES, LINES, around, dots, in_order, overview, parse_rise, silent, slim, step_of, values, weather,
+from openpilot.starpilot.galaxy.trends import (ENTRIES, LINES, WANDERS, around, dots, in_order, overview, parse_rise, silent, slim, step_of, values, weather,
                                                week_scatter, windows)
 from openpilot.starpilot.galaxy.truck_pages import COLD_COOLANT_F
 
@@ -90,7 +90,7 @@ class CompareTest(unittest.TestCase):
   def test_just_under_and_just_over_what_it_takes(self):
     """Three quiet years of each line, and how much a change has to be: the least worth a word, or what two such stretches differ by chance."""
     takes = {'oil': .8, 'coolant': 1.0, 'warmup': .005, 'economy': .51, 'turbo': .5, 'cooler': 1.0, 'rail': 40, 'filter': .03, 'line': 1.0, 'converter': 1.5,
-             'battery': .1, 'shifting': .01, 'wheels': .5, 'shaft': 16}
+             'battery': .1, 'shifting': .01}  # the two that wander have a test of their own
     for name, size in takes.items():
       quiet = lambda at, by, scatter=size / 1000, name=name: line(made(1095, lambda day: by * (day >= at), scatter=scatter, level=300), name)  # noqa: E731
       self.assertAlmostEqual(quiet(0, 0)['compared']['takes'], size, delta=size * .03, msg=name)
@@ -122,6 +122,13 @@ class CompareTest(unittest.TestCase):
     shows = [line(made(days))['compared']['shows'] for days in (48, 120, 500)]
     self.assertGreater(shows[0], shows[1])
     self.assertGreater(shows[1], shows[2])
+
+  def test_how_much_the_weeks_of_each_line_can_differ_by_chance(self):
+    """Two against two weeks. For shift time that is more than the least change worth a word."""
+    points = [(START + timedelta(days=number), .5, None, None) for number in range(13)]
+    for name, takes in (('shifting', .0198), ('wheels', 1.65), ('shaft', 52.8), ('cooler', 2.97)):
+      least, week, _ = LINES[name]
+      self.assertAlmostEqual(trends.differ(points, points, least, week, 0.0)['takes'], takes, places=4, msg=name)
 
   def test_too_little_says_nothing(self):
     for points, until in (([], 10), (made(20), None), ([(START, 100.0, 50.0, None)] * 40, None), (made(400, every=50), None)):
@@ -188,18 +195,13 @@ class AnewTest(unittest.TestCase):
   def entry(self, day, name='charge COOLER'):
     return [{'day': START + timedelta(days=day), 'name': name, 'miles': 120_000.0}]
 
-  def test_the_page_names_the_entry_that_counts(self):
-    page = (Path(trends.__file__).parent / 'web/js/trends.js').read_text()
-    named = dict(re.findall(r'^  (\w+): \{ name: "[^"]+", entry: "([^"]+)"', page, re.M))
-    self.assertEqual(named, {name: names[0] for name, names in ENTRIES.items()})
-    self.assertEqual(list(named), list(LINES))
-
   def test_an_entry_with_the_name_of_the_line(self):
     """A new part, five points better: only compared with itself, and when it gets worse that is told."""
     points = made(1000, lambda at: 5.0 * (at >= 600) - 4.0 * (at >= 850))
     self.assertEqual(told(points), 'same')
     found = line(points, work=self.entry(600))
-    self.assertEqual((found['compared']['verdict'], found['anew']), ('less', {'day': (START + timedelta(days=600)).isoformat(), 'miles': 120_000.0}))
+    self.assertEqual((found['compared']['verdict'], found['anew']),
+                     ('less', {'day': (START + timedelta(days=600)).isoformat(), 'name': 'charge COOLER', 'miles': 120_000.0}))
     self.assertGreater(found['compared']['first']['from'], found['anew']['day'])
     self.assertAlmostEqual(found['compared']['before'], 105, delta=.6)
     self.assertEqual(len(found['dots']), 33)  # what was before it stays on the page
@@ -228,6 +230,109 @@ class AnewTest(unittest.TestCase):
     source = Path(trends.__file__).with_name('web').joinpath('js/trends.js').read_text()
     for name, entries in ENTRIES.items():
       self.assertRegex(source, rf'\n  {name}: {{ name: "[^"]+", entry: "{entries[0]}"', name)
+
+
+  def test_an_entry_as_people_write_it(self):
+    """What was done begins the line anew, whatever else stands there. Not what was only looked at, and nothing for the other lines."""
+    lines = {
+      'wheels': ('Tires balanced', 'New tires', '4 new tires', 'Tires replaced', 'Wheel shake', 'Tire balance', 'Wheels balanced', 'Rebalanced front left',
+                 'Tires rotated and balanced', 'Balancing', 'Tires and driveshaft balanced'),
+      'shaft': ('Driveshaft', 'U-joints', 'Driveshaft shake', 'U-joint', 'U joint, rear', 'Ujoints replaced', 'Drive shaft balanced', 'New universal joint',
+                'U-joints greased, rear one replaced'),
+      'shifting': ('Transmission', 'Shift time', 'Transmission fluid and filters', 'Transmission service', 'Trans fluid', 'Replaced transmission',
+                   'New filters for the transmission', 'Transmission rebuilt')}
+    for name, entries in lines.items():
+      for entry in entries:
+        others = {other for other in WANDERS | {'shifting': 0} if trends.begun_anew(other, self.entry(1, entry.upper()))}
+        self.assertEqual(others, {'wheels', 'shaft'} if entry == 'Tires and driveshaft balanced' else {name}, entry)
+    for entry in ('Tires rotated', 'Rotation', 'U-joints greased', 'Lubed the driveshaft', 'Driveshaft checked', 'Transmission fluid checked', 'Brake fluid',
+                  'Transfer case fluid', 'Harmonic balancer', 'Tire pressure', 'New tire sensors', 'Transmission temperature', 'Joint', 'Shafts', ''):
+      for name in ('wheels', 'shaft', 'shifting'):
+        self.assertIsNone(trends.begun_anew(name, self.entry(1, entry)), (entry, name))
+
+  def test_a_rotation_is_named_and_begins_nothing(self):
+    work = [*self.entry(20, 'Tires rotated'), *self.entry(40, 'Rotated and balanced the tires'), *self.entry(60, 'New rotors')]
+    answer = page(*[truck(number) for number in range(90)], work=work[:1])
+    self.assertEqual((answer['rotated'], {line['id'] for line in answer['lines'] if line['anew']}), ((START + timedelta(days=20)).isoformat(), set()))
+    answer = page(*[truck(number) for number in range(90)], work=work)
+    self.assertEqual((answer['rotated'], {line['id'] for line in answer['lines'] if line['anew']}), ((START + timedelta(days=40)).isoformat(), {'wheels'}))
+    self.assertIsNone(page(*[truck(number) for number in range(90)], work=work[2:])['rotated'])
+
+
+def wandering(days, kept, offset, seed, scatter=.1, level=3.6):
+  """Seven values a week around an offset that fades slowly: so much of it is left a week later."""
+  chance, points, own = random.Random(seed), [], 0.0
+  for number in range(days):
+    if number % 7 == 0:
+      own = kept * own + offset * math.sqrt(1 - kept * kept) * chance.gauss(0, 1) if number else offset * chance.gauss(0, 1)
+    points.append((START + timedelta(days=number), level * math.exp(own + chance.gauss(0, scatter)), None, None))
+  return points
+
+
+class WandersTest(unittest.TestCase):
+  """The two shakes: nothing is told that can be their own wandering."""
+
+  def jump(self, by, days=700, scatter=0.0, name='wheels', level=3.6):
+    return line(made(days, lambda at: level * by * (at >= 500), scatter=scatter, level=level), name=name)['compared']
+
+  def test_a_third_more_is_needed_and_less_is_no_wear(self):
+    for name, level in (('wheels', 36.0), ('shaft', 1400.0)):  # so large that only the share counts
+      self.assertEqual([self.jump(by, name=name, level=level)['verdict'] for by in (.33, .37, -.37, -.9)], ['same', 'more', 'same', 'same'], name)
+    self.assertEqual(set(WANDERS), {'wheels', 'shaft'})
+
+  def test_nothing_before_it_is_known_how_far_it_wanders(self):
+    jumped = made(300, lambda at: 3.6 * (at >= 150), scatter=.1, level=3.6)
+    found = line([point for point in jumped if (point[0] - START).days < 273], name='wheels', until=272)
+    self.assertEqual((found['state'], found['compared'], found['known']), ('early', None, (START + timedelta(days=273)).isoformat()))
+    found = line(jumped, name='wheels', until=299)
+    self.assertEqual((found['state'], found['compared']['verdict'], found['known']), ('compared', 'more', None))
+    self.assertIsNone(line(jumped[:100])['known'])  # the other lines wait for nothing
+    # An entry in the Service log doesn't make it wait again.
+    work = [{'day': START + timedelta(days=150), 'name': 'Tires balanced', 'miles': None}]
+    self.assertEqual(line(jumped, name='wheels', until=299, work=work)['state'], 'compared')
+
+  def test_what_would_show_is_told(self):
+    for seed in range(20):
+      points = made(700, scatter=.5, level=3.6, seed=seed) if seed < 6 else wandering(360 + 40 * (seed % 5), .9, .12, seed)
+      found = line(points, name='wheels')['compared']
+      since, shows = found['last']['from'], found['shows']
+      raised = [(day, value + shows * (day.isoformat() >= since), *more) for day, value, *more in points]
+      self.assertEqual(told(raised, name='wheels'), 'more', seed)
+      self.assertGreater(shows, .35 * found['before'])
+
+  def test_how_far_it_wanders_is_measured(self):
+    """Of weeks that know nothing of each other the longer stretches say the same as the weeks. Of slow ones they say more, and one step changes nothing."""
+    alone, slow = ([trends.stretch_scatter(own) / week_scatter(own) for own in (wandering(1000, kept, .15, seed) for seed in range(20))] for kept in (0.0, .9))
+    self.assertLess(sorted(alone)[10], 1.5)
+    self.assertGreater(sorted(slow)[10], 3)
+    points = wandering(1000, 0.0, .15, 1)
+    stepped = [(day, value * (1.6 if (day - START).days >= 500 else 1), *more) for day, value, *more in points]
+    self.assertLess(trends.stretch_scatter(stepped) / trends.stretch_scatter(points), 1.7)
+    self.assertEqual([trends.stretch_scatter(wandering(days, .9, .15, 1)) > 0 for days in (0, 130, 180)], [False, False, True])
+
+  def test_what_was_repaired_is_no_wandering(self):
+    """Sixty percent more for twelve weeks, then balanced: how much would show after that is as if it never had been."""
+    day = START + timedelta(days=400)
+    found = []
+    for by in (0.0, .6):
+      points = [(at, value * (1 + by * (316 <= (at - START).days < 400)), *more) for at, value, *more in wandering(560, 0.0, .05, 3)]
+      found.append(line(points, name='wheels', work=[{'day': day, 'name': 'Tires balanced', 'miles': None}])['compared'])
+    self.assertEqual([item['verdict'] for item in found], ['same', 'same'])
+    self.assertAlmostEqual(found[1]['takes'] / found[0]['takes'], 1, delta=.1)
+    self.assertAlmostEqual(found[1]['shows'] / found[0]['shows'], 1, delta=.1)
+
+  def test_a_slow_wander_is_rarely_told(self):
+    told_ = sum(line(wandering(1000, .9, .25, seed), name='wheels')['compared']['verdict'] != 'same' for seed in range(60))
+    with mock.patch.object(trends, 'stretch_scatter', return_value=0.0):
+      without = sum(line(wandering(1000, .9, .25, seed), name='wheels')['compared']['verdict'] != 'same' for seed in range(60))
+    self.assertLessEqual(told_, 3)
+    self.assertGreater(without, 2 * told_)
+
+  def test_before_and_after_a_repair_both_ways_are_told(self):
+    for by, clear in ((-.22, False), (-.3, True), (.22, False), (.3, True)):
+      points = made(400, lambda at, by=by: 36.0 * by * (at >= 300), scatter=0.0, level=36.0)
+      work = [{'day': START + timedelta(days=300), 'name': 'Tires rotated', 'miles': None}]
+      self.assertEqual(line(points, name='wheels', work=work)['around'][0], [36.0, round(36 * (1 + by), 3), clear])
 
 
 class DotsTest(unittest.TestCase):
@@ -305,7 +410,7 @@ def years() -> dict:
     lines.append(truck(number, oilCruise=near(87.0 - 2.0 * (number >= 200), .1), coolantF=near(191.0 + .09 * (outside - 45), .5), whole={'outsideF': outside},
                        batteryStartV=near(11.5 + .4 * (number >= 501), .03), outsideStartF=outside, cold=[300, 2.0, near(.3, .002)], hot=[900, 8.0, .4],
                        engine={'seconds': 900, 'systems': {name: [value, 90] for name, value in systems.items()}},
-                       shakes={'stretches': 20, 'wheels': [near(3.6 * (1.34 if number >= 800 else 1), .5), 40.0], 'shaft': [near(140, 20), 12.0]},
+                       shakes={'stretches': 20, 'wheels': [near(3.6 * (1.6 if number >= 800 else 1), .5), 40.0], 'shaft': [near(140, 20), 12.0]},
                        shifts={'shifts': 20, 'wait': near(100, 2.5), 'ups': 25, 'raced': 0}))
   return page(*lines, work=[{'day': START + timedelta(days=501), 'name': 'battery', 'miles': None}])
 
@@ -395,7 +500,7 @@ class PageTest(unittest.TestCase):
     for number, days in ((50, 1800), (50, -700), (50, -20_000), (99, -300)):
       wrong = [*lines[:number], lines[number] | {'startTime': lines[number]['startTime'] + days * 86400}, *lines[number + 1:]]
       found = page(*wrong)
-      self.assertEqual((found['from'], found['drives'], {line['state'] for line in found['lines'] if line['id'] != 'cleanings'}),
+      self.assertEqual((found['from'], found['drives'], {line['state'] for line in found['lines'] if line['id'] not in ('cleanings', *WANDERS)}),
                        (right['from'], 99, {'compared'}), (number, days))
     week = [item | {'startTime': item['startTime'] - 900 * 86400} if 40 <= number < 52 else item for number, item in enumerate(lines)]
     self.assertEqual((page(*week)['from'], page(*week)['drives']), (right['from'], 88))
@@ -423,7 +528,7 @@ class PageTest(unittest.TestCase):
                      {'oil': 'less', 'coolant': 'same', 'warmup': 'same', 'economy': 'same', 'turbo': 'same', 'cooler': 'same', 'rail': None, 'filter': 'same',
                       'cleanings': None, 'line': 'same', 'converter': 'same', 'battery': 'same', 'shifting': 'same', 'wheels': 'more', 'shaft': 'same'})
     self.assertEqual((own['rail']['state'], own['rail']['newest']), ('silent', (START + timedelta(days=699)).isoformat()))
-    self.assertEqual(own['battery']['anew'], {'day': (START + timedelta(days=501)).isoformat(), 'miles': None})
+    self.assertEqual(own['battery']['anew'], {'day': (START + timedelta(days=501)).isoformat(), 'name': 'battery', 'miles': None})
     self.assertAlmostEqual(own['turbo']['perDegree'], .03, delta=.005)
     self.assertLess(max(abs(item[2] - 94.8) for item in own['turbo']['dots']), .3)
     self.assertEqual([line['around'][0][2] for line in answer['lines'] if line['around'][0]], [False] * 11 + [True] + [False] * 2)

@@ -15,7 +15,7 @@ from openpilot.starpilot.galaxy import truck_shakes
 from openpilot.starpilot.galaxy.trends import parse_shakes
 from openpilot.starpilot.galaxy.trip_reader import _Unpickler
 from openpilot.starpilot.galaxy.truck_extras import PARTS, Extras
-from openpilot.starpilot.galaxy.truck_shakes import CURVE, LINES, ON, Shakes, power_around
+from openpilot.starpilot.galaxy.truck_shakes import ON, Shakes, power_around
 
 WHEELS, SHAFT = .0035, .14  # rad/s and m/s2
 TURNS_A_MILE = 586.3  # counted in the messages of the wheels themselves, on recorded drives
@@ -53,9 +53,9 @@ class ShakesTest(unittest.TestCase):
       self.assertLess(len(json.dumps(found, separators=(',', ':'))), 90)
 
   def test_as_if_the_truck_always_drove_as_fast(self):
-    """The same wheel shakes the truck more or less at another speed. That is taken out, in power."""
-    for speed in (65, 69, 73, 79):
-      expected = [CURVE[name][(speed - 65) // 2] for name in LINES]
+    """The same wheel shakes the truck more or less at another speed. That is taken out, in power, as it was found on one half of the recorded drives."""
+    for speed, *expected in ((65, .559, .430), (66, .7935, .463), (69, 1.268, .654), (71, 1.213, .629), (73, 1.234, .840), (75, 1.158, 1.061),
+                             (79, .989, .639)):
       found = made(mph=lambda _, speed=speed: float(speed), noise=.3).result()
       self.assertAlmostEqual(found['wheels'][0], WHEELS * 1e3 / expected[0] ** .5, delta=.1)
       self.assertAlmostEqual(found['shaft'][0], SHAFT * 1e3 / expected[1] ** .5, delta=6)
@@ -87,6 +87,37 @@ class ShakesTest(unittest.TestCase):
     town = made(mph=lambda at: 76.0 if at < 60 or at > 100 else 30.0 if at < 80 else 0.0, seconds=160).result()
     self.assertIn(town['stretches'], (9, 10, 11))
     self.assertAlmostEqual(town['wheels'][0], WHEELS * 1e3, delta=.2)
+
+  def test_how_steady_it_has_to_be(self):
+    waves = lambda by, each: lambda at: 72 * (1 + by * math.sin(2 * math.pi * at / each))  # noqa: E731
+    dips = lambda by: lambda at: 72 * (1 - by) if at % 10 < .25 else 72.0  # noqa: E731
+    # Scatter of 1.8 and 2.5%, then for a moment 6 and 10% slower
+    for mph, some in ((waves(.025, 3), True), (waves(.035, 3), False), (dips(.06), True), (dips(.10), False)):
+      self.assertEqual(made(mph=mph, seconds=60).result() is not None, some)
+    # Around 65 mph it is slower than 64 for more than a moment, and that counts.
+    self.assertGreaterEqual(made(mph=lambda at: 65 + 1.6 * math.sin(2 * math.pi * at / 4), seconds=60).result()['stretches'], 4)
+
+  def test_a_value_that_is_no_number_costs_its_stretch(self):
+    """Also when what was read so far was saved and loaded in between. The trip log couldn't be written with such a number."""
+    whole = made().result()
+    for kind in ('gyroscope', 'accelerometer'):
+      for wrong in (math.nan, math.inf, -math.inf):
+        def spoil(part, tick, kind=kind, wrong=wrong):
+          if tick == 5000:
+            part.sensors[kind][1][-1] = wrong
+          return _Unpickler(io.BytesIO(pickle.dumps(part))).load() if tick % 700 == 0 else part
+        found = made(change=spoil).result()
+        json.dumps(found, allow_nan=False)
+        self.assertEqual(found['stretches'], whole['stretches'] - 1, (kind, wrong))
+        self.assertAlmostEqual(found['wheels'][0], whole['wheels'][0], delta=.1)
+
+  def test_without_the_trucks_messages_the_lists_end(self):
+    """The sensors go on, and nobody says any more that it stands."""
+    part = made(seconds=20)
+    for tick in range(60_000):
+      part.motion(1020 + tick / 100, 'gyroscope', 0.0, 0.0, 0.0)
+    self.assertLessEqual(len(part.sensors['gyroscope'][0]), 5000)
+    self.assertEqual(len(part.sensors['gyroscope'][0]), len(part.sensors['gyroscope'][1]))
 
   def test_after_an_unsteady_stretch_it_tries_again_a_quarter_later(self):
     found = made(mph=lambda at: min(76.0, 60 + 2 * at), seconds=40).result()

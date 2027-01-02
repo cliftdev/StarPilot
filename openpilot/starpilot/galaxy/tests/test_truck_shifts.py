@@ -67,6 +67,12 @@ class ShiftsTest(unittest.TestCase):
     found = Truck(torque=390, output=800, fluid=185).up(2, moved=.4779 - .0596 * .3 - .2238 * .09 - .0979 * .2 + .0078 * 1.25).result()
     self.assertAlmostEqual(found['wait'], 100, delta=.7)
 
+  def test_what_is_usual_for_each_pair_of_gears(self):
+    """Written out from the study: at 300 lb-ft, 1,000 rpm and 160 F, and at 180 lb-ft, 1,500 rpm and 180 F."""
+    for gear, usual, other in ((1, .8984, 1.1949), (2, .4779, .5227), (3, .5031, .4833), (4, .3453, .3989), (5, .563, .5819)):
+      self.assertAlmostEqual(Truck().up(gear, moved=usual).result()['wait'], 100, delta=.8, msg=gear)
+      self.assertAlmostEqual(Truck(torque=180, output=1500, fluid=180).up(gear, moved=other, named=1.4).result()['wait'], 100, delta=.8, msg=gear)
+
   def test_the_pull_is_that_of_the_moments_before_it(self):
     """Three samples. In the shift itself the engine computer takes the torque away."""
     truck, seen = Truck(), []
@@ -96,6 +102,8 @@ class ShiftsTest(unittest.TestCase):
     for truck in (Truck(torque=100), Truck(torque=470), Truck(torque=None), Truck(fluid=120), Truck(mph=2.0), Truck(mph=None)):
       found = truck.up(2).result()
       self.assertEqual((found['shifts'], found['wait'], found['ups']), (0, None, 1))
+    for truck in (Truck(fluid=134), Truck(torque=130), Truck(torque=440), Truck(mph=4.0)):  # just inside
+      self.assertEqual(truck.up(2).result()['shifts'], 1)
     for truck in (Truck(lever='P'), Truck(lever=None), Truck(lever='R')):
       self.assertIsNone(truck.up(2).result())
 
