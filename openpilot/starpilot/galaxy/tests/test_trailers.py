@@ -21,6 +21,7 @@ from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import name
 from openpilot.starpilot.galaxy.tests.test_truck_pages import PRICE, ZONE, day, line, part, parsed, ready
+from openpilot.starpilot.galaxy.tests.test_truck_weight import alone as weighed_alone, towed as weighed_towed
 from openpilot.starpilot.galaxy.trailers import MAX_TRAILERS, Trailers, against_alone, steady, valid_name, within
 from openpilot.starpilot.galaxy.trip_log import TripLog
 from openpilot.starpilot.galaxy.trip_summary import COUNTER_ZERO
@@ -350,6 +351,23 @@ class PagesTest(unittest.TestCase):
     self.add(towed(41))  # the next drive gets the trailer that is on
     self.assertEqual((page()['drives'][0]['trailer'], page()['trailers'][0]['count']), (1, 3))
     self.assertEqual(self.pages().page('towing', 'America/Boise')['towing'], page())  # after a restart
+
+  def test_what_the_last_tow_weighs(self):
+    self.add(*map(weighed_alone, range(9)), weighed_towed(9), weighed_towed(10, 14_300))
+    pages = self.pages()
+    for item in ('Boat', 'Camper'):
+      pages.trailer({'action': 'add', 'name': item})
+    pages.trailer({'action': 'drives', 'trailer': 1, 'drives': [name(9)]})
+    last = pages.page('towing', 'America/Boise')['towing']
+    self.assertEqual((last['weight']['trailer'], last['weight']['drives'], last['weight']['day']), (6000, 1, last['drives'][0]['day']))
+    rows = pages.page('trailers', 'America/Boise')['trailers']
+    self.assertEqual([row['weight'] and row['weight']['trailer'] for row in rows['trailers']], [1400, None])
+    for broken in ('weighed', 'last_tow'):  # a mistake in it costs only itself
+      with mock.patch(f'openpilot.starpilot.galaxy.truck_pages.{broken}', side_effect=ZeroDivisionError):
+        pages = self.pages()
+        self.assertEqual(pages.page('towing', 'America/Boise')['towing'], last | {'weight': None}, broken)
+        kept = rows if broken == 'last_tow' else rows | {'trailers': [row | {'weight': None} for row in rows['trailers']]}
+        self.assertEqual(pages.page('trailers', 'America/Boise')['trailers'], kept)
 
   def test_wrong_changes_change_nothing(self):
     self.add(towed(1))

@@ -86,7 +86,7 @@ class ParseTest(unittest.TestCase):
       for wrong in ('x', [], {}, True, -999, 1e99, None, [None], [[1]], {'miles': 'x'}):
         value = parse_facts(json.dumps(truck() | {key: wrong}))
         self.assertEqual({other for other in good if value[other] != good[other]} - {key}, set())
-        self.assertIn(value[key], (None, [], [None] * 4, [False] * 4, {'oil': None, 'transmission': None},
+        self.assertIn(value[key], (None, [], [None] * 4, [False] * 4, {'oil': None, 'transmission': None}, {'alone': None, 'tow': None},
                                    *([parse_facts('{"tow":{}}')['tow'] | {'miles': None}] if key in ('whole', 'tow') else [])),
                       (key, wrong))
     self.assertIsNone(parse_facts('{"coolantF":NaN}')['coolantF'])
@@ -1011,7 +1011,8 @@ class MergeTest(unittest.TestCase):
 
   def test_a_value_that_came_later_without_another_version_is_added_and_nothing_else(self):
     warming, later = {'oil': [59, 640, 1], 'transmission': [61, 700, 1]}, {
-      'hills': {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, 'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30, *[1.0] * 10]]}
+      'hills': {'miles': 9.0, 'towMiles': 0.0, 'hills': []}, 'engine': {'seconds': 60.0}, 'atSpeed': [[4, 1, 30, *[1.0] * 10]],
+      'weight': {'alone': [300, 30.0, 0.0, 200.0, 113.0, 130.0, 150]}, 'slowed': [[1900, 1000, 200, 0], [0, 0, 0, 0]]}
     mine = line(1, marks=[self.mark], miles=10.1, truck=truck(course={'step': .3}, oilLife=None)) | {'version': TRIP_VERSION, 'report': report()}
     theirs = line(1, miles=9.9, truck=truck(course={'step': .5}, oilLife=3, warming=warming, **later), cruiseSeconds=1.0) | {'version': TRIP_VERSION}
     for version in (TRIP_VERSION - 1, TRIP_VERSION):  # a file without the driver's steering has the version before

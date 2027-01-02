@@ -16,11 +16,12 @@ from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
 from openpilot.starpilot.galaxy.log_follow import USUAL, WORD, can_frames, opened
 from openpilot.starpilot.galaxy.truck_engine import ANSWERS
-from openpilot.starpilot.galaxy.truck_extras import FRAMES as EXTRA_FRAMES, Extras
+from openpilot.starpilot.galaxy.truck_extras import FRAMES as EXTRA_FRAMES, NEWEST as EXTRA_NEWEST, Extras
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
                                                    MAX_ODOMETER_MILES, OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS,
                                                    VALUE_MAX_AGE_S, Pedals, _word, decode)
+from openpilot.starpilot.galaxy.truck_weight import STEERING
 from openpilot.starpilot.galaxy.way_form import Way
 
 
@@ -50,6 +51,7 @@ SIGNALS = {
   (TRUCK_BUS, LANE_BUTTON): ('the lane keeping button, byte 7 bit 1', 'the steering goes off with it'),
   (TRUCK_BUS, BATTERY): ('battery, byte 6, tenths of a volt', 'see truck_live'),
   (TRUCK_BUS, GEAR): ('the gear it is really in, byte 2, upper half', 'see truck_live'),
+  (TRUCK_BUS, STEERING): ("the steering wheel's angle, bytes 0-1, half degrees from 2048", "openpilot's own angle: the same on four whole drives"),
   (TRUCK_BUS, FUEL): ('tank gauge, byte 1, half liters, and the odometer, bytes 3-6, tenths of a kilometer',
                       "see truck_live. The odometer: 0x3ac in 899 moments of 80 drives, always 140,000.4 miles above it, and the owner's about 148,000"),
   (TRUCK_BUS, GEARBOX): ('transmission temperature, byte 1, degrees Celsius plus 50', 'see truck_facts'),
@@ -68,7 +70,7 @@ GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
   (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7, ANSWERS: 3}
-for key, length in EXTRA_FRAMES.items():
+for key, length in (*EXTRA_FRAMES.items(), *EXTRA_NEWEST.items()):
   WANTED[key] = max(length, WANTED.get(key, 0))
 LOWEST_BYTES = frozenset(address & 0xff for _, address in WANTED)
 
@@ -434,6 +436,7 @@ class TripSummary:
         self.counter_end = counter
         self.counter_start = seen[1] if self.counter_start is None else self.counter_start
     self._facts(stamp, step, speed, gallons, values, power)
+    self.extras.give('look', self.latest)
     self.extras.give('sample', stamp, step, speed, gallons, values, power)
     self._way(lambda way: way.drive(step, speed * hours if speed is not None else 0.0, values['gear']))
 

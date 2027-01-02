@@ -28,8 +28,12 @@ const report = value => value === null || value && COUNTS.every(key => count(val
 const earlier = item => item && typeof item.id === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.day) && (item.time === null || /^\d\d:\d\d$/.test(item.time)) &&
   finite(item.miles) && (item.steeringMiles === null || finite(item.steeringMiles)) && calm(item.calm) && typeof item.newSoftware === "boolean"
 
+const KINDS_OF_SLOWING = ["pads", "air", "engine", "exhaust"]
+const slowed = value => value === undefined || value === null || finite(value.needed) && typeof value.tow === "boolean" &&
+  (value.percent === null || KINDS_OF_SLOWING.every(key => count(value.percent?.[key])) && KINDS_OF_SLOWING.reduce((sum, key) => sum + value.percent[key], 0) === 100) &&
+  (value.usual === null || list(value.usual, 2, count) && value.usual.length === 2)
 export const validReport = data => data?.schemaVersion === 1 && ["ready", "reading", "other-vehicle"].includes(data.state) && count(data.pending) &&
-  typeof data.newest === "boolean" && report(data.report) && calm(data.calm) && list(data.before, 20, finite) && list(data.trend, 50, earlier) &&
+  typeof data.newest === "boolean" && slowed(data.slowed) && report(data.report) && calm(data.calm) && list(data.before, 20, finite) && list(data.trend, 50, earlier) &&
   list(data.marks, 500, mark => count(mark?.t) && typeof mark.id === "string" && typeof mark.word === "string") &&
   (data.drive === null ? data.report === null : Boolean(trip(data.drive)) && data.trend.length > 0 && (data.report === null) === (data.calm === null))
 
@@ -56,6 +60,13 @@ export function shares({ miles: total }, { miles: part }) {
     { id: "pedals", name: "Gas and brake, miles", parts: [["openpilot", part.openpilot, "openpilot"], ["cruise", part.cruise, "truck's cruise"], ["you", rest(part.openpilot, part.cruise), "you"]] },
   ].map(share => ({ ...share, parts: share.parts.filter(item => some(item[1])).map(([key, value, name]) => ({ key, value, name, text: miles(value) })) }))
 }
+
+// What took speed away: of all of it, in percent.
+export const SLOWING = [["pads", "Brake pads"], ["air", "Air and rolling"], ["engine", "Engine, no fuel"], ["exhaust", "Exhaust brake"]]
+export const slowing = ({ percent }) => SLOWING.map(([key, name]) => ({ key, name, value: percent[key], text: percent[key] ? percent[key] + "%" : "under 1%" }))
+export const slowNote = ({ tow, usual }) => "Whenever the engine wasn't pushing. The pads' share can be off by about 3 points." +
+  (usual ? ` Eight of ten ${tow ? "drives without tow/haul" : "drives"}: ${usual[0]} to ${usual[1]}% pads.` : "") +
+  (tow ? " A trailer's own brakes and wind aren't seen." : "")
 
 // The driver's hands, gas and brake. The steering that ends below 36 mph is none of them: there the truck takes no steering from anybody but the driver.
 export const stepped = item => item.hands + item.gas + item.brake
@@ -262,6 +273,8 @@ export const ReportView = {
     places() { return places(this.data) },
     listed() { return this.all ? this.places : this.places.slice(0, 8) },
     missed() { return missed(this.drive) },
+    slowed() { return this.data.slowed?.percent ? slowing(this.data.slowed) : null },
+    slowNote() { return slowNote(this.data.slowed) },
     headline() { return headline(this.drive).slice(1) },
     // Who drove is told above, in miles. The trip log's own count of takeovers is another one: the cruise ending while moving.
     truck() { return this.report ? { ...this.drive, steeringPercent: null, cruisePercent: null } : this.drive },
@@ -294,6 +307,11 @@ export const ReportView = {
           <MarkClip v-if="linked && item.id && watched === item.id" :mark="item.id" :moving="moving" :unauthorized="unauthorized" /></li></ol>
         <button v-if="places.length > listed.length" type="button" class="gx-btn gx-btn--tonal" @click="all = true">Show {{ places.length - listed.length }} more</button></section>
       <LastDrives v-if="data.trend.length > 1" :trend="data.trend" :linked="linked" @drive="$emit('drive', $event)" />
+      <section v-if="data.slowed" class="gx-card gx-report__slowed" aria-label="What slowed the truck"><h3>What slowed the truck</h3>
+        <small v-if="!slowed">Too short to say: it takes {{ data.slowed.needed }} miles.</small>
+        <template v-else><p class="gx-report__hero"><strong>{{ slowed[0].value }}%</strong> the brake pads</p>
+          <div class="gx-report__bar" aria-hidden="true"><i v-for="part in slowed.filter(part => part.value)" :key="part.key" :class="'is-' + part.key" :style="{ flexGrow: part.value }"></i></div>
+          <dl><div v-for="part in slowed" :key="part.key"><dt><i :class="'is-' + part.key"></i>{{ part.name }}</dt><dd>{{ part.text }}</dd></div></dl><small>{{ slowNote }}</small></template></section>
       <section class="gx-card" aria-label="The truck"><h3>The truck</h3><p class="gx-report__key"><span v-for="item in headline" :key="item.id"><strong>{{ item.value }}</strong> {{ item.unit }}</span></p>
         <TripFacts :item="truck" /><small v-if="missed">{{ missed }}</small></section>
       <details v-if="report" class="gx-card gx-report__about"><summary>How this is counted</summary>

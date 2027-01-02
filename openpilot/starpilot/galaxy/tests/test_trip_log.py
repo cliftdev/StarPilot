@@ -606,7 +606,7 @@ class ReportViewTest(unittest.TestCase):
     answer = self.show(self.records(*[1] * 30))
     self.assertFalse({'windows', 'software'} & set(answer['report']))
     self.assertLess(len(json.dumps(answer)), 8_000)
-    self.assertEqual(set(answer), {'drive', 'newest', 'report', 'calm', 'before', 'trend', 'marks'})
+    self.assertEqual(set(answer), {'drive', 'newest', 'report', 'calm', 'before', 'trend', 'marks', 'slowed'})
 
 
 class LogTest(unittest.TestCase):

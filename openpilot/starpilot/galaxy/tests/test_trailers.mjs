@@ -7,7 +7,7 @@ import { TowingPage, TowingView, validTowing } from "../web/js/truck-pages.js"
 const usual = { coolantMaxF: 203, oilMaxF: 206, transmissionMaxF: 180, horsepowerMax: 188 }
 const trailer = (id, name, changes = {}) => ({ id, name, count: 4, miles: 28.2, mpg: 12, gallons: 2.4, cost: 8.24, cents: 29, seconds: 4300, brakingSeconds: 209, coolantMaxF: 207, oilMaxF: 208, transmissionMaxF: 187, boostMaxPsi: 31,
   horsepowerMax: 368, torqueMaxLbFt: 817, first: "2026-12-17", last: "2026-12-17", usual, averageMph: 23, brakingPer10: 74, steadyMiles: 50, otherMiles: 30, more: 36, low: 17, high: 56,
-  speeds: [{ from: 25, to: 35, miles: 0, mpg: null, alone: 25.2 }, { from: 35, to: 45, miles: 1.2, mpg: null, alone: 22.4 }, { from: 65, to: 75, miles: 9, mpg: 13, alone: 20.2 }], ...changes })
+  speeds: [{ from: 25, to: 35, miles: 0, mpg: null, alone: 25.2 }, { from: 35, to: 45, miles: 1.2, mpg: null, alone: 22.4 }, { from: 65, to: 75, miles: 9, mpg: 13, alone: 20.2 }], weight: null, ...changes })
 const empty = (id, name) => trailer(id, name, { count: 0, miles: 0, first: null, last: null, more: null, low: null, high: null, steadyMiles: 0, otherMiles: 0, speeds: [], ...Object.fromEntries(["mpg", "gallons", "cost", "cents", "seconds",
   "brakingSeconds", "coolantMaxF", "oilMaxF", "transmissionMaxF", "boostMaxPsi", "horsepowerMax", "torqueMaxLbFt", "averageMph", "brakingPer10"].map(key => [key, null])), usual: { coolantMaxF: null, oilMaxF: null, transmissionMaxF: null, horsepowerMax: null } })
 const needed = { miles: 10, others: 5, both: 40 }
@@ -96,7 +96,7 @@ assert.match(missing(trailer(1, "a", { steadyMiles: 30, otherMiles: 1.2 }), need
 {
   const numbers = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallons", "idleSeconds", "brakingSeconds", "hardSeconds", "coolantF", "outsideF", "coolantMaxF", "oilMaxF", "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax",
     "speedMaxMph"].map(key => [key, 1])), row = (id, day, on) => ({ id, trailer: on, day, time: "20:22", miles: 5, driveMiles: 5, gears: null, ...numbers })
-  const page = { engine: { speeds: [], enough: 20 }, count: 4, miles: 20, mpg: 12, without: 15, seconds: 1, gallons: 1, cost: 1, brakingSeconds: 1, coolantMaxF: 1, oilMaxF: 1, transmissionMaxF: 1, boostMaxPsi: 1, horsepowerMax: 1, torqueMaxLbFt: 1, now: 1,
+  const page = { engine: { speeds: [], enough: 20 }, weight: null, count: 4, miles: 20, mpg: 12, without: 15, seconds: 1, gallons: 1, cost: 1, brakingSeconds: 1, coolantMaxF: 1, oilMaxF: 1, transmissionMaxF: 1, boostMaxPsi: 1, horsepowerMax: 1, torqueMaxLbFt: 1, now: 1,
     trailers: [{ id: 1, name: "Boat", count: 2, miles: 10, mpg: 12, last: "2026-12-17" }, { id: 2, name: "Camper", count: 0, miles: 0, mpg: null, last: null }],
     drives: [row("a", "2026-12-17", 1), row("b", "2026-12-17", 1), row("c", "2026-12-09", 1), row("d", "2026-12-09", null), row("e", "2026-12-08", null)] }
   assert.equal(validTowing(answer("towing", page)), true)

@@ -28,6 +28,7 @@ from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, 
 from openpilot.starpilot.galaxy.trailers import (MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of,
                                                  valid_name)
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
+from openpilot.starpilot.galaxy.truck_weight import last_tow, or_none, parse_weight, weighed
 from openpilot.starpilot.galaxy.truck_year import overview as year_overview
 from openpilot.starpilot.galaxy.usual_routes import RouteNames, overview as routes_overview
 
@@ -130,7 +131,8 @@ def _facts(value: dict) -> dict:
     'cold': _list(value.get('cold'), 3, lambda number: _limited(number, 0, 1e6)), 'hot': _list(value.get('hot'), 3, lambda number: _limited(number, 0, 1e6)),
     'warming': parse_warming(value.get('warming')), 'hills': parse_hills(value.get('hills')),
     'engine': parse_engine(value.get('engine')), 'atSpeed': parse_at_speed(value.get('atSpeed')),
-    'rise': parse_rise(value.get('course')), **parse_shakes(value.get('shakes')), **parse_shifts(value.get('shifts')),
+    'rise': parse_rise(value.get('course')), 'weight': parse_weight(value.get('weight')),
+    **parse_shakes(value.get('shakes')), **parse_shifts(value.get('shifts')),
     'fill': fill if fill is not None and None not in fill.values() and fill['gallons'] >= FILL_GALLONS else None,
   }
 
@@ -605,7 +607,7 @@ def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str,
   """Each trailer by itself and next to the truck alone. behind says which one a drive had."""
   towed = with_tow_haul(trips)
   plain = [trip for trip in trips if not trip['towMiles'] and trip['miles'] >= MIN_TOW_MILES and trip['facts']['whole'] is not None]
-  alone = steady_of(trips, 'steady')
+  alone, without = steady_of(trips, 'steady'), [trip for trip in trips if not trip['towMiles']]
   rows, listed = [], []
   for trip in reversed(towed[-LISTED_TOWED:]):
     if behind[trip['id']] is not None:
@@ -620,7 +622,7 @@ def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str,
                                                                           'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')},
                  **_per_mile(own, prices, lambda trip: trip['tow']), 'first': own[0]['day'].isoformat() if own else None,
                  'last': own[-1]['day'].isoformat() if own else None, **side([trip['tow'] for trip in own if trip['tow'] is not None]),
-                 **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone)})
+                 **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone), 'weight': or_none(weighed, own, without)})
   return {'trailers': rows, 'drives': listed, 'needed': {'miles': MIN_STEADY_MILES, 'others': MIN_OTHER_MILES, 'both': MIN_BOTH_MILES},
           'alone': {'count': len(plain), 'miles': round(_sum(plain, 'miles'), 1), **_per_mile(plain, prices, lambda trip: trip),
                     **side([trip['facts']['whole'] for trip in plain])}}
@@ -942,8 +944,13 @@ class TruckPages:
     result, own = towing(trips, self._prices()), self._trailers(trips)
     behind = {drive['id']: drive['trailer'] for drive in own['drives']}
     return result | {'drives': [drive | {'trailer': behind.get(drive['id'])} for drive in result['drives']], 'now': self.trailers.now(),
-                     'engine': side_by_side(trips),
+                     'engine': side_by_side(trips), 'weight': or_none(self._last_weight, trips, behind),
                      'trailers': [{key: trailer[key] for key in ('id', 'name', 'count', 'miles', 'mpg', 'last')} for trailer in own['trailers']]}
+
+  def _last_weight(self, trips, behind) -> dict | None:
+    last = last_tow(trips, with_tow_haul(trips), behind)
+    weight = weighed(last, [trip for trip in trips if not trip['towMiles']])
+    return weight and weight | {'day': last[-1]['day'].isoformat()}
 
   def trailer(self, payload, odometer: float | None = None) -> dict:
     """One change around the trailers. odometer is what the truck shows right now, if it is on. Errors never have a name in them."""

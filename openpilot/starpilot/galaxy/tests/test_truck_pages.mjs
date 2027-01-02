@@ -15,7 +15,7 @@ const health = (changes = {}) => ({ weeks: ["2026-12-07", week], tireWeeks: ["20
 const towed = (changes = {}) => ({ id: "a", trailer: null, day: "2026-12-17", time: "16:44", miles: 13.5, driveMiles: 13.5, gears: [1, 2, 3, 4, 5, 6], mpg: 11.8, cost: 4.01, averageMph: 33, seconds: 1481, gallons: 1.145, idleSeconds: 360,
   brakingSeconds: 89, hardSeconds: 42, coolantF: 194.6, outsideF: 38.2, coolantMaxF: 203, oilMaxF: 208, transmissionMaxF: 180, boostMaxPsi: 31, torqueMaxLbFt: 817, horsepowerMax: 368, speedMaxMph: 81, ...changes })
 const towing = (changes = {}) => ({ count: 2, miles: 46.1, mpg: 12, without: 15.2, seconds: 7700, gallons: 3.8, cost: 13.45, brakingSeconds: 347, coolantMaxF: 207, oilMaxF: 208, transmissionMaxF: 187, boostMaxPsi: 31,
-  horsepowerMax: 368, torqueMaxLbFt: 845, now: null, engine: { speeds: [], enough: 20 }, trailers: [], drives: [towed(), towed({ id: "b", time: "09:10" }), towed({ id: "c", day: "2026-12-09" })], ...changes })
+  horsepowerMax: 368, torqueMaxLbFt: 845, now: null, engine: { speeds: [], enough: 20 }, weight: null, trailers: [], drives: [towed(), towed({ id: "b", time: "09:10" }), towed({ id: "c", day: "2026-12-09" })], ...changes })
 const drive = (id, changes = {}) => ({ id, day: "2026-12-17", time: "20:22", miles: 19, mpg: 13.6, gallons: 1.39, cost: 4.87, tow: true, ...changes })
 const period = (start, end, changes = {}) => ({ start, end, miles: 95.1, gallons: 6.42, mpg: 14.8, cost: 22.48, towMiles: 17.9, ...changes })
 const share = (miles, mpg) => ({ miles, mpg })

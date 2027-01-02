@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { facts } from "../web/js/trips.js"
-import { BAND, CALM_CONFIRMED, ReportPage, ReportView, SHAPES, WIDTH, calmNote, calmTitle, clock, line, moment, placeText, places, reasons, reportFeed, shares, stepped, swayAt, title, tone,
+import { BAND, CALM_CONFIRMED, ReportPage, ReportView, SHAPES, WIDTH, calmNote, calmTitle, clock, line, moment, placeText, places, reasons, reportFeed, shares, slowNote, slowing, stepped, swayAt, title, tone,
          used, validReport } from "../web/js/drive-report.js"
 
 const amounts = { miles: 20.4, seconds: 1500, gallons: 1.4, mpg: 14.6, idleSeconds: 60, idleGallons: 0, towMiles: 0, towSeconds: 0, exhaustBrakeMiles: 0, exhaustBrakeSeconds: 0,
@@ -26,6 +26,18 @@ for (const wrong of [null, {}, answer({ schemaVersion: 2 }), answer({ state: "?"
     { speed: [null] }, { places: [spot("crash", 1)] }, { places: [spot("swing", -1)] }, { places: [spot("end", 1, { how: "magic" })] }, { places: null }].map(changes => answer({ report: report(changes) }))]) {
   assert.ok(!validReport(wrong), JSON.stringify(wrong)?.slice(0, 200))
 }
+
+// What slowed the truck: an answer without it has no card, one of a damaged kind none at all.
+const slowed = (changes = {}) => ({ needed: 2, percent: { pads: 63, air: 29, engine: 8, exhaust: 0 }, tow: false, usual: [50, 66], ...changes })
+for (const right of [undefined, null, slowed(), slowed({ percent: null }), slowed({ usual: null }), slowed({ tow: true })]) assert.ok(validReport(answer({ slowed: right })), JSON.stringify(right))
+for (const wrong of [{}, 5, slowed({ needed: "2" }), slowed({ tow: null }), slowed({ usual: [50] }), slowed({ usual: [50, null] }), slowed({ percent: { pads: 63, air: 29, engine: 8 } }), slowed({ percent: { pads: 63, air: 29, engine: 8, exhaust: 5 } }),
+  slowed({ percent: { pads: 105, air: -5, engine: 0, exhaust: 0 } })]) assert.ok(!validReport(answer({ slowed: wrong })), JSON.stringify(wrong))
+assert.deepEqual(slowing(slowed()).map(part => `${part.name} ${part.text}`), ["Brake pads 63%", "Air and rolling 29%", "Engine, no fuel 8%", "Exhaust brake under 1%"])
+assert.equal(slowNote(slowed()), "Whenever the engine wasn't pushing. The pads' share can be off by about 3 points. Eight of ten drives: 50 to 66% pads.")
+assert.equal(slowNote(slowed({ tow: true })), "Whenever the engine wasn't pushing. The pads' share can be off by about 3 points. Eight of ten drives without tow/haul: 50 to 66% pads. A trailer's own brakes and wind aren't seen.")
+assert.doesNotMatch(slowNote(slowed({ usual: null })), /Eight/)
+assert.deepEqual([slowed(), slowed({ percent: null }), undefined, null].map(own => ReportView.computed.slowed.call({ data: { slowed: own } })?.length), [4, undefined, undefined, undefined])
+assert.match(ReportView.template, /v-if="data\.slowed" class="gx-card gx-report__slowed"/)
 
 // Miles: what openpilot, the truck's cruise and the driver had adds up to the drive, and what rounds to nothing isn't named.
 assert.deepEqual(shares(drive, report()).map(share => share.parts.map(part => `${part.name} ${part.text}`)),

@@ -5,6 +5,8 @@ trip log's numbers. It keeps sums, never a list of moments, and it can be saved 
 holds nothing but numbers, lists and dicts. A part has result(), None without enough to say, and of these what it needs:
 
   frame(stamp, address, data)                          each message of the truck's bus in its FRAMES: {address: shortest payload}
+  look(latest)                                         right before each sample: {(bus, address): (stamp, data)} of the newest messages, for a part that only
+                                                       needs those in its NEWEST: {address: shortest payload}. Once a sample, not at every message
   motion(at, kind, x, y, z)                            each 'accelerometer' (m/s2) and 'gyroscope' (rad/s), about a hundred a second, in the sensor's
                                                        own axes: x up, y to the left, z to the back. at: seconds, by the sensor's clock
   sample(stamp, step, speed, gallons, values, power)   ten a second, as truck_facts.add gets them
@@ -13,10 +15,23 @@ holds nothing but numbers, lists and dicts. A part has result(), None without en
 from openpilot.starpilot.galaxy.truck_live import TRUCK_BUS
 from openpilot.starpilot.galaxy.truck_shakes import Shakes
 from openpilot.starpilot.galaxy.truck_shifts import Shifts
+from openpilot.starpilot.galaxy.truck_slowed import Slowed
+from openpilot.starpilot.galaxy.truck_weight import Weight
 
 
-PARTS: dict[str, type] = {'shakes': Shakes, 'shifts': Shifts}  # by their name in the trip log
-FRAMES = {(TRUCK_BUS, address): length for part in PARTS.values() for address, length in getattr(part, 'FRAMES', {}).items()}
+PARTS: dict[str, type] = {'weight': Weight, 'slowed': Slowed, 'shakes': Shakes, 'shifts': Shifts}  # by their name in the trip log
+
+
+def _wanted(name: str) -> dict[tuple[int, int], int]:
+  """The longest payload counts that any part needs of an address."""
+  wanted: dict[tuple[int, int], int] = {}
+  for part in PARTS.values():
+    for address, length in getattr(part, name, {}).items():
+      wanted[TRUCK_BUS, address] = max(length, wanted.get((TRUCK_BUS, address), 0))
+  return wanted
+
+
+FRAMES, NEWEST = _wanted('FRAMES'), _wanted('NEWEST')
 
 
 class Extras:

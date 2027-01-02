@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest import mock
 
+from openpilot.starpilot.galaxy import truck_extras
 from openpilot.starpilot.galaxy.tests.test_trip_log import drive, frames, summarize, word
 from openpilot.starpilot.galaxy.trip_summary import FUEL_FLOW, TRIP_VERSION, TripSummary
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SOURCES, slow_values
@@ -268,8 +269,8 @@ class SafetyTest(unittest.TestCase):
     self.assertEqual(summary['truck'].pop('hills'), {'miles': 0, 'towMiles': 0, 'hills': []})  # the same
     self.assertEqual(summary['truck'].pop('engine'), {'seconds': 0})  # the same, and nobody plugged a gauge in
     self.assertEqual(summary['truck'].pop('atSpeed'), [])  # the same
-    self.assertIsNone(summary['truck'].pop('shakes'))  # the same
-    self.assertIsNone(summary['truck'].pop('shifts'))  # the same
+    self.assertEqual({name: summary['truck'].pop(name) for name in truck_extras.PARTS},  # the same
+                     {'weight': {}, 'slowed': [[0, 0, 0, 0], [0, 115, 0, 133]], 'shakes': None, 'shifts': None})
     digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()[:16]
     self.assertEqual(digest, FINGERPRINTS.get(TRIP_VERSION), self._testMethodDoc)
 

@@ -24,6 +24,8 @@ from openpilot.starpilot.galaxy.drive_report import calm, enough, parse_report, 
 from openpilot.starpilot.galaxy.trip_reader import ReaderProcess, Road
 from openpilot.starpilot.galaxy.trip_summary import COUNTER_ZERO, HIGHEST, LOWEST, MAX_MARKS, SUMMARY_KEYS, SUMS, TRIP_VERSION
 from openpilot.starpilot.galaxy.truck_live import FINGERPRINT
+from openpilot.starpilot.galaxy.truck_slowed import slowed
+from openpilot.starpilot.galaxy.truck_weight import or_none
 from openpilot.starpilot.galaxy.way_form import parse_way
 from openpilot.starpilot.storage import galaxy_storage_root
 
@@ -52,7 +54,7 @@ ODOMETER_VERSION, STARTED_OVER_BELOW, STARTS_OVER_AT = 5, 50_000, 100_000
 JUMP_MILES, JUMP_MILES_A_DAY = 1000, 500  # more than this between two drives is another instrument cluster and nobody's driving
 TEXTS = ('report', 'truck')  # kept as text: a few kilobytes per drive that only some pages need, see parse_report and truck_pages.parse_facts
 # What truck_facts says since without another TRIP_VERSION, because no drive had to be read again for it. A line can lack it and be of the newest version.
-LATER = ('warming', 'hills', 'engine', 'atSpeed', 'shakes', 'shifts')
+LATER = ('warming', 'hills', 'engine', 'atSpeed', 'weight', 'slowed', 'shakes', 'shifts')
 STATISTICS = ('distanceMeters', 'durationSeconds', 'steeringPercent', 'cruisePercent', 'takeovers')
 
 
@@ -334,7 +336,7 @@ def report_view(records: Iterable[dict], zone: ZoneInfo, identifier: str | None 
   if chosen is None:
     if identifier is not None:
       raise LookupError('Unknown drive')
-    return {'drive': None, 'newest': True, 'report': None, 'calm': None, 'before': [], 'trend': [], 'marks': []}
+    return {'drive': None, 'newest': True, 'report': None, 'calm': None, 'before': [], 'trend': [], 'marks': [], 'slowed': None}
   known: dict[int, dict | None] = {}
   judged: dict[int, dict | None] = {}
 
@@ -375,6 +377,7 @@ def report_view(records: Iterable[dict], zone: ZoneInfo, identifier: str | None 
   marks = [mark | {'word': (notes or {}).get(mark['id'], {}).get('word', '')} for mark in marks]
   result = report(place)
   return {'drive': _drive(chosen, zone), 'newest': chosen is newest, 'calm': word(place), 'before': before, 'trend': trend, 'marks': marks,
+          'slowed': or_none(slowed, chosen, trips),
           'report': {key: value for key, value in result.items() if key not in ('windows', 'software')} if result is not None else None}
 
 

@@ -82,3 +82,13 @@
 /* The same facts as in the trip log's weeks. */
 .gx-report .gx-trips__facts { gap: var(--sp-2) var(--sp-4); }
 @media (max-width: 370px) { .gx-report__hero strong { font-size: 36px; } .gx-report__tiles dt { font-size: 12px; } .gx-report > .gx-card { padding: 10px var(--sp-3); } }
+/* What slowed the truck */
+.gx-report i.is-pads { background: var(--primary); }
+.gx-report i.is-air { background: var(--slow); }
+.gx-report i.is-engine { background: var(--cruise); }
+.gx-report i.is-exhaust { background: var(--off); }
+.gx-report__slowed dl { display: grid; gap: 5px; font-size: 15px; }
+.gx-report__slowed dl div { display: flex; align-items: baseline; justify-content: space-between; }
+.gx-report__slowed dt { color: var(--on-surface-variant); }
+.gx-report__slowed dt i { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border-radius: 3px; }
+.gx-report__slowed dd { font-weight: 700; font-variant-numeric: tabular-nums; }

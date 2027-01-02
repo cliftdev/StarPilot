@@ -1,4 +1,5 @@
 import { GxState } from "./state.js"
+import { TowWeight, WEIGHT, sound } from "./tow-weight.js"
 import { NameField } from "./trailer-pick.js"
 import { tripName } from "./trips.js"
 import { days, degrees, known, money, number, page, short, valid } from "./truck-pages.js"
@@ -11,10 +12,10 @@ const TRAILERS = {
   needed: { miles: "number", others: "number", both: "number" }, alone: SIDE,
   trailers: [{ ...SIDE, id: "number", name: "text", seconds: "number?", brakingSeconds: "number?", coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?",
     horsepowerMax: "number?", torqueMaxLbFt: "number?", first: "day?", last: "day?", steadyMiles: "number", otherMiles: "number", more: "number?", low: "number?", high: "number?",
-    speeds: [{ from: "number", to: "number", miles: "number", mpg: "number?", alone: "number?" }] }],
+    speeds: [{ from: "number", to: "number", miles: "number", mpg: "number?", alone: "number?" }], weight: WEIGHT }],
   drives: [{ id: "text", trailer: "number", day: "day", time: "time?", miles: "number", mpg: "number?", cost: "number?" }],
 }
-export const validTrailers = valid("trailers", TRAILERS, data => data.trailers.trailers.every(item => [item.more, item.low, item.high].every(known) || [item.more, item.low, item.high].every(value => value === null)))
+export const validTrailers = valid("trailers", TRAILERS, data => data.trailers.trailers.every(item => [item.more, item.low, item.high].every(known) || [item.more, item.low, item.high].every(value => value === null)) && data.trailers.trailers.every(item => sound(item.weight)))
 
 const signed = value => value > 0 ? `+${value}` : String(value).replace("-", "−")
 const range = item => `${signed(item.low)} to ${signed(item.high)}%`
@@ -35,7 +36,7 @@ export function verdict(a, b, needed) {
 
 export const TrailerView = {
   name: "TrailerView",
-  components: { GxState, NameField },
+  components: { GxState, NameField, TowWeight },
   props: { data: { type: Object, required: true }, trailer: { type: String, required: true }, direct: { type: Boolean, default: false }, note: { type: String, default: "" } },
   emits: ["drive", "trailer", "go"],
   data: () => ({ renaming: false, removed: false }),
@@ -61,6 +62,7 @@ export const TrailerView = {
       <GxState v-if="!one.count" title="No drives yet">Tap its name under "Behind the truck now", or on a past day in the towing log.</GxState>
       <section v-else class="gx-card"><p class="gx-facts__hero"><strong>{{ number(one.miles) }}</strong> {{ one.miles === 1 ? 'mile' : 'miles' }}</p>
         <div class="gx-facts__stats"><p><strong>{{ number(one.mpg, 1) }}</strong><small>mpg<br>{{ number(page.alone.mpg, 1) }} alone</small></p><p><strong>{{ known(one.cost) ? money(one.cost) : number(one.gallons, 1) }}</strong><small>{{ known(one.cost) ? number(one.cents) + ' ¢ a mile' : 'gallons' }}<template v-if="known(one.cost)"><br>{{ number(one.gallons, 1) }} gal</template></small></p><p><strong>{{ number(one.horsepowerMax) }}</strong><small>hp most<br>{{ number(one.torqueMaxLbFt) }} lb-ft</small></p><p><strong>{{ short(one.brakingSeconds) }}</strong><small>exhaust<br>brake</small></p></div></section>
+      <section v-if="one.weight" class="gx-card"><TowWeight :weight="one.weight" /></section>
       <section v-if="one.count" class="gx-card"><h3>{{ moreTitle(one) }}</h3>
         <template v-if="known(one.more)"><div class="gx-trailers__range" role="img" :aria-label="'Most likely ' + range(one)"><div><i :style="{ left: at(one.low), right: 'calc(100% - ' + at(one.high) + ')' }"></i><b :style="{ left: at(one.more) }"></b></div><p><span v-for="tick in ticks" :key="tick" :style="{ left: at(tick) }">{{ signed(tick) }}%</span></p></div>
           <small>At the same steady speeds. With {{ number(one.steadyMiles) }} such miles most likely {{ range(one) }}. More drives make it more exact. Hills, wind and load aren't known.</small></template>
