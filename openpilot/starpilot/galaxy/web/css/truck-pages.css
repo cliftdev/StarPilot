@@ -158,8 +158,9 @@
   .gx-facts__table td { font-size: 16px; }
   .gx-facts__table td strong { font-size: 19px; }
 }
-/* What a trailer weighs, on its own page and under "Behind the truck now" */
+/* What a trailer weighs, on its own page and in the towing log */
 .gx-trailers__weight { display: grid; gap: var(--sp-2); }
-.gx-trailers__now .gx-trailers__weight { border-top: 1px solid var(--glass-border); padding-top: 12px; margin-top: 4px; }
 .gx-trailers__weight .gx-facts__stats { grid-template-columns: repeat(3, auto); }
 .gx-trailers__weight .gx-facts__hero span { white-space: nowrap; }
+.gx-trailers__weight .is-range strong { font-size: 36px; margin-right: 0; }
+.gx-trailers__whose { margin-top: -4px; color: var(--on-surface); font-weight: 600; overflow-wrap: anywhere; }

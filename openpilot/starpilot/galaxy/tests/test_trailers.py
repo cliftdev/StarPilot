@@ -21,7 +21,7 @@ from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.tests.test_trip_log import name
 from openpilot.starpilot.galaxy.tests.test_truck_pages import PRICE, ZONE, day, line, part, parsed, ready
-from openpilot.starpilot.galaxy.tests.test_truck_weight import alone as weighed_alone, towed as weighed_towed
+from openpilot.starpilot.galaxy.tests.test_truck_weight import alone as weighed_alone, sums as weighed_sums, towed as weighed_towed
 from openpilot.starpilot.galaxy.trailers import MAX_TRAILERS, Trailers, against_alone, steady, valid_name, within
 from openpilot.starpilot.galaxy.trip_log import TripLog
 from openpilot.starpilot.galaxy.trip_summary import COUNTER_ZERO
@@ -360,14 +360,39 @@ class PagesTest(unittest.TestCase):
     pages.trailer({'action': 'drives', 'trailer': 1, 'drives': [name(9)]})
     last = pages.page('towing', 'America/Boise')['towing']
     self.assertEqual((last['weight']['trailer'], last['weight']['drives'], last['weight']['day']), (6000, 1, last['drives'][0]['day']))
+    self.assertNotEqual(last['drives'][0]['day'], last['drives'][1]['day'])
+    self.assertIsNone(last['weight']['behind'])  # nobody said which trailer that was
     rows = pages.page('trailers', 'America/Boise')['trailers']
     self.assertEqual([row['weight'] and row['weight']['trailer'] for row in rows['trailers']], [1400, None])
-    for broken in ('weighed', 'last_tow'):  # a mistake in it costs only itself
+    pages.trailer({'action': 'now', 'trailer': 1})  # chosen now, but it wasn't behind the truck then
+    self.assertEqual(pages.page('towing', 'America/Boise')['towing']['weight'], last['weight'])
+    pages.trailer({'action': 'drives', 'trailer': 2, 'drives': [name(10)]})
+    last, rows = pages.page('towing', 'America/Boise')['towing'], pages.page('trailers', 'America/Boise')['trailers']
+    self.assertEqual((last['now'], last['weight']['behind'], last['weight']['trailer']), (1, 2, 6000))
+    pages.trailer({'action': 'drives', 'trailer': 1, 'drives': [name(9), name(10)]})
+    last, rows = pages.page('towing', 'America/Boise')['towing'], pages.page('trailers', 'America/Boise')['trailers']
+    boat = rows['trailers'][0]['weight']
+    self.assertEqual((boat['low'], boat['high'], boat['trailer'], boat['alone']), (1400, 6000, None, 8300))
+    for broken in ('with_last', 'last_tow'):  # a mistake in it costs only itself
       with mock.patch(f'openpilot.starpilot.galaxy.truck_pages.{broken}', side_effect=ZeroDivisionError):
         pages = self.pages()
         self.assertEqual(pages.page('towing', 'America/Boise')['towing'], last | {'weight': None}, broken)
-        kept = rows if broken == 'last_tow' else rows | {'trailers': [row | {'weight': None} for row in rows['trailers']]}
-        self.assertEqual(pages.page('trailers', 'America/Boise')['trailers'], kept)
+        self.assertEqual(pages.page('trailers', 'America/Boise')['trailers'], rows | {'trailers': [row | {'weight': None} for row in rows['trailers']]})
+
+  def test_a_drive_that_was_partly_towed_is_not_the_truck_alone(self):
+    partly = [line(number, towMiles=3.0, changes={'weight': {'alone': weighed_sums(20_000)}}) for number in range(14)]
+    self.add(*partly, *map(weighed_alone, range(20, 29)), weighed_towed(40))
+    pages = self.pages()
+    pages.trailer({'action': 'add', 'name': 'Boat'})
+    pages.trailer({'action': 'drives', 'trailer': 1, 'drives': [name(40)]})
+    self.assertEqual(pages.page('towing', 'America/Boise')['towing']['weight']['alone'], 8300)
+    self.assertEqual(pages.page('trailers', 'America/Boise')['trailers']['trailers'][0]['weight']['alone'], 8300)
+
+  def test_a_tow_past_midnight_is_of_the_day_it_ended(self):
+    self.add(*map(weighed_alone, range(9)), weighed_towed(9) | {'startTime': day(9, 23), 'seconds': 1800.0}, weighed_towed(10) | {'startTime': day(10, 1)})
+    last = self.pages().page('towing', 'America/Boise')['towing']
+    newest, before = (drive['day'] for drive in last['drives'])
+    self.assertEqual((last['weight']['drives'], last['weight']['day'], before < newest), (2, newest, True))
 
   def test_wrong_changes_change_nothing(self):
     self.add(towed(1))

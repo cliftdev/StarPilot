@@ -14,7 +14,8 @@ from openpilot.starpilot.galaxy.tests.test_truck_pages import line, part, ready
 from openpilot.starpilot.galaxy.trip_log import LATER
 from openpilot.starpilot.galaxy.trip_summary import TripSummary
 from openpilot.starpilot.galaxy.truck_pages import parse_facts, towing, trailers
-from openpilot.starpilot.galaxy.truck_weight import GEAR, OPEN, PIECES, SPEED, STEERING, Weight, last_tow, parse_weight, pounds, weighed, within
+from openpilot.starpilot.galaxy.truck_weight import (GEAR, OPEN, PIECES, SPEED, STEERING, Weight, last_tow, parse_weight, pounds, weighed, with_last,
+                                                     within)
 
 KG = 1 / 2.20462
 # The truck's own numbers, written out once more: one that is changed in the program would come out as other pounds.
@@ -49,14 +50,15 @@ class Road:
       self.say(part, torque + self.odd, tow, **wrong)
     return self
 
-  def say(self, part, torque, tow, *, step=.1, gear=None, lever='D', rpm=1.0, steering=0.0, travel=0, pressure=0, exhaust=False, without=(), old=()):
+  def say(self, part, torque, tow, *, step=.1, gear=None, lever='D', rpm=1.0, steering=0.0, travel=0, pressure=0, exhaust=False, without=(), old=(),
+          lengths=None):
     stamp = round((self.at + 100) * 1e9)
     wheel = round((steering - 3.2 + 2048) * 2)
     latest = {}
     for address, data in ((GEAR, [0, 0, (self.gear if gear is None else gear) << 4]), (STEERING, [wheel >> 8, wheel & 255]),
                           (SPEED, [pressure >> 8, pressure & 255, travel >> 8, travel & 255, 0, 0])):
       if address not in without:
-        latest[0, address] = stamp - 600_000_000 * (address in old), bytes(data)
+        latest[0, address] = stamp - 600_000_000 * (address in old), bytes(data)[:(lengths or {}).get(address)]
     part.look(latest)
     values = {'gear': lever, 'engineRpm': round(self.mps * TURNS[self.gear] * 30 / math.pi * rpm), 'torqueLbFt': round(torque / 1.3558179), 'towHaul': tow,
               'exhaustBrake': exhaust}
@@ -92,7 +94,7 @@ class PartTest(unittest.TestCase):
     for wrong in ({'gear': 5}, {'gear': 2}, {'gear': 0}, {'lever': 'N'}, {'lever': None}, {'rpm': 1.03}, {'rpm': 1.015}, {'steering': 41}, {'steering': -41},
                   {'travel': 6}, {'travel': 600}, {'pressure': 3},
                   {'pressure': 300}, {'step': 0.0}, {'step': .5}, {'without': (STEERING,)}, {'without': (SPEED,)}, {'without': (GEAR,)},
-                  {'old': (STEERING,)}, {'old': (SPEED,)}, {'old': (GEAR,)}):
+                  {'old': (STEERING,)}, {'old': (SPEED,)}, {'old': (GEAR,)}, {'lengths': {STEERING: 1}}, {'lengths': {SPEED: 3}}, {'lengths': {GEAR: 2}}):
       road = Road(8300).drive(300)
       road.odd = 400
       for _ in range(20):
@@ -100,7 +102,7 @@ class PartTest(unittest.TestCase):
       seconds, *_ = road.part.result()['alone']
       self.assertLessEqual(seconds, clean.part.result()['alone'][0] + 1, wrong)
       self.assertAlmostEqual(road.lb(), 8300, delta=250, msg=wrong)
-    for right in ({'steering': 38}, {'steering': -38}, {'travel': 5}, {'pressure': 2}, {'rpm': 1.005}):
+    for right in ({'steering': 38}, {'steering': -38}, {'travel': 5}, {'pressure': 2}, {'rpm': 1.005}, {'lengths': {STEERING: 2, SPEED: 4, GEAR: 3}}):
       self.assertGreater(Road(8300).drive(300).drive(60, **right).part.result()['alone'][0], clean.part.result()['alone'][0] + 50, right)
 
   def test_one_look_with_a_slipping_converter_spoils_its_second(self):
@@ -162,6 +164,20 @@ class PartTest(unittest.TestCase):
     for at, torque in ((1.0, 100), (1.1, 300), (1.2, None), (1.3, 200)):
       part.sample(round(at * 1e9), .1, 65, 0.0, {'gear': 'D', 'engineRpm': 1480, 'torqueLbFt': torque, 'towHaul': False, 'exhaustBrake': False}, None)
     self.assertEqual([look[4] for look in part.line], [100, 200, None, 200])
+
+  def test_speeding_up_is_that_of_the_same_second(self):
+    """Speeding up more and more: half a meter a second squared more each second. In the middle of the second that counts it is 1.225."""
+    part, latest = Weight(), {(0, GEAR): bytes((0, 0, 0x60)), (0, STEERING): bytes((0x10, 0)), (0, SPEED): bytes(6)}
+    for number in range(1, 41):
+      at = number / 10
+      mps = 20 + .25 * at ** 2
+      part.motion(at, 'accelerometer', 9.8, 0.0, -1.0)
+      part.look({key: (round(at * 1e9), data) for key, data in latest.items()})
+      values = {'gear': 'D', 'engineRpm': mps * TURNS[6] * 30 / math.pi, 'torqueLbFt': 300, 'towHaul': False, 'exhaustBrake': False}
+      part.sample(round(at * 1e9), .1, mps / .44704, 0.0, values, None)
+    (at, felt, _, push), = part.around[0]
+    self.assertEqual((at, felt), (2.5, 1.0))
+    self.assertAlmostEqual(push * 1000, 300 * 1.3558179 * TURNS[6] * KEPT[6] - (ENGINE_KGM2 * TURNS[6] ** 2 + WHEELS_KG) * 1.225, delta=2)
 
   def test_a_second_is_taken_against_the_minute_on_both_sides(self):
     part = Weight()
@@ -265,6 +281,9 @@ def towed(number, lb=9700, **own):
   return line(number, towMiles=10.0, changes={'tow': part(), 'weight': {'tow': sums(lb, **own)}})
 
 
+USUAL = [{'when': number, 'facts': {'weight': {'alone': sums(8300), 'tow': None}}} for number in range(9)]
+
+
 class PageTest(unittest.TestCase):
   def weigh(self, *lines):
     trips = ready(*lines)
@@ -293,6 +312,12 @@ class PageTest(unittest.TestCase):
     both = self.weigh(*map(alone, range(9)), towed(9, off=700), towed(10, off=700))
     self.assertEqual(both['within'], 1000)  # two of them, half as much by chance
 
+  def test_no_drive_with_a_number_of_its_own_says_more_than_the_page(self):
+    found = self.weigh(*map(alone, range(9)), towed(9, 11_200), *(towed(number, 12_500) for number in range(10, 13)), towed(13, 12_000, seconds=60))
+    self.assertEqual((found['trailer'], found['within'], found['low']), (3900, 1000, None))
+    self.assertEqual(self.weigh(*map(alone, range(9)), *(towed(number, 8300) for number in range(9, 18)), towed(18, 9700))['light'], 1400)
+    self.assertEqual(self.weigh(*map(alone, range(9)), *(towed(number, 8300) for number in range(9, 18)), towed(18, 9700, seconds=239))['light'], 900)
+
   def test_too_little(self):
     few = self.weigh(*map(alone, range(9)), towed(9, seconds=120), towed(10, seconds=119))
     self.assertEqual((few['seconds'], few['trailer'], few['within'], few['together'], few['light']), (239, None, None, None, None))
@@ -312,15 +337,68 @@ class PageTest(unittest.TestCase):
     self.assertEqual(self.weigh(*map(alone, range(9)), towed(9, 9200))['trailer'], 900)
 
   def test_loaded_and_empty_are_not_one_weight(self):
-    found = self.weigh(*map(alone, range(9)), towed(9, 10_300), towed(10, 16_300), towed(11, 30_000, seconds=100))
-    self.assertEqual((found['low'], found['high']), (2000, 8000))
-    self.assertEqual(self.weigh(*map(alone, range(9)), towed(9, 10_300), towed(10, 11_800))['low'], None)
+    def ends(*own):
+      found = self.weigh(*map(alone, range(9)), *(towed(9 + index, 8300 + lb, seconds=seconds) for index, (lb, seconds) in enumerate(own)))
+      if found['low'] is None:
+        return found['trailer'], found['light']
+      self.assertEqual([found[key] for key in ('trailer', 'light', 'together')], [None] * 3)  # no single number beside it
+      return found['low'], found['high'], found['within']
+
+    self.assertEqual(ends((2000, 300), (8000, 300)), (2000, 8000, 1400))
+    self.assertEqual(ends(*[(200, 300)] * 9, (6000, 300)), (200, 6000, 1200))  # never "less than 1,600 lb"
+    self.assertEqual(ends((6000, 200), (300, 2000)), (300, 6000, 1400))  # loaded there, empty back, and too short for a number of its own
+    self.assertEqual(ends((8000, 230), (1500, 230)), (1500, 8000, 1500))
+    self.assertEqual(ends((-900, 300), (2500, 300)), (0, 2500, 800))  # a trailer has no weight below nothing
+    self.assertEqual(ends((-900, 300), (-4000, 300)), (None, 800))
+    self.assertEqual(ends((-2000, 900), (500, 300)), (None, 800))
+    self.assertEqual(ends((2000, 300), (3300, 300)), (2700, None))
+    self.assertEqual(ends((0, 300), (1600, 300)), (0, 1600, 800))
+    self.assertEqual(ends((6000, 2000), (300, 200)), (300, 6000, 1200))
+    self.assertEqual(ends((3000, 200), (4000, 200), (200, 200)), (200, 4000, 1100))  # all of them too short by themselves: then all of them count
+    for off, apart in ((150, True), (900, False)):  # drives that say themselves that they scatter
+      self.assertIs(self.weigh(*map(alone, range(9)), towed(9, 9300, off=off), towed(10, 11_300, off=off))['low'] is not None, apart, off)
+    # A short one that the others are within reach of doesn't move the ends, one that is out of it does.
+    self.assertEqual(ends((1000, 300), (6000, 300), (7000, 40), (-500, 40)), (1000, 6000, 1200))
+    self.assertEqual(ends((1000, 300), (5000, 300), (16_000, 60)), (1000, 16_000, 5200))
+
+  def test_one_load_is_rarely_called_two(self):
+    """Made-up trailers that never change, each drive as far off as the page itself says: at most about one in twenty, however many drives there are."""
+    chance, tries = random.Random(5), 400
+    for count in (2, 5, 20, 50):
+      wrong = 0
+      for _ in range(tries):
+        own = []
+        for number in range(count):
+          seconds = round(math.exp(chance.uniform(math.log(20), math.log(700))))
+          lb = 8300 + 4000 + chance.gauss(0, within(4000) / 1.645 * max(1, (240 / seconds) ** .5))
+          own.append({'when': number, 'facts': {'weight': {'alone': None, 'tow': sums(lb, seconds=seconds, off=None)}}})
+        wrong += weighed(own, USUAL)['low'] is not None
+      self.assertLess(wrong, .09 * tries, count)
+    for number in range(2, 12):  # and a load among empty ones is seen
+      self.assertIsNotNone(self.weigh(*map(alone, range(9)), *(towed(9 + index, 8500) for index in range(number)), towed(40, 13_300))['low'], number)
+
+  def test_the_last_tow_stands_below_a_range(self):
+    def last(own, tow):
+      trips = ready(*map(alone, range(9)), *(towed(9 + index, 8300 + lb, seconds=seconds) for index, (lb, seconds) in enumerate(own)))
+      found = with_last(trips[9:], trips[:9], trips[-tow:])
+      self.assertEqual({key: value for key, value in found.items() if key != 'last'}, weighed(trips[9:], trips[:9]))
+      return found['last'] and [found['last'][key] for key in ('tow', 'trailer', 'within', 'light')] + [found['last']['day'] == trips[-1]['day'].isoformat()]
+
+    self.assertIsNone(last([(2000, 300)] * 3, 2))
+    self.assertEqual(last([(200, 300), (6000, 300), (6000, 300)], 2), [True, 6000, 1200, None, True])
+    self.assertEqual(last([(6000, 300), (200, 300)], 1), [True, None, 800, 1000, True])
+    self.assertEqual(last([(200, 300), (6000, 300)], 2), [False, 6000, 1200, None, True])  # loaded in the middle of the last tow
+    self.assertEqual(last([(200, 300), (6000, 100)], 2), [False, None, None, None, True])  # and then too short to say
+    self.assertEqual(last([(200, 300), (6000, 100), (6000, 150)], 2), [True, 6000, 1200, None, True])
 
   def test_the_truck_alone_is_that_of_the_same_time(self):
     trips = [alone(number, 7000) for number in range(70)] + [alone(number, 8300) for number in range(70, 135)] + [towed(135)]
     self.assertEqual(self.weigh(*trips)['alone'], 8300)
     self.assertEqual(self.weigh(*trips[:134], towed(0))['alone'], 7000)
     self.assertEqual(self.weigh(*[alone(number, lb) for number, lb in enumerate((8000, 8100, 8300, 8400, 15_000))], towed(9))['alone'], 8300)
+    # Nearest to the middle of the tows, not to the first or the last one.
+    trips = [alone(number, lb) for start, lb in ((0, 7000), (100, 8300), (200, 9000)) for number in range(start, start + 61)]
+    self.assertEqual(self.weigh(*trips, towed(70), towed(130), towed(190))['alone'], 8300)
 
   def test_the_last_tow(self):
     at = lambda number, hour, **own: towed(number) | {'startTime': ready(alone(number))[0]['when'] - 8 * 3600 + hour * 3600, 'seconds': 1800.0} | own  # noqa: E731
@@ -343,6 +421,11 @@ class PageTest(unittest.TestCase):
     trips = ready(*map(alone, range(9)), towed(9), towed(10, 14_300))
     rows = trailers(trips, [], {1: 'A', 2: 'B', 3: 'C'}, {trip['id']: {name(9): 1, name(10): 2}.get(trip['id']) for trip in trips})['trailers']
     self.assertEqual([row['weight'] and row['weight']['trailer'] for row in rows], [1400, 6000, None])
+    # A drive that was partly towed is no drive of the truck alone, also where its own side without tow/haul is known.
+    partly = [line(number, towMiles=2.0, changes={'tow': part(), 'weight': {'alone': sums(20_000)}}) for number in range(20, 40)]
+    trips = ready(*map(alone, range(9)), towed(9), *partly)
+    rows = trailers(trips, [], {1: 'A'}, {trip['id']: {name(9): 1}.get(trip['id']) for trip in trips})['trailers']
+    self.assertEqual(rows[0]['weight']['alone'], 8300)
     self.assertIn('drives', towing(trips, []))
 
   def test_damaged_lines(self):

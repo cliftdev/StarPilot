@@ -28,7 +28,7 @@ from openpilot.starpilot.galaxy.trip_log import MIN_DRIVE_MILES, MIN_MPG_MILES, 
 from openpilot.starpilot.galaxy.trailers import (MIN_BOTH_MILES, MIN_OTHER_MILES, MIN_STEADY_MILES, Trailers, against_alone, side, steady as steady_of,
                                                  valid_name)
 from openpilot.starpilot.galaxy.truck_facts import GEARS, SPEEDS
-from openpilot.starpilot.galaxy.truck_weight import last_tow, or_none, parse_weight, weighed
+from openpilot.starpilot.galaxy.truck_weight import last_tow, or_none, parse_weight, with_last
 from openpilot.starpilot.galaxy.truck_year import overview as year_overview
 from openpilot.starpilot.galaxy.usual_routes import RouteNames, overview as routes_overview
 
@@ -603,6 +603,10 @@ def _per_mile(trips, prices, part) -> dict:
           'cents': round(100 * cost / miles) if cost is not None and miles else None}
 
 
+def _weight(trips, own, without, behind) -> dict | None:
+  return with_last(own, without, last_tow(trips, own, behind))
+
+
 def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str, int | None]) -> dict:
   """Each trailer by itself and next to the truck alone. behind says which one a drive had."""
   towed = with_tow_haul(trips)
@@ -622,7 +626,7 @@ def trailers(trips: list[dict], prices, names: dict[int, str], behind: dict[str,
                                                                           'transmissionMaxF', 'boostMaxPsi', 'horsepowerMax', 'torqueMaxLbFt')},
                  **_per_mile(own, prices, lambda trip: trip['tow']), 'first': own[0]['day'].isoformat() if own else None,
                  'last': own[-1]['day'].isoformat() if own else None, **side([trip['tow'] for trip in own if trip['tow'] is not None]),
-                 **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone), 'weight': or_none(weighed, own, without)})
+                 **against_alone(own, alone), 'speeds': _by_speed(steady_of(own, 'steadyTow'), alone), 'weight': or_none(_weight, trips, own, without, behind)})
   return {'trailers': rows, 'drives': listed, 'needed': {'miles': MIN_STEADY_MILES, 'others': MIN_OTHER_MILES, 'both': MIN_BOTH_MILES},
           'alone': {'count': len(plain), 'miles': round(_sum(plain, 'miles'), 1), **_per_mile(plain, prices, lambda trip: trip),
                     **side([trip['facts']['whole'] for trip in plain])}}
@@ -949,8 +953,8 @@ class TruckPages:
 
   def _last_weight(self, trips, behind) -> dict | None:
     last = last_tow(trips, with_tow_haul(trips), behind)
-    weight = weighed(last, [trip for trip in trips if not trip['towMiles']])
-    return weight and weight | {'day': last[-1]['day'].isoformat()}
+    weight = with_last(last, [trip for trip in trips if not trip['towMiles']], last)
+    return weight and weight | {'day': last[-1]['day'].isoformat(), 'behind': behind.get(last[-1]['id'])}
 
   def trailer(self, payload, odometer: float | None = None) -> dict:
     """One change around the trailers. odometer is what the truck shows right now, if it is on. Errors never have a name in them."""

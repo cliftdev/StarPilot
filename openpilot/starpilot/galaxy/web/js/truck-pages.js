@@ -40,7 +40,7 @@ const TOWED = Object.fromEntries(["mpg", "cost", "averageMph", "seconds", "gallo
   "transmissionMaxF", "boostMaxPsi", "torqueMaxLbFt", "horsepowerMax", "speedMaxMph"].map(key => [key, "number?"]))
 const TOWING = { count: "number", miles: "number", mpg: "number?", without: "number?", seconds: "number?", gallons: "number?", cost: "number?", brakingSeconds: "number?",
   coolantMaxF: "number?", oilMaxF: "number?", transmissionMaxF: "number?", boostMaxPsi: "number?", horsepowerMax: "number?", torqueMaxLbFt: "number?",
-  now: "number?", engine: TOW_ENGINE, weight: maybe({ ...WEIGHT.maybe, day: "day" }), trailers: [{ id: "number", name: "text", count: "number", miles: "number", mpg: "number?", last: "day?" }],
+  now: "number?", engine: TOW_ENGINE, weight: maybe({ ...WEIGHT.maybe, day: "day", behind: "number?" }), trailers: [{ id: "number", name: "text", count: "number", miles: "number", mpg: "number?", last: "day?" }],
   drives: [{ id: "text", trailer: "number?", day: "day", time: "time?", miles: "number", driveMiles: "number", gears: maybe(["number"]), ...TOWED }] }
 const DRIVE = { id: "text", day: "day", time: "time?", miles: "number", mpg: "number?", gallons: "number?", cost: "number?", tow: "flag" }
 const PERIOD = { start: "day", end: "day", miles: "number", gallons: "number?", mpg: "number?", cost: "number?", towMiles: "number" }
@@ -276,6 +276,7 @@ export const TowingView = {
   computed: {
     page() { return this.data.towing },
     used() { return this.page.trailers.filter(item => item.count) },
+    lastTow() { const { day, behind } = this.page.weight; return `${onDay(day)}, ${behind === null ? "no trailer was chosen for it" : this.called(behind)}` },
     days() {
       const out = []
       for (const drive of this.page.drives) {
@@ -297,7 +298,8 @@ export const TowingView = {
       <section class="gx-card gx-trailers__now"><header class="gx-facts__head"><h3>Behind the truck now</h3><button type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/checklist')">Checklist</button></header><template v-if="!direct"><p class="gx-facts__line"><strong>{{ page.now === null ? 'None' : called(page.now) }}</strong></p><small>Trailers can only be changed with a direct connection to the comma, like on the same Wi-Fi.</small></template>
         <template v-else><TrailerPick :trailers="page.trailers" :value="page.now" label="Trailer behind the truck now" @pick="id => pick(id)" @add="name => add(name)" />
         <small role="status">{{ at === null && note || 'Stays until you change it. It counts for drives with tow/haul on.' }}</small></template>
-        <TowWeight v-if="page.weight" :weight="page.weight" :title="'Weight of the last tow, ' + onDay(page.weight.day)" /></section>
+      </section>
+      <section v-if="page.weight" class="gx-card"><TowWeight :weight="page.weight" title="Weight of the last tow" :whose="lastTow" /></section>
       <section v-if="page.trailers.length" class="gx-card gx-trailers__cards"><header class="gx-facts__head"><h3>Your trailers</h3><button v-if="used.length > 1" type="button" class="gx-btn gx-btn--tonal" @click="$emit('go', '/truck/trailers')">Side by side</button></header>
         <button v-for="item in page.trailers" :key="item.id" type="button" @click="$emit('go', '/truck/trailer/' + item.id)"><span><strong>{{ item.name }}</strong><small>{{ item.count ? item.count + (item.count === 1 ? ' drive' : ' drives') + ', last ' + onDay(item.last) : 'no drives yet' }}</small></span><template v-if="item.count"><span><b>{{ number(item.miles) }}</b> mi</span><span><b>{{ number(item.mpg, 1) }}</b> mpg</span></template><em aria-hidden="true">›</em></button></section>
       <GxState v-if="!page.count" title="No towing yet">Every drive with tow/haul on for a mile or more shows up here.</GxState>

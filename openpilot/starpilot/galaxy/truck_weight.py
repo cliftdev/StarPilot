@@ -16,7 +16,7 @@ isn't known. The pitch of the road instead of the accelerometer doesn't work (ni
 
 from collections import deque
 import math
-from statistics import median
+from statistics import NormalDist, median
 
 import numpy as np
 
@@ -203,6 +203,8 @@ ENOUGH_S, ENOUGH_MILES = 240, 6  # clean seconds for a number, and about how man
 ALONE_DRIVES, NEAREST = 5, 60  # of the truck alone before there is a usual weight, and at most so many: the ones closest in time
 # Made-up trailers on drives of the truck alone: nine out of ten numbers were within so much, on the worse half of the drives. In pounds.
 OFF = ((3000, 800), (6000, 1200), (10_000, 1600))
+NINE_OF_TEN = 1.645  # standard deviations
+ONE_IN_TWENTY = .05
 TOGETHER_S = 12 * 3600  # drives with a shorter break between them are one tow
 LIMITS = ((0, 1e6), (0, 1e7), (-1e7, 1e7), (0, 1e9), (-1e7, 1e7), (-1e8, 1e8))
 
@@ -232,9 +234,38 @@ def within(trailer: float) -> float:
   return trailer * OFF[-1][1] / OFF[-1][0]
 
 
+def _each(own: list[list], trailer: float) -> np.ndarray:
+  """How many pounds each drive by itself can be off: a short one more, and one that says itself that it scatters. Pieces of 20 to 400 seconds of recorded
+  drives of the truck alone: at least 88 of 100 were within it, for made-up trailers too."""
+  return np.array([max(within(trailer) * math.sqrt(max(1.0, ENOUGH_S / one[0])), NINE_OF_TEN * (one[6] or 0)) for one in own])
+
+
+def _one_load(each: np.ndarray, off: np.ndarray) -> bool:
+  """Whether chance alone can put the drives as far apart as they are. The more drives, the farther the two farthest ones: each pair gets its share of the
+  one case in twenty in which this is wrong for a trailer that never changes."""
+  pairs = len(each) * (len(each) - 1)
+  if not pairs:
+    return True
+  return bool(np.max(np.abs(each[:, None] - each) / np.hypot(off[:, None], off)) * NINE_OF_TEN <= NormalDist().inv_cdf(1 - ONE_IN_TWENTY / pairs))
+
+
+def _ends(own: list[list], each: np.ndarray) -> tuple[int, int]:
+  """The lightest and the heaviest drive. One that is too short for a number of its own only when the others are out of its reach."""
+  enough = [index for index, one in enumerate(own) if one[0] >= ENOUGH_S] or list(range(len(own)))
+  low, high = min(enough, key=lambda index: each[index]), max(enough, key=lambda index: each[index])
+  for index in np.argsort([-one[0] for one in own], kind='stable').tolist():
+    off = _each([own[index]], each[index])[0]
+    if each[index] > each[high] + off:
+      high = index
+    elif each[index] < each[low] - off:
+      low = index
+  return low, high
+
+
 def weighed(towed: list[dict], alone: list[dict]) -> dict | None:
   """What these drives with tow/haul on weigh together and without the truck. alone: all drives of the truck alone. None: none of them was read for it.
-  The pounds are None with too little, and light is the most that a trailer can be which the scatter hides."""
+  The pounds are None with too little. One load that explains every drive gives trailer, or light: the most that a trailer can be which the scatter hides.
+  Else there is no single number, only low and high, from the lightest drive to the heaviest."""
   own = _sums(towed, 'tow')
   if all(trip['facts']['weight'] is None for trip in towed):
     return None
@@ -249,15 +280,31 @@ def weighed(towed: list[dict], alone: list[dict]) -> dict | None:
     return result
   together = pounds([sum(values) for values in zip(*(one[1:6] for one in own), strict=True)])
   trailer = round(together, -2) - result['alone']
-  # A drive's own scatter. Without it nobody knows, and then there isn't much of that drive.
-  chance = math.sqrt(sum((one[1] * (one[6] or 0)) ** 2 for one in own)) / sum(one[1] for one in own)
-  off = math.ceil(max(within(trailer), 2 * chance) / 100) * 100
-  each = [pounds(one[1:6]) - result['alone'] for one in own if one[0] >= ENOUGH_S]
-  if each and max(each) - min(each) > 2 * off:  # more than chance: another load
-    result |= {'low': round(min(each), -2), 'high': round(max(each), -2)}
-  light = trailer <= off
-  result |= {'together': round(together, -2), 'trailer': None if light else trailer, 'within': off, 'light': max(off, trailer + off) if light else None}
+  each = np.maximum(0, np.array([pounds(one[1:6]) for one in own]) - result['alone'])  # a trailer can't weigh less than nothing
+  up = lambda value: math.ceil(value / 100) * 100  # noqa: E731
+  if not _one_load(each, _each(own, trailer)):
+    ends = {end: round(float(each[end]), -2) for end in _ends(own, each)}
+    result |= {'low': min(ends.values()), 'high': max(ends.values()), 'within': up(max(float(_each([own[end]], lb)[0]) for end, lb in ends.items()))}
+  else:
+    # A drive's own scatter. Without it nobody knows, and then there isn't much of that drive. And no drive that is enough by itself may say anything else.
+    chance = math.sqrt(sum((one[1] * (one[6] or 0)) ** 2 for one in own)) / sum(one[1] for one in own)
+    off = up(max(within(trailer), 2 * chance, *(abs(pound - max(0, trailer)) for pound, one in zip(each.tolist(), own, strict=True) if one[0] >= ENOUGH_S)))
+    light = trailer <= off
+    result |= {'together': round(together, -2), 'trailer': None if light else trailer, 'within': off, 'light': max(off, trailer + off) if light else None}
   return {key: None if value is None else int(value) for key, value in result.items()}
+
+
+def with_last(towed: list[dict], alone: list[dict], tow: list[dict]) -> dict | None:
+  """weighed, and when one load doesn't explain it, last: what the last tow weighs, else the last drive by itself. tow: the drives of the last tow."""
+  result = weighed(towed, alone)
+  if result is None or result['low'] is None:
+    return result and result | {'last': None}
+  for drives in (tow, tow[-1:]):
+    last = weighed(drives, alone)
+    if last is not None and last['within'] is not None and last['low'] is None:
+      break
+  return result | {'last': {'day': tow[-1]['day'].isoformat(), 'tow': len(drives) == len(tow), **{
+    key: last and last[key] for key in ('trailer', 'within', 'light')}}}
 
 
 def or_none(make, *values):

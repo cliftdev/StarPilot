@@ -133,3 +133,6 @@ assert.ok([...all.matchAll(/'\/truck\/trailer\/' \+ (\S+?)\)/g)].every(match => 
 assert.ok(app.includes("route.path === '/truck/trailers'") && app.includes("route.path.startsWith('/truck/trailer/')"))
 const classes = new Set([...all.matchAll(/gx-(?:facts|trailers)__[a-z]+/g)].map(match => match[0])), styles = read("../web/css/truck-pages.css")
 assert.deepEqual([...classes].filter(name => !styles.includes("." + name)), [])
+
+// A name of 24 wide letters breaks in the heading too, instead of making the page wider than the phone.
+assert.match(readFileSync(new URL("../web/css/galaxy.css", import.meta.url), "utf8"), /^\.gx-page-header h2 \{ overflow-wrap: anywhere; \}$/m)

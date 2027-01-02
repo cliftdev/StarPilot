@@ -62,6 +62,14 @@ class PartTest(unittest.TestCase):
       part.sample(stamp, .1, None, None, dict.fromkeys(('gear', 'torqueLbFt', 'towHaul', 'exhaustBrake')), None)
     self.assertIsNone(part.result())
 
+  def test_a_message_that_is_too_short_is_none(self):
+    values = {'gear': 'D', 'torqueLbFt': 0, 'towHaul': False, 'exhaustBrake': False}
+    for speed, gear, read in ((2, 3, True), (1, 3, False), (2, 2, False)):
+      part = Slowed()
+      part.look({(0, SPEED): (10**9, bytes((4, 0))[:speed]), (0, GEAR): (10**9, bytes((0, 0, 0x60))[:gear])})
+      part.sample(10**9, .1, 45, 0.0, values, None)
+      self.assertIs(part.result() is not None, read, (speed, gear))
+
   def test_an_old_message_is_none(self):
     latest = {(0, SPEED): (10**9, bytes((4, 0))), (0, GEAR): (10**9, bytes((0, 0, 0x60)))}
     values = {'gear': 'D', 'torqueLbFt': 0, 'towHaul': False, 'exhaustBrake': False}
@@ -114,7 +122,8 @@ class ReportTest(unittest.TestCase):
     short = [made(number, 99, 1, 0, 0, miles=1.9) for number in range(11, 15)]
     behind = [made(number, 99, 1, 0, 0, tow=(9, 0, 0, 0)) for number in range(15, 20)]
     self.assertEqual(self.show(*others, *short, *behind, made(20, 700, 200, 100, 0))['usual'], [51, 59])
-    self.assertTrue(self.show(*others, made(20, 1, 1, 0, 0, tow=(5, 5, 0, 0)))['tow'])
+    partly = self.show(*others, made(20, 10, 10, 0, 0, tow=(30, 10, 20, 20)))  # both sides of it, with and without tow/haul
+    self.assertEqual((partly['tow'], partly['percent']), (True, {'pads': 40, 'air': 20, 'engine': 20, 'exhaust': 20}))
 
   def test_the_others_are_those_closest_in_time(self):
     old, newer = [made(number, 10, 90, 0, 0) for number in range(100)], [made(number, 60, 40, 0, 0) for number in range(100, 200)]

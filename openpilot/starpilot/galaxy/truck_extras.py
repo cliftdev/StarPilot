@@ -12,6 +12,8 @@ holds nothing but numbers, lists and dicts. A part has result(), None without en
   sample(stamp, step, speed, gallons, values, power)   ten a second, as truck_facts.add gets them
 """
 
+import json
+
 from openpilot.starpilot.galaxy.truck_live import TRUCK_BUS
 from openpilot.starpilot.galaxy.truck_shakes import Shakes
 from openpilot.starpilot.galaxy.truck_shifts import Shifts
@@ -50,7 +52,9 @@ class Extras:
     results = dict.fromkeys(PARTS)
     for name, part in self.parts.items():
       try:
-        results[name] = part.result()
+        result = part.result()
+        json.dumps(result, allow_nan=False)  # as the trip log writes it: what it can't would cost the whole drive
+        results[name] = result
       except Exception:
         pass
     return results
