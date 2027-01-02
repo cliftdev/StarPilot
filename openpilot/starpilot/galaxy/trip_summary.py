@@ -16,6 +16,7 @@ from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
 from openpilot.starpilot.galaxy.log_follow import USUAL, WORD, can_frames, opened
 from openpilot.starpilot.galaxy.truck_engine import ANSWERS
+from openpilot.starpilot.galaxy.truck_extras import FRAMES as EXTRA_FRAMES, Extras
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
                                                    MAX_ODOMETER_MILES, OUTSIDE, SENT_BUS, SOURCES, SPEED, TEMPERATURES, TIRES, TRANSMISSION, TRUCK_BUS,
@@ -66,6 +67,8 @@ GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
   (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7, ANSWERS: 3}
+for key, length in EXTRA_FRAMES.items():
+  WANTED[key] = max(length, WANTED.get(key, 0))
 LOWEST_BYTES = frozenset(address & 0xff for _, address in WANTED)
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
@@ -79,7 +82,8 @@ MPS_PER_MPH = KM_PER_MILE / 3.6
 GPS = 'gpsLocationExternal'  # only its height and the direction of travel are read, once a second, see _height and _compass
 MAX_GPS_ERROR_M, FEET_PER_M = 25.0, 3.28084
 COMPASS_FROM_MPS, MAX_COMPASS_ERROR = 5.0, 20.0  # slower than that GPS doesn't know where the truck is headed
-RETAIN = KINDS | frozenset(('can', 'carControl', 'carParams', 'clocks', 'selfdriveState', 'userBookmark', GPS))
+MOTION = frozenset(('accelerometer', 'gyroscope'))
+RETAIN = KINDS | MOTION | frozenset(('can', 'carControl', 'carParams', 'clocks', 'selfdriveState', 'userBookmark', GPS))
 MIN_WALL_NS, MAX_WALL_NS = 1_700_000_000 * 10**9, 4_000_000_000 * 10**9
 
 # A mark is often pressed after the event, when the driver has long taken over. So it also says who drove before that.
@@ -215,6 +219,7 @@ class TripSummary:
     self.report: DriveReport | None = DriveReport()
     self.miles = dict.fromkeys(MILES, 0.0)
     self.facts: TruckFacts | None = TruckFacts()
+    self.extras = Extras()
     self.way: Way | None = Way()
 
   def press(self, marks: Iterable[int]):
@@ -243,7 +248,9 @@ class TripSummary:
       self.statistics.add(kind, stamp, event)
     if kind == 'carControl' or kind in KINDS:
       self._report(lambda report: report.add(kind, stamp, event))
-    if kind == 'can':
+    if kind in MOTION:
+      self._motion(stamp, kind, getattr(event, kind))
+    elif kind == 'can':
       self._can(stamp, [(key, bytes(frame.dat)) for frame in event.can if (key := (frame.src, frame.address)) in WANTED])
     elif kind == 'carControl' and event.valid:
       control = event.carControl
@@ -266,6 +273,12 @@ class TripSummary:
       if str(event.carParams.carFingerprint) != FINGERPRINT:
         raise OtherVehicle
       self.vehicle = True
+
+  def _motion(self, stamp, kind, sensor):
+    which = sensor.which()
+    if which in ('gyroUncalibrated', 'gyro', 'acceleration') and len(values := getattr(sensor, which).v) == 3:
+      taken, at = sensor.timestamp / 1e9, stamp / 1e9
+      self.extras.give('motion', taken if abs(taken - at) < .5 else at, kind, *values)
 
   def _height(self, gps):
     """The height and how good it is. Nothing else of this message: where the truck is must never get into the trip log."""
@@ -299,6 +312,8 @@ class TripSummary:
       self.latest[key] = stamp, data
       if key == ANSWERS and self.facts is not None:
         self.facts.engine.answer(stamp, data)
+      if key in EXTRA_FRAMES and len(data) >= WANTED[key]:
+        self.extras.give('frame', stamp, key[1], data)
       if key[1] in (BUTTONS, LANE_BUTTON) and len(data) >= WANTED[key]:
         self._report(lambda report, key=key, data=data: report.button(stamp, key[1], data))
     if (camera := self._frame(stamp, (CAMERA_BUS, CRUISE), Pedals.MAX_AGE_S)) is not None:
@@ -418,6 +433,7 @@ class TripSummary:
         self.counter_end = counter
         self.counter_start = seen[1] if self.counter_start is None else self.counter_start
     self._facts(stamp, step, speed, gallons, values, power)
+    self.extras.give('sample', stamp, step, speed, gallons, values, power)
     self._way(lambda way: way.drive(step, speed * hours if speed is not None else 0.0, values['gear']))
 
   def _facts(self, stamp, step, speed, gallons, values, power):
@@ -435,7 +451,7 @@ class TripSummary:
 
   def _facts_result(self) -> dict | None:
     try:
-      return self.facts.result() if self.facts is not None and self.first is not None else None
+      return self.facts.result() | self.extras.result() if self.facts is not None and self.first is not None else None
     except Exception:
       return None
 

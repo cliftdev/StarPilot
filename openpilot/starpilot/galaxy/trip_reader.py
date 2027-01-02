@@ -35,7 +35,7 @@ import time
 
 import zstandard
 
-from openpilot.starpilot.galaxy import drive_report, log_follow, trip_summary, truck_course, truck_engine, truck_facts, truck_hills, truck_live, way_form
+from openpilot.starpilot.galaxy import drive_report, log_follow, trip_summary, truck_course, truck_engine, truck_extras, truck_facts, truck_hills, truck_live, way_form
 from openpilot.starpilot.galaxy.log_follow import LogFollower
 from openpilot.starpilot.galaxy.trip_reader_start import CORES, give_way, settle_down
 from openpilot.starpilot.galaxy.trip_summary import RETAIN, OtherVehicle, TripSummary
@@ -52,6 +52,7 @@ SOON_MPH, SOON_S, SOON_MILES = 10.0, 20.0, .2  # the truck may be about to park,
 # What a saved state is made of. It only fits the program that wrote it, so every one of these files is part of its name.
 SAVED = {trip_summary: ('TripSummary', 'DriveStatistics', '_Switch'), truck_live: ('Pedals',), drive_report: ('DriveReport', '_Series', '_Found'),
          truck_facts: [kind.__name__ for kind in truck_facts.CLASSES], truck_course: ('Course',), truck_hills: ('Hills',), truck_engine: ('Engine',),
+         truck_extras: ('Extras', *(part.__name__ for part in truck_extras.PARTS.values())),
          way_form: ('Way',)}
 
 
