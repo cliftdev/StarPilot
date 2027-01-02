@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import random
 import signal
+from struct import Struct
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from openpilot.starpilot.galaxy.log_follow import LogFollower, can_frames
 from openpilot.starpilot.galaxy.tests.test_drive_report import DriveTest
 from openpilot.starpilot.galaxy.tests.test_trip_log import ROUTE, drive, event, write_segment
 from openpilot.starpilot.galaxy.trip_reader import DriveReader, ReaderProcess, Road, Work, read_drive, state_path
-from openpilot.starpilot.galaxy.trip_summary import ADDRESSES, RETAIN, WANTED
+from openpilot.starpilot.galaxy.trip_summary import LOWEST_BYTES, RETAIN, WANTED, TripSummary
 from openpilot.system.manager.process_config import managed_processes
 
 OTHER = '0000002b--0123456789'
@@ -121,7 +122,27 @@ class FollowerTest(FolderCase):
     path = self.root / 'rlog.zst'
     path.write_bytes(zstandard.ZstdCompressor().compress(raw + event('clocks', 1).to_bytes()))
     self.assertEqual([kind for kind, _ in self.follow(path).read()], ['can', 'clocks'])
-    self.assertEqual(can_frames(raw, ADDRESSES, WANTED), (5, [((0, 0x11c), bytes((slot % 256,)) * 8) for slot in range(300)]))
+    self.assertEqual(can_frames(raw, LOWEST_BYTES, WANTED), (5, [((0, 0x11c), bytes((slot % 256,)) * 8) for slot in range(300)]))
+
+  def test_a_message_whose_values_lie_farther_away(self):
+    clocks, can = event('clocks', 1), event('can', 2, 50)
+    clocks.clocks.wallTimeNanos = 1_800_000_000 * 10**9
+    for frame in can.can:
+      frame.address, frame.dat = 0x11c, bytes(8)
+    usual = [clocks.to_bytes(), can.to_bytes()]
+    self.assertEqual({raw[8:16] for raw in usual}, {log_follow.USUAL})
+    # One more word, and the first one says: skip it. Everything behind it says only how far away something else is.
+    far = [Struct('<IIi').pack(0, len(raw) // 8, 1 << 2) + raw[12:16] + bytes(8) + raw[16:] for raw in usual]
+    path, trips = self.root / 'rlog.zst', []
+    for raws in (usual, far):
+      path.write_bytes(zstandard.ZstdCompressor().compress(b''.join(raws)))
+      messages, trip = self.follow(path).read(), TripSummary()
+      self.assertEqual(messages, list(zip(('clocks', 'can'), raws, strict=True)))
+      for kind, raw in messages:
+        trip.take(kind, raw)
+      trips.append((trip.wall_offset_ns, trip.latest, trip.result()))
+    self.assertEqual((trips[0], len(trips[0][1])), (trips[1], 1))
+    self.assertIsNotNone(trips[0][0])
 
   def test_garbage_after_the_last_good_block_costs_only_itself(self):
     chance, items = random.Random(1), [event('can', 100 + index, 40) for index in range(60)]
@@ -176,9 +197,10 @@ class FollowerTest(FolderCase):
       message = event('can', count + 1, count)
       for slot, frame in enumerate(message.can):
         frame.address, frame.src, frame.dat = addresses[slot * 7 % len(addresses)], (0, 2, 128, 1)[slot % 4], bytes(range(slot % 9))
+        frame.deprecated.busTime = slot * 40503 % 65536  # between address and bus, and nobody's business
       expected = [((frame.src, frame.address), bytes(frame.dat)) for frame in message.can if (frame.src, frame.address) in WANTED]
       with mock.patch.object(log_follow, 'log', None if 0 < count < 700 else log):  # and without its help
-        self.assertEqual(can_frames(message.to_bytes(), ADDRESSES, WANTED), (message.logMonoTime, expected))
+        self.assertEqual(can_frames(message.to_bytes(), LOWEST_BYTES, WANTED), (message.logMonoTime, expected))
 
 
 class PowerTest(FolderCase):

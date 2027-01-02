@@ -1,8 +1,8 @@
 """One full log of a drive, read piece by piece, also while the recorder is still writing it.
 
 A closed log is one compressed frame of about 12 MB for 80 MB of messages. Here only a little of it is unpacked at a
-time, and a message nobody wants is stepped over by its number without being opened. So a minute of driving costs less
-than two seconds of processor time on a PC and a few megabytes. Nothing is locked or written, the recorder notices nothing.
+time, and a message nobody wants is stepped over by its number without being opened. So a minute of driving costs about
+a second of processor time on a PC and a few megabytes. Nothing is locked or written, the recorder notices nothing.
 
 When the comma loses its power the last log is cut off somewhere. Everything before that is intact, so a cut is no error
 here: the log just has no more messages.
@@ -12,10 +12,9 @@ from collections.abc import Iterable, Iterator
 import os
 from pathlib import Path
 from stat import S_ISREG
-from struct import Struct, error as StructError
+from struct import Struct, error as StructError, pack
 
 from capnp import KjException
-import numpy as np
 import zstandard
 
 from openpilot.cereal import log
@@ -32,7 +31,15 @@ _event = log.Event.schema.node.struct
 NUMBERS = {field.name: field.discriminantValue for field in _event.fields}
 NAMES = {number: name for name, number in NUMBERS.items()}
 _kind_at, _event_words = _event.discriminantOffset * 2, _event.dataWordCount
+USUAL = pack('<iHH', 0, _event_words, _event.pointerCount)  # the first word of a message: its values follow at once
 _table, _pointer, _kind, _stamp = Struct('<II').unpack_from, Struct('<i').unpack_from, Struct('<H').unpack_from, Struct('<Q').unpack_from
+_head = Struct(f'<IIi{WORD - 4 + _kind_at}xH')  # a message of that sort up to its kind: no other segments, its length, 0, its kind
+_begin, HEAD_BYTES = _head.unpack_from, _head.size
+
+
+def opened(raw: bytes):
+  """A message as cereal reads it. The same as from_bytes, whose 'with' costs more than the opening itself."""
+  return next(log.Event.read_multiple_bytes(raw))
 
 
 class LogFollower:
@@ -72,8 +79,8 @@ class LogFollower:
 
   def _messages(self) -> Iterator[tuple[str, bytes]]:
     data, at, end = self.rest, 0, len(self.rest)
-    while at + WORD <= end:
-      more, words = _table(data, at)
+    while at + HEAD_BYTES <= end:
+      more, words, root, number = _begin(data, at)
       head = WORD
       if more:  # in several segments
         if more >= 512:
@@ -92,13 +99,12 @@ class LogFollower:
       self.count += 1
       if self.count > self.skip and words > _event_words:
         try:
-          root = _pointer(data, at + head)[0]
+          raw = None
           if root & 3 or more:  # laid out in another way: look properly
             raw = bytes(data[at:stop])
-            with log.Event.from_bytes(raw) as event:
-              number = NUMBERS[event.which()]
-          else:
-            number, raw = _kind(data, at + head + WORD + (root >> 2) * WORD + _kind_at)[0], None
+            number = NUMBERS[opened(raw).which()]
+          elif root:
+            number = _kind(data, at + head + WORD + (root >> 2) * WORD + _kind_at)[0]
         except (KjException, KeyError, StructError):
           self.ended = True  # damaged
           break
@@ -108,12 +114,13 @@ class LogFollower:
     del data[:at]
 
 
-FRAME = np.dtype([('address', '<u4'), ('time', '<u2'), ('bus', 'u1'), ('pad', 'u1'), ('data', '<u8')])  # of cereal's CanData
+FRAME_BYTES = 16  # of cereal's CanData
+_frame = Struct('<IxxBxiI').unpack_from  # its address, bus and the pointer to its data
 _can_schema = log.Event.schema.fields['can'].schema.elementType.node.struct
 
 
-def can_frames(raw: bytes, addresses: np.ndarray, wanted) -> tuple[int, list[tuple[tuple[int, int], bytes]]]:
-  """Time of a raw 'can' message and its frames with a key, (bus, address), in wanted. addresses: a table of the lowest eleven bits.
+def can_frames(raw: bytes, lowest, wanted) -> tuple[int, list[tuple[tuple[int, int], bytes]]]:
+  """Time of a raw 'can' message and its frames with a key, (bus, address), in wanted. lowest: the lowest bytes of these addresses.
 
   A message has about fifty frames and seven of them are wanted. Opening every one costs more than everything else here
   together, so the list is read straight from its bytes. If it isn't laid out as cereal does it today, cereal reads it.
@@ -127,20 +134,19 @@ def can_frames(raw: bytes, addresses: np.ndarray, wanted) -> tuple[int, list[tup
     start = place + WORD + (offset >> 2) * WORD
     if offset & 3 == 1 and size & 7 == 7 and 0 < start <= len(raw) - WORD:
       count, layout = _table(raw, start)
-      count >>= 2
-      if layout == 0x00010001 and start + WORD + count * FRAME.itemsize <= len(raw):
-        frames, result = np.frombuffer(raw, FRAME, count, start + WORD), []
-        for index in np.flatnonzero(addresses[frames['address'] & 0x7ff]).tolist():
-          address, _, bus, _, pointer = frames[index].tolist()
-          if (bus, address) in wanted:
-            here = start + WORD + index * FRAME.itemsize + WORD
-            shift, length = pointer & 0xffffffff, pointer >> 35
-            shift = (shift - (1 << 32) if shift >> 31 else shift) >> 2
-            data = here + WORD + shift * WORD
-            if pointer and (pointer & 3 != 1 or pointer >> 32 & 7 != 2 or not 0 < data <= len(raw) - length):
-              break
-            result.append(((bus, address), raw[data:data + length]))
+      start, end = start + WORD, start + WORD + (count >> 2) * FRAME_BYTES
+      if layout == 0x00010001 and end <= len(raw):
+        result = []
+        for index, low in enumerate(raw[start:end:FRAME_BYTES]):  # three of four are out after a look at one byte
+          if low in lowest:
+            here = start + index * FRAME_BYTES
+            address, bus, shift, size = _frame(raw, here)
+            if (bus, address) in wanted:
+              data, length = here + FRAME_BYTES + (shift >> 2) * WORD, size >> 3
+              if (shift or size) and (shift & 3 != 1 or size & 7 != 2 or not 0 < data <= len(raw) - length):
+                break
+              result.append(((bus, address), raw[data:data + length]))
         else:
           return _stamp(raw, body)[0], result
-  with log.Event.from_bytes(raw) as event:
-    return int(event.logMonoTime), [((frame.src, frame.address), bytes(frame.dat)) for frame in event.can if (frame.src, frame.address) in wanted]
+  event = opened(raw)
+  return int(event.logMonoTime), [((frame.src, frame.address), bytes(frame.dat)) for frame in event.can if (frame.src, frame.address) in wanted]

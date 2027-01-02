@@ -10,14 +10,11 @@ from collections import deque
 from collections.abc import Iterable
 import math
 
-import numpy as np
-
-from openpilot.cereal import log
 from openpilot.starpilot.galaxy.drive_analysis import MAX_PAIR_SECONDS, MAX_SPEED_MPS
 from openpilot.starpilot.galaxy.drive_report import BUTTONS, KINDS, LANE_BUTTON, MILES, SLOW_MPH, DriveReport
 from openpilot.starpilot.galaxy.drive_shares import MIN_TAKEOVER_SPEED_MPS
 from openpilot.starpilot.galaxy.lateral_stats import aol_statistics
-from openpilot.starpilot.galaxy.log_follow import can_frames
+from openpilot.starpilot.galaxy.log_follow import USUAL, WORD, can_frames, opened
 from openpilot.starpilot.galaxy.truck_engine import ANSWERS
 from openpilot.starpilot.galaxy.truck_facts import FLUIDS, GEARBOX, PARKED, SERVICE, SLOW_KEYS, SOURCES as FACT_SOURCES, TruckFacts
 from openpilot.starpilot.galaxy.truck_live import (BATTERY, BOOST, CAMERA_BUS, CRUISE, ENGINE, FINGERPRINT, FUEL, GEAR, KM_PER_MILE, LITERS_PER_GALLON,
@@ -69,7 +66,7 @@ GAUGE_FELL_FASTER = .09
 DECODED = {(TRUCK_BUS, address) for address in (ENGINE, TRANSMISSION, BOOST, TEMPERATURES, OUTSIDE)} | {(CAMERA_BUS, CRUISE)}
 WANTED = {key: SOURCES[key] for key in DECODED | {(TRUCK_BUS, SPEED), (TRUCK_BUS, TIRES)}} | {
   (TRUCK_BUS, FUEL_FLOW): 6, (SENT_BUS, CRUISE): 8, (TRUCK_BUS, BUTTONS): 2, (TRUCK_BUS, LANE_BUTTON): 8} | FACT_SOURCES | {(TRUCK_BUS, FUEL): 7, ANSWERS: 3}
-ADDRESSES = np.isin(np.arange(0x800), [address for _, address in WANTED])
+LOWEST_BYTES = frozenset(address & 0xff for _, address in WANTED)
 
 SAMPLE_NS = 95_000_000  # ten a second; the bus delivers every 10 ms
 MAX_STEP_S = 1.0  # a longer hole in the log is a gap and never bridged
@@ -228,21 +225,20 @@ class TripSummary:
   def take(self, kind: str, raw: bytes):
     """One message as it stands in the log."""
     if kind == 'can':
-      self._can(*can_frames(raw, ADDRESSES, WANTED))
+      self._can(*can_frames(raw, LOWEST_BYTES, WANTED))
     elif kind == GPS:
       self.heights += 1
       if self.heights % 10 == 1:
-        with log.Event.from_bytes(raw) as event:
-          self.add(event)
+        self.add(opened(raw))
     elif kind != 'selfdriveState':
-      with log.Event.from_bytes(raw) as event:
-        self.add(event)
+      self.add(opened(raw), kind if raw.startswith(USUAL, WORD) else None)
     elif self.statistics.wants(kind):
-      with log.Event.from_bytes(raw) as event:
-        self.statistics.add(kind, int(event.logMonoTime), event)
+      event = opened(raw)
+      self.statistics.add(kind, int(event.logMonoTime), event)
 
-  def add(self, event):
-    kind, stamp = event.which(), int(event.logMonoTime)
+  def add(self, event, kind=None):
+    """kind: if it's known already, asking the message costs more than most of its values."""
+    kind, stamp = kind or event.which(), int(event.logMonoTime)
     if kind in DriveStatistics.KINDS and self.statistics.wants(kind):
       self.statistics.add(kind, stamp, event)
     if kind == 'carControl' or kind in KINDS:
@@ -250,8 +246,9 @@ class TripSummary:
     if kind == 'can':
       self._can(stamp, [(key, bytes(frame.dat)) for frame in event.can if (key := (frame.src, frame.address)) in WANTED])
     elif kind == 'carControl' and event.valid:
-      self.steering = stamp, bool(event.carControl.latActive)
-      pose = event.carControl.orientationNED
+      control = event.carControl
+      self.steering = stamp, bool(control.latActive)
+      pose = control.orientationNED
       if self.facts is not None:
         self.facts.course.pose(pose[1] if len(pose) == 3 else None)
       if self.way is not None:

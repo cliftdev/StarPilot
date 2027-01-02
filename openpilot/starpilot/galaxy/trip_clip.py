@@ -24,7 +24,6 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-import numpy as np
 
 from openpilot.cereal import log
 from openpilot.starpilot.galaxy.drive_history import SEGMENT_NAME
@@ -45,7 +44,7 @@ KEY_PICTURE = 8  # V4L2_BUF_FLAG_KEYFRAME. Only with such a picture a video can 
 PICTURES = 'qNarrowRoadEncodeIdx'
 COLUMNS = ('speedMph', 'cruise', 'cruiseSetMph', 'autoPedals', 'autoGas', 'autoBrake', 'youGas', 'youBrake', 'steers', 'hands', 'wheelDeg', 'laneLeftIn',
            'laneRightIn', 'aheadFt', 'gapS', 'closingMph')
-ADDRESSES = np.isin(np.arange(0x800), [address for _, address in FAST_SOURCES])
+LOWEST_BYTES = frozenset(address & 0xff for _, address in FAST_SOURCES)
 READ_TIMEOUT_S, STEP_S = 40, .2  # the longest wait for the numbers, and how often it is asked whether somebody may still see them
 KEPT = 8  # answers of the reading process
 
@@ -169,7 +168,7 @@ def read_numbers(root: Path, segments: list[str], start: int, end: int) -> dict:
 
   def take(kind, raw):
     if kind == 'can':
-      stamp, found = can_frames(raw, ADDRESSES, FAST_SOURCES)
+      stamp, found = can_frames(raw, LOWEST_BYTES, FAST_SOURCES)
       advance(stamp)
       frames.update({key: (stamp, data) for key, data in found if len(data) >= FAST_SOURCES[key]})
       cruise = fresh({key: frames[key] for key in ((CAMERA_BUS, CRUISE), (SENT_BUS, CRUISE)) if key in frames}, Pedals.MAX_AGE_S, stamp)

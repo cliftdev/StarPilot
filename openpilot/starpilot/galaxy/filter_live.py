@@ -116,10 +116,9 @@ class FilterTruckLive(TruckLive):
 
 def look(path: Path) -> str | None:
   """The state at the beginning of a log. None: nothing of the truck there (yet), or not to be read."""
-  import numpy as np
   from openpilot.starpilot.galaxy.log_follow import LogFollower, can_frames
   wanted, frames = {FILTER, ENGINE_MODE}, {}
-  addresses = np.isin(np.arange(0x800), [address for _, address in wanted])
+  lowest = {address & 0xff for _, address in wanted}
   try:
     log = LogFollower(path, ('can',))
   except OSError:
@@ -129,7 +128,7 @@ def look(path: Path) -> str | None:
       if (messages := log.read()) is None:
         break
       for _, raw in messages:
-        frames.update(can_frames(raw, addresses, wanted)[1])
+        frames.update(can_frames(raw, lowest, wanted)[1])
         if len(frames) == len(wanted):
           return state_of(frames)
   except Exception:
